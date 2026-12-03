@@ -1,0 +1,7 @@
+{
+  "name": "vectraforge",
+  "private": true,
+  "devDependencies": {
+    "supabase": "3.4.0"
+  }
+}
