@@ -609,9 +609,7 @@ const KB_SELECT_SQL = `
   ) chunk_stats ON TRUE
 `;
 
-// ============================================================================
-// GET /api/kbs — List all Knowledge Bases in the active workspace
-// ============================================================================
+// GET /api/kbs: List all Knowledge Bases in the active workspace
 router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
     const { rows } = await dbPool.query(
@@ -626,9 +624,7 @@ router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) 
   }
 });
 
-// ============================================================================
-// POST /api/kbs — Create a Knowledge Base (inherits workspace AI defaults)
-// ============================================================================
+// POST /api/kbs: Create a Knowledge Base (inherits workspace AI defaults)
 router.post(
   '/',
   requireAuth,
@@ -798,9 +794,7 @@ router.post(
   }
 );
 
-// ============================================================================
-// GET /api/kbs/:kbId — Fetch single Knowledge Base with live counts & warnings
-// ============================================================================
+// GET /api/kbs/:kbId: Fetch single Knowledge Base with live counts & warnings
 router.get('/:kbId', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
     const kbId = String(req.params.kbId || '').trim();
@@ -831,9 +825,7 @@ router.get('/:kbId', requireAuth, requireWorkspaceRole(null), async (req, res, n
   }
 });
 
-// ============================================================================
-// PATCH /api/kbs/:kbId — Update KB settings (validates configs & max_tokens)
-// ============================================================================
+// PATCH /api/kbs/:kbId: Update KB settings (validates configs & max_tokens)
 router.patch(
   '/:kbId',
   requireAuth,
@@ -1022,9 +1014,7 @@ router.patch(
   }
 );
 
-// ============================================================================
-// POST /api/kbs/:kbId/reindex — Atomic CAS zero-downtime KB re-indexing trigger
-// ============================================================================
+// POST /api/kbs/:kbId/reindex: Atomic CAS zero-downtime KB re-indexing trigger
 router.post(
   '/:kbId/reindex',
   requireAuth,
@@ -1048,14 +1038,23 @@ router.post(
       const existing = existingRes.rows[0];
 
       const body = req.body || {};
+      const nextModelId = body.embedding_model_id || existing.embedding_model_id;
+      const isModelChanged =
+        Boolean(body.embedding_model_id) && body.embedding_model_id !== existing.embedding_model_id;
       const embeddingSel = await resolveEmbeddingSelection(req.workspaceId, {
-        embeddingModelId: body.embedding_model_id || existing.embedding_model_id,
+        embeddingModelId: nextModelId,
         embeddingDim:
-          body.embedding_dim !== undefined ? body.embedding_dim : existing.embedding_dim,
+          body.embedding_dim !== undefined
+            ? body.embedding_dim
+            : isModelChanged
+              ? undefined
+              : existing.embedding_dim,
         embeddingConnectionId:
           'embedding_connection_id' in body
             ? body.embedding_connection_id
-            : existing.embedding_connection_id,
+            : isModelChanged
+              ? null
+              : existing.embedding_connection_id,
       });
 
       const chunkCfg = validateChunkConfig(
@@ -1139,9 +1138,7 @@ router.post(
   }
 );
 
-// ============================================================================
-// DELETE /api/kbs/:kbId — Purge private Storage blobs BEFORE DB cascade delete
-// ============================================================================
+// DELETE /api/kbs/:kbId: Purge private Storage blobs BEFORE DB cascade delete
 router.delete(
   '/:kbId',
   requireAuth,

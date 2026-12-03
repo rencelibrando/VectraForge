@@ -5,6 +5,7 @@ import { setupProxies } from './src/routes/proxy.js';
 import analyticsRoutes from './src/routes/analytics.js';
 import documentRoutes, { documentPreviewRouter } from './src/routes/documents.js';
 import knowledgeBaseRoutes from './src/routes/knowledgeBases.js';
+import llmConnectionRoutes from './src/routes/llmConnections.js';
 import modelRoutes from './src/routes/models.js';
 import profileRoutes from './src/routes/profiles.js';
 import sessionRoutes from './src/routes/sessions.js';
@@ -96,16 +97,17 @@ app.use(cors({
 }));
 
 
-// Apply proxies before express.json() to prevent body consumption issues
-setupProxies(app);
-
 app.use(express.json());
+
+// Mount RAG chat/retrieve/stream gateway routes after JSON body parsing (uses Node 20 native fetch streaming)
+setupProxies(app);
 
 // Apply internal routes
 app.use('/api/workspaces', workspaceRoutes);
 app.use('/api/kbs', knowledgeBaseRoutes);
 app.use('/api/kbs/:kbId/documents', documentRoutes);
 app.use('/api/models', modelRoutes);
+app.use('/api/llm-connections', llmConnectionRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/documents', documentPreviewRouter);
 app.use('/api/profiles', profileRoutes);
@@ -141,8 +143,13 @@ app.use((err, req, res, next) => {
   // Multer upload validation / limit errors
   if (err && err.name === 'MulterError') {
     const isSize = err.code === 'LIMIT_FILE_SIZE';
+    const isCount = err.code === 'LIMIT_FILE_COUNT';
     return res.status(isSize ? 413 : 400).json({
-      error: isSize ? 'File exceeds the 50MB maximum size limit.' : (err.message || 'File upload error'),
+      error: isSize
+        ? 'File exceeds the 50MB maximum size limit.'
+        : isCount
+          ? 'Too many files in a single request. Split the upload into smaller batches or raise MAX_UPLOAD_FILES_PER_REQUEST.'
+          : (err.message || 'File upload error'),
       code: err.code || 'UPLOAD_ERROR',
     });
   }

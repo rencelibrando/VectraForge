@@ -20,7 +20,9 @@ dotenv.config({ quiet: true });
 
 const DOCUMENTS_BUCKET = 'documents';
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_BATCH_FILES = 20;
+const parsedBatchLimit = Number.parseInt(process.env.MAX_UPLOAD_FILES_PER_REQUEST || '250', 10);
+export const MAX_BATCH_FILES =
+  Number.isInteger(parsedBatchLimit) && parsedBatchLimit > 0 ? parsedBatchLimit : 250;
 const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), 'vectraforge-uploads');
 
 fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
@@ -111,7 +113,7 @@ const ACTIVE_DEDUPE_STATUSES = new Set([
   'ready',
 ]);
 
-// Disk-backed multer storage prevents 20x50MB heap OOM spikes
+// Disk-backed multer storage prevents heap OOM spikes on large multi-file batches
 const diskStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     fs.mkdir(TEMP_UPLOAD_DIR, { recursive: true }, (err) => cb(err, TEMP_UPLOAD_DIR));
