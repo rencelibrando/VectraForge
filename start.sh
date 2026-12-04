@@ -1,25 +1,41 @@
 #!/usr/bin/env bash
 
 # VectraForge Multi-Service Unified Controller & Process Manager
-# Manages Frontend (Next.js), Backend (Node.js), and Python RAG Service (FastAPI)
+# Manages Frontend (Next.js), Backend Gateway (Node.js), Python RAG Engine (FastAPI),
+# local Supabase awareness (54421/54422), and opt-in Azure Dev Tunnel.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "${ROOT_DIR}/.env" ]; then
-  set -a
-  # shellcheck source=/dev/null
-  source "${ROOT_DIR}/.env" 2>/dev/null || true
-  set +a
+
+load_root_env() {
+  if [ -f "${ROOT_DIR}/.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "${ROOT_DIR}/.env" 2>/dev/null || true
+    set +a
+  fi
+}
+
+parse_url_port() {
+  local url=$1
+  local fallback=$2
+  if [[ "$url" =~ ^https?://[^:/]+:([0-9]+) ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "${fallback}"
+  fi
+}
+
+load_root_env
+
+if [ -z "${TZ:-}" ]; then
+  if [ -f /etc/timezone ]; then
+    TZ=$(cat /etc/timezone 2>/dev/null || true)
+  elif [ -L /etc/localtime ]; then
+    TZ=$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||' || true)
+  fi
+  export TZ="${TZ:-UTC}"
 fi
 
-# Ensure local timezone is configured for all child processes and logs
-if [ -z "${TZ:-}" ]; then
-  DETECTED_TZ=$(timedatectl show -p Timezone --value 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || cat /etc/timezone 2>/dev/null || true)
-  if [ -n "$DETECTED_TZ" ]; then
-    export TZ="$DETECTED_TZ"
-  else
-    export TZ="Asia/Manila"
-  fi
-fi
 LOG_DIR="${ROOT_DIR}/.logs"
 mkdir -p "${LOG_DIR}"
 
@@ -33,11 +49,31 @@ BACKEND_PID_FILE="${LOG_DIR}/backend.pid"
 PYTHON_PID_FILE="${LOG_DIR}/python-rag.pid"
 TUNNEL_PID_FILE="${LOG_DIR}/tunnel.pid"
 
-
 SESSION="${TMUX_SESSION:-vectraforge}"
 DEVTUNNEL_NAME="${DEVTUNNEL_NAME:-vectraforge-tunnel}"
 
-# ANSI Colors & Style Tokens
+FRONTEND_PORT="${FRONTEND_PORT:-3000}"
+BACKEND_PORT="${PORT:-4000}"
+RAG_HOST="${UVICORN_HOST:-127.0.0.1}"
+DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8000")"
+RAG_PORT="${RAG_PORT:-${UVICORN_PORT:-${DEFAULT_RAG_PORT}}}"
+
+SUPABASE_API_PORT="$(parse_url_port "${SUPABASE_URL:-}" "54421")"
+SUPABASE_DB_PORT="${SUPABASE_DB_PORT:-54422}"
+
+# Locked v1 Python RAG runtime defaults (aligned with service-rag-python/run_server.sh)
+EMBEDDING_DEVICE="${EMBEDDING_DEVICE:-cpu}"
+HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-0}"
+TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-0}"
+ENABLE_INGESTION_WORKER="${ENABLE_INGESTION_WORKER:-true}"
+INGESTION_MAX_CONCURRENT="${INGESTION_MAX_CONCURRENT:-2}"
+UVICORN_RELOAD="${UVICORN_RELOAD:-0}"
+
+# Opt-in runtime flags
+ENABLE_TUNNEL="${ENABLE_TUNNEL:-false}"
+START_SUPABASE="${START_SUPABASE:-false}"
+
+# ANSI colors & style tokens
 BOLD="\033[1m"
 GREEN="\033[32m"
 BLUE="\033[34m"
@@ -53,63 +89,19 @@ CLEAR_SCREEN="\033[2J\033[H"
 HOME_CURSOR="\033[H"
 CLEAR_LINE="\033[K"
 
-# Terminal Restoration Handler
 restore_terminal() {
   printf "${SHOW_CURSOR}" 2>/dev/null || true
   stty echo 2>/dev/null || true
 }
 
-# Pre-flight Requirements & Environment Verification
-validate_environment() {
-  local errors=0
-
-  echo -e "${CYAN}[i] Checking environment requirements...${RESET}"
-
-  if ! command -v node >/dev/null 2>&1; then
-    echo -e "${RED}[FAIL] Error: Node.js is not installed or not in PATH.${RESET}"
-    errors=$((errors + 1))
+is_placeholder_or_empty() {
+  local value="${1:-}"
+  if [ -z "$value" ] || [[ "$value" == replace_with_* ]]; then
+    return 0
   fi
-
-  if ! command -v npm >/dev/null 2>&1; then
-    echo -e "${RED}[FAIL] Error: npm is not installed or not in PATH.${RESET}"
-    errors=$((errors + 1))
-  fi
-
-  if [ ! -d "${ROOT_DIR}/frontend" ]; then
-    echo -e "${RED}[FAIL] Error: Directory 'frontend' not found in ${ROOT_DIR}.${RESET}"
-    errors=$((errors + 1))
-  elif [ ! -f "${ROOT_DIR}/frontend/package.json" ]; then
-    echo -e "${RED}[FAIL] Error: 'frontend/package.json' missing.${RESET}"
-    errors=$((errors + 1))
-  fi
-
-  if [ ! -d "${ROOT_DIR}/backend-node" ]; then
-    echo -e "${RED}[FAIL] Error: Directory 'backend-node' not found in ${ROOT_DIR}.${RESET}"
-    errors=$((errors + 1))
-  elif [ ! -f "${ROOT_DIR}/backend-node/package.json" ]; then
-    echo -e "${RED}[FAIL] Error: 'backend-node/package.json' missing.${RESET}"
-    errors=$((errors + 1))
-  fi
-
-  if [ ! -d "${ROOT_DIR}/service-rag-python" ]; then
-    echo -e "${RED}[FAIL] Error: Directory 'service-rag-python' not found in ${ROOT_DIR}.${RESET}"
-    errors=$((errors + 1))
-  else
-    if [ ! -d "${ROOT_DIR}/service-rag-python/.venv" ] && [ ! -d "${ROOT_DIR}/service-rag-python/venv" ]; then
-      echo -e "${YELLOW}[WARN] Warning: Virtualenv (.venv or venv) missing in 'service-rag-python'.${RESET}"
-      echo -e "${YELLOW}    Please run: cd service-rag-python && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt${RESET}"
-    fi
-  fi
-
-  if [ $errors -gt 0 ]; then
-    echo -e "${RED}[FAIL] Pre-flight checks failed with ${errors} error(s). Aborting.${RESET}"
-    exit 1
-  fi
-
-  echo -e "${GREEN}[OK] Pre-flight checks passed.${RESET}"
+  return 1
 }
 
-# PID Helper Functions (Persistent across subshells and tmux panes)
 read_service_pid() {
   local pid_file=$1
   if [ -f "$pid_file" ]; then
@@ -119,13 +111,12 @@ read_service_pid() {
 
 is_pid_alive() {
   local pid=$1
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if [ -n "$pid" ] && [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     return 0
   fi
   return 1
 }
 
-# Port Checking
 check_port_raw() {
   local port=$1
   if command -v nc >/dev/null 2>&1; then
@@ -144,10 +135,139 @@ check_port() {
   fi
 }
 
-# Safe Port & Process Release
+resolve_uvicorn_bin() {
+  if [ -x "${ROOT_DIR}/service-rag-python/.venv/bin/uvicorn" ]; then
+    echo "${ROOT_DIR}/service-rag-python/.venv/bin/uvicorn"
+  elif [ -x "${ROOT_DIR}/service-rag-python/venv/bin/uvicorn" ]; then
+    echo "${ROOT_DIR}/service-rag-python/venv/bin/uvicorn"
+  elif command -v uvicorn >/dev/null 2>&1; then
+    command -v uvicorn
+  fi
+}
+
+check_http_endpoint() {
+  local url=$1
+  if command -v curl >/dev/null 2>&1; then
+    local code
+    code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 "$url" 2>/dev/null || echo "000")
+    case "$code" in
+      200|204|301|302|307|308) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 1
+}
+
+ensure_local_supabase_if_requested() {
+  if check_port_raw "${SUPABASE_API_PORT}" && check_port_raw "${SUPABASE_DB_PORT}"; then
+    return 0
+  fi
+
+  if [ "${START_SUPABASE}" = "true" ] || [ "${START_SUPABASE}" = "1" ]; then
+    if [ ! -f "${ROOT_DIR}/supabase/config.toml" ]; then
+      echo -e "${YELLOW}[WARN] supabase/config.toml not found; skipping local Supabase startup.${RESET}"
+      return 0
+    fi
+    echo -e "${CYAN}[+] Starting local Supabase stack (ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT})...${RESET}"
+    if command -v supabase >/dev/null 2>&1; then
+      (cd "${ROOT_DIR}" && supabase start)
+    elif command -v npx >/dev/null 2>&1; then
+      (cd "${ROOT_DIR}" && npx supabase start)
+    else
+      echo -e "${YELLOW}[WARN] Neither 'supabase' nor 'npx' found in PATH; start Supabase manually.${RESET}"
+    fi
+    return 0
+  fi
+
+  local supa_url="${SUPABASE_URL:-http://localhost:54421}"
+  if [[ "$supa_url" == *"localhost"* || "$supa_url" == *"127.0.0.1"* ]]; then
+    echo -e "${YELLOW}[WARN] Local Supabase appears OFFLINE on ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT}.${RESET}"
+    echo -e "${YELLOW}       Run 'npx supabase start' or re-run './start.sh --supabase'.${RESET}"
+  fi
+}
+
+validate_environment() {
+  local errors=0
+
+  echo -e "${CYAN}[i] Checking VectraForge environment requirements...${RESET}"
+
+  if ! command -v node >/dev/null 2>&1; then
+    echo -e "${RED}[FAIL] Error: Node.js is not installed or not in PATH.${RESET}"
+    errors=$((errors + 1))
+  fi
+
+  if ! command -v npm >/dev/null 2>&1; then
+    echo -e "${RED}[FAIL] Error: npm is not installed or not in PATH.${RESET}"
+    errors=$((errors + 1))
+  fi
+
+  if [ ! -d "${ROOT_DIR}/frontend" ] || [ ! -f "${ROOT_DIR}/frontend/package.json" ]; then
+    echo -e "${RED}[FAIL] Error: 'frontend/package.json' missing in ${ROOT_DIR}.${RESET}"
+    errors=$((errors + 1))
+  elif [ ! -d "${ROOT_DIR}/frontend/node_modules" ]; then
+    echo -e "${RED}[FAIL] Error: 'frontend/node_modules' missing. Run: cd frontend && npm install${RESET}"
+    errors=$((errors + 1))
+  fi
+
+  if [ ! -d "${ROOT_DIR}/backend-node" ] || [ ! -f "${ROOT_DIR}/backend-node/package.json" ]; then
+    echo -e "${RED}[FAIL] Error: 'backend-node/package.json' missing in ${ROOT_DIR}.${RESET}"
+    errors=$((errors + 1))
+  elif [ ! -d "${ROOT_DIR}/backend-node/node_modules" ]; then
+    echo -e "${RED}[FAIL] Error: 'backend-node/node_modules' missing. Run: cd backend-node && npm install${RESET}"
+    errors=$((errors + 1))
+  fi
+
+  if [ ! -d "${ROOT_DIR}/service-rag-python" ] || [ ! -f "${ROOT_DIR}/service-rag-python/main.py" ]; then
+    echo -e "${RED}[FAIL] Error: 'service-rag-python/main.py' missing in ${ROOT_DIR}.${RESET}"
+    errors=$((errors + 1))
+  elif [ -z "$(resolve_uvicorn_bin)" ]; then
+    echo -e "${RED}[FAIL] Error: Python uvicorn missing (.venv/bin/uvicorn not found).${RESET}"
+    echo -e "${YELLOW}       Run: cd service-rag-python && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt${RESET}"
+    errors=$((errors + 1))
+  fi
+
+  if [ ! -f "${ROOT_DIR}/.env" ]; then
+    echo -e "${YELLOW}[WARN] Root '.env' file not found. Copy '.env.example' to '.env' and fill credentials.${RESET}"
+  else
+    local missing_env=()
+    is_placeholder_or_empty "${SUPABASE_URL:-}" && missing_env+=("SUPABASE_URL")
+    is_placeholder_or_empty "${SUPABASE_ANON_KEY:-}" && missing_env+=("SUPABASE_ANON_KEY")
+    is_placeholder_or_empty "${SUPABASE_SERVICE_ROLE_KEY:-}" && missing_env+=("SUPABASE_SERVICE_ROLE_KEY")
+    is_placeholder_or_empty "${INTERNAL_SERVICE_SECRET:-}" && missing_env+=("INTERNAL_SERVICE_SECRET")
+    is_placeholder_or_empty "${CREDENTIALS_ENCRYPTION_KEY:-}" && missing_env+=("CREDENTIALS_ENCRYPTION_KEY")
+    if [ "${#missing_env[@]}" -gt 0 ]; then
+      echo -e "${YELLOW}[WARN] Missing or placeholder '.env' keys: ${missing_env[*]}${RESET}"
+    fi
+  fi
+
+  if [ ! -f "${ROOT_DIR}/frontend/.env.local" ]; then
+    echo -e "${YELLOW}[WARN] 'frontend/.env.local' not found. Browser Supabase auth requires NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.${RESET}"
+  fi
+
+  ensure_local_supabase_if_requested
+
+  if [ "$errors" -gt 0 ]; then
+    echo -e "${RED}[FAIL] Pre-flight checks failed with ${errors} error(s). Aborting.${RESET}"
+    exit 1
+  fi
+
+  echo -e "${GREEN}[OK] Pre-flight checks passed.${RESET}"
+}
+
+terminate_pid_tree() {
+  local pid=$1
+  if ! is_pid_alive "$pid" || [ "$pid" = "$$" ]; then
+    return 0
+  fi
+  kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+  sleep 0.25
+  if is_pid_alive "$pid"; then
+    kill -9 -- "-${pid}" 2>/dev/null || kill -9 "${pid}" 2>/dev/null || true
+  fi
+}
+
 free_port_if_needed() {
   local port=$1
-  local name=$2
   local attempts=0
 
   while [ $attempts -lt 5 ]; do
@@ -155,30 +275,27 @@ free_port_if_needed() {
       break
     fi
 
-    # Strategy 1: lsof
     if command -v lsof >/dev/null 2>&1; then
       local pids
       pids=$(lsof -t -i:"${port}" 2>/dev/null || true)
       for pid in $pids; do
-        if [ -n "$pid" ] && is_pid_alive "$pid"; then
-          kill -9 "$pid" 2>/dev/null || true
+        if is_pid_alive "$pid"; then
+          kill -TERM "$pid" 2>/dev/null || true
+          sleep 0.1
+          is_pid_alive "$pid" && kill -9 "$pid" 2>/dev/null || true
         fi
       done
     fi
 
-    # Strategy 2: fuser
     if command -v fuser >/dev/null 2>&1; then
       fuser -k -9 "${port}/tcp" >/dev/null 2>&1 || true
     fi
 
-    # Strategy 3: ss / socket statistics
     if command -v ss >/dev/null 2>&1; then
       local ss_pids
       ss_pids=$(ss -tulpn 2>/dev/null | grep -E "(:${port}\b)" | grep -o -E "pid=[0-9]+" | cut -d= -f2 || true)
       for pid in $ss_pids; do
-        if [ -n "$pid" ] && is_pid_alive "$pid"; then
-          kill -9 "$pid" 2>/dev/null || true
-        fi
+        is_pid_alive "$pid" && kill -9 "$pid" 2>/dev/null || true
       done
     fi
 
@@ -188,35 +305,26 @@ free_port_if_needed() {
 }
 
 kill_existing_processes() {
-  echo -e "${CYAN}[+] Stopping any stray or existing service instances...${RESET}"
+  echo -e "${CYAN}[+] Stopping existing VectraForge service instances...${RESET}"
 
-  # Terminate processes by recorded PID files first
+  local pid_file pid
   for pid_file in "${FRONTEND_PID_FILE}" "${BACKEND_PID_FILE}" "${PYTHON_PID_FILE}" "${TUNNEL_PID_FILE}"; do
-    local pid
     pid=$(read_service_pid "$pid_file")
-    if [ -n "$pid" ] && is_pid_alive "$pid"; then
-      kill -TERM "$pid" 2>/dev/null || true
-      sleep 0.2
-      kill -9 "$pid" 2>/dev/null || true
-    fi
+    [ -n "$pid" ] && terminate_pid_tree "$pid"
     rm -f "$pid_file"
   done
 
-  # Terminate stray dev processes matching command patterns
-  pkill -9 -f "next dev" 2>/dev/null || true
-  pkill -9 -f "nodemon index.js" 2>/dev/null || true
-  pkill -9 -f "uvicorn.*8000" 2>/dev/null || true
-  pkill -9 -f "uvicorn main:app" 2>/dev/null || true
-  pkill -9 -f "devtunnel host" 2>/dev/null || true
-  pkill -9 -f "start-azure-tunnel.sh" 2>/dev/null || true
+  # Match patterns scoped to this repository root to avoid hitting unrelated projects
+  pkill -TERM -f "${ROOT_DIR}/frontend" 2>/dev/null || true
+  pkill -TERM -f "${ROOT_DIR}/backend-node" 2>/dev/null || true
+  pkill -TERM -f "${ROOT_DIR}/service-rag-python" 2>/dev/null || true
+  pkill -TERM -f "${ROOT_DIR}/scripts/start-azure-tunnel.sh" 2>/dev/null || true
 
-  # Release ports cleanly
-  free_port_if_needed 3000 "Frontend"
-  free_port_if_needed 4000 "Backend Node"
-  free_port_if_needed 8000 "Python RAG"
+  free_port_if_needed "${FRONTEND_PORT}"
+  free_port_if_needed "${BACKEND_PORT}"
+  free_port_if_needed "${RAG_PORT}"
 }
 
-# Log Rotation Safeguard (Prune oldest lines if log exceeds 25MB)
 rotate_log_if_large() {
   local log_file=$1
   if [ -f "$log_file" ]; then
@@ -229,32 +337,34 @@ rotate_log_if_large() {
   fi
 }
 
-# Service Launchers
 start_frontend() {
-  free_port_if_needed 3000 "Frontend"
+  free_port_if_needed "${FRONTEND_PORT}"
   rotate_log_if_large "${FRONTEND_LOG}"
-  echo -e "${CYAN}[+] Starting Frontend (Next.js)...${RESET}"
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Frontend (Next.js)" >> "${FRONTEND_LOG}"
+  echo -e "${CYAN}[+] Starting Frontend (Next.js :${FRONTEND_PORT})...${RESET}"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Frontend (Next.js :${FRONTEND_PORT})" >> "${FRONTEND_LOG}"
   setsid bash -c "
     echo \$\$ > '${FRONTEND_PID_FILE}'
     cd '${ROOT_DIR}/frontend' || exit 1
     export TZ='${TZ}'
+    export PORT='${FRONTEND_PORT}'
     export FORCE_COLOR=1
     export COLORTERM=truecolor
     export NEXT_TELEMETRY_DISABLED=1
-    exec npm run dev
+    exec npm run dev -- --port '${FRONTEND_PORT}'
   " </dev/null >> "${FRONTEND_LOG}" 2>&1 &
 }
 
 start_backend() {
-  free_port_if_needed 4000 "Backend"
+  free_port_if_needed "${BACKEND_PORT}"
   rotate_log_if_large "${BACKEND_LOG}"
-  echo -e "${GREEN}[+] Starting Backend (Node.js Express)...${RESET}"
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Backend (Node.js Express)" >> "${BACKEND_LOG}"
+  echo -e "${GREEN}[+] Starting Backend Gateway (Node.js Express :${BACKEND_PORT})...${RESET}"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Backend Gateway (Node.js :${BACKEND_PORT})" >> "${BACKEND_LOG}"
   setsid bash -c "
     echo \$\$ > '${BACKEND_PID_FILE}'
     cd '${ROOT_DIR}/backend-node' || exit 1
     export TZ='${TZ}'
+    export PORT='${BACKEND_PORT}'
+    export RAG_SERVICE_URL='http://${RAG_HOST}:${RAG_PORT}'
     export FORCE_COLOR=1
     export COLORTERM=truecolor
     exec npm run dev
@@ -262,48 +372,57 @@ start_backend() {
 }
 
 start_python() {
-  free_port_if_needed 8000 "Python RAG"
+  local uvicorn_bin
+  uvicorn_bin=$(resolve_uvicorn_bin)
+  if [ -z "$uvicorn_bin" ]; then
+    echo -e "${RED}[FAIL] Cannot start Python RAG: uvicorn not found.${RESET}"
+    return 1
+  fi
+
+  local worker_mode_flag="--workers 1"
+  local mode_label="workers=1"
+  if [ "${UVICORN_RELOAD}" = "1" ] || [ "${UVICORN_RELOAD}" = "true" ]; then
+    worker_mode_flag="--reload"
+    mode_label="reload"
+  fi
+
+  free_port_if_needed "${RAG_PORT}"
   rotate_log_if_large "${PYTHON_LOG}"
-  echo -e "${MAGENTA}[+] Starting RAG Service (Python FastAPI/Uvicorn)...${RESET}"
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Python RAG (FastAPI/Uvicorn)" >> "${PYTHON_LOG}"
+  echo -e "${MAGENTA}[+] Starting Python RAG Engine (${RAG_HOST}:${RAG_PORT}, ${mode_label}, device=${EMBEDDING_DEVICE}, worker=${ENABLE_INGESTION_WORKER})...${RESET}"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Python RAG (${RAG_HOST}:${RAG_PORT}, ${mode_label}, device=${EMBEDDING_DEVICE})" >> "${PYTHON_LOG}"
+
   setsid bash -c "
     echo \$\$ > '${PYTHON_PID_FILE}'
     cd '${ROOT_DIR}/service-rag-python' || exit 1
     export TZ='${TZ}'
-    if [ -d '.venv' ]; then
-      source .venv/bin/activate
-    elif [ -d 'venv' ]; then
-      source venv/bin/activate
-    fi
-
     export PYTHONUNBUFFERED=1
-    export FORCE_COLOR=1
-    export CLICOLOR_FORCE=1
-    export PYTHONIOENCODING=utf-8
-    export TQDM_DISABLE=1
-    export HF_HUB_DISABLE_PROGRESS_BARS=1
-
-    if [ -f '.venv/bin/uvicorn' ]; then
-      exec .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --reload --use-colors
-    elif [ -f 'venv/bin/uvicorn' ]; then
-      exec venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --reload --use-colors
-    elif command -v uvicorn >/dev/null 2>&1; then
-      exec uvicorn main:app --host 127.0.0.1 --port 8000 --reload --use-colors
-    else
-      echo 'Error: uvicorn executable not found in PATH or virtualenv!'
-      exit 1
-    fi
+    export EMBEDDING_DEVICE='${EMBEDDING_DEVICE}'
+    export HF_HUB_OFFLINE='${HF_HUB_OFFLINE}'
+    export TRANSFORMERS_OFFLINE='${TRANSFORMERS_OFFLINE}'
+    export ENABLE_INGESTION_WORKER='${ENABLE_INGESTION_WORKER}'
+    export INGESTION_MAX_CONCURRENT='${INGESTION_MAX_CONCURRENT}'
+    exec '${uvicorn_bin}' main:app --host '${RAG_HOST}' --port '${RAG_PORT}' ${worker_mode_flag} --use-colors
   " </dev/null >> "${PYTHON_LOG}" 2>&1 &
 }
 
 start_tunnel() {
   rotate_log_if_large "${TUNNEL_LOG}"
+  if [ ! -x "${ROOT_DIR}/scripts/start-azure-tunnel.sh" ] && [ ! -f "${ROOT_DIR}/scripts/start-azure-tunnel.sh" ]; then
+    echo -e "${YELLOW}[WARN] scripts/start-azure-tunnel.sh not found; skipping tunnel.${RESET}"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] scripts/start-azure-tunnel.sh not found" >> "${TUNNEL_LOG}"
+    return 0
+  fi
+  if ! command -v devtunnel >/dev/null 2>&1; then
+    echo -e "${YELLOW}[WARN] 'devtunnel' CLI not found in PATH; skipping Azure Dev Tunnel.${RESET}"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] devtunnel CLI missing in PATH; tunnel skipped" >> "${TUNNEL_LOG}"
+    return 0
+  fi
   echo -e "${YELLOW}[+] Starting Azure Dev Tunnel (${DEVTUNNEL_NAME})...${RESET}"
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Starting Azure Dev Tunnel (${DEVTUNNEL_NAME})" >> "${TUNNEL_LOG}"
   setsid bash -c "
     echo \$\$ > '${TUNNEL_PID_FILE}'
     export TZ='${TZ}'
-    exec '${ROOT_DIR}/scripts/start-azure-tunnel.sh'
+    exec bash '${ROOT_DIR}/scripts/start-azure-tunnel.sh'
   " </dev/null >> "${TUNNEL_LOG}" 2>&1 &
 }
 
@@ -311,59 +430,76 @@ start_all_services() {
   start_frontend
   start_backend
   start_python
-  start_tunnel
+  if [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
+    start_tunnel
+  else
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Azure Dev Tunnel disabled (pass --tunnel or set ENABLE_TUNNEL=true to start)" >> "${TUNNEL_LOG}"
+  fi
 }
 
-# Service Stoppers
+wait_for_services_ready() {
+  local timeout_secs="${1:-20}"
+  local elapsed=0
+  local py_ready=0
+  local be_ready=0
+  local fe_ready=0
+
+  echo -e "${CYAN}[i] Waiting for services to pass readiness checks (timeout ${timeout_secs}s)...${RESET}"
+
+  while [ "$elapsed" -lt "$timeout_secs" ]; do
+    if [ "$py_ready" -eq 0 ] && check_http_endpoint "http://${RAG_HOST}:${RAG_PORT}/health"; then
+      py_ready=1
+    fi
+    if [ "$be_ready" -eq 0 ] && check_http_endpoint "http://127.0.0.1:${BACKEND_PORT}/health"; then
+      be_ready=1
+    fi
+    if [ "$fe_ready" -eq 0 ] && check_port_raw "${FRONTEND_PORT}"; then
+      fe_ready=1
+    fi
+
+    if [ "$py_ready" -eq 1 ] && [ "$be_ready" -eq 1 ] && [ "$fe_ready" -eq 1 ]; then
+      return 0
+    fi
+
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+
+  return 0
+}
+
 stop_service() {
   local target=$1
+  local pid=""
   case "$target" in
     "frontend")
-      local pid
       pid=$(read_service_pid "${FRONTEND_PID_FILE}")
-      if [ -n "$pid" ] && is_pid_alive "$pid"; then
-        kill -TERM "$pid" 2>/dev/null || true
-        kill -- "-$pid" 2>/dev/null || true
-      fi
-      pkill -9 -f "next dev" 2>/dev/null || true
+      [ -n "$pid" ] && terminate_pid_tree "$pid"
+      pkill -TERM -f "${ROOT_DIR}/frontend" 2>/dev/null || true
       rm -f "${FRONTEND_PID_FILE}"
-      free_port_if_needed 3000 "Frontend"
+      free_port_if_needed "${FRONTEND_PORT}"
       last_action_msg="${YELLOW}[!] Stopped Frontend (Next.js)${RESET}"
       ;;
     "backend")
-      local pid
       pid=$(read_service_pid "${BACKEND_PID_FILE}")
-      if [ -n "$pid" ] && is_pid_alive "$pid"; then
-        kill -TERM "$pid" 2>/dev/null || true
-        kill -- "-$pid" 2>/dev/null || true
-      fi
-      pkill -9 -f "nodemon index.js" 2>/dev/null || true
+      [ -n "$pid" ] && terminate_pid_tree "$pid"
+      pkill -TERM -f "${ROOT_DIR}/backend-node" 2>/dev/null || true
       rm -f "${BACKEND_PID_FILE}"
-      free_port_if_needed 4000 "Backend"
-      last_action_msg="${YELLOW}[!] Stopped Backend Node.js${RESET}"
+      free_port_if_needed "${BACKEND_PORT}"
+      last_action_msg="${YELLOW}[!] Stopped Backend Gateway (Node.js)${RESET}"
       ;;
     "python")
-      local pid
       pid=$(read_service_pid "${PYTHON_PID_FILE}")
-      if [ -n "$pid" ] && is_pid_alive "$pid"; then
-        kill -TERM "$pid" 2>/dev/null || true
-        kill -- "-$pid" 2>/dev/null || true
-      fi
-      pkill -9 -f "uvicorn.*8000" 2>/dev/null || true
-      pkill -9 -f "uvicorn main:app" 2>/dev/null || true
+      [ -n "$pid" ] && terminate_pid_tree "$pid"
+      pkill -TERM -f "${ROOT_DIR}/service-rag-python" 2>/dev/null || true
       rm -f "${PYTHON_PID_FILE}"
-      free_port_if_needed 8000 "Python RAG"
+      free_port_if_needed "${RAG_PORT}"
       last_action_msg="${YELLOW}[!] Stopped Python RAG Service${RESET}"
       ;;
     "tunnel")
-      local pid
       pid=$(read_service_pid "${TUNNEL_PID_FILE}")
-      if [ -n "$pid" ] && is_pid_alive "$pid"; then
-        kill -TERM "$pid" 2>/dev/null || true
-        kill -- "-$pid" 2>/dev/null || true
-      fi
-      pkill -9 -f "devtunnel host" 2>/dev/null || true
-      pkill -9 -f "start-azure-tunnel.sh" 2>/dev/null || true
+      [ -n "$pid" ] && terminate_pid_tree "$pid"
+      pkill -TERM -f "${ROOT_DIR}/scripts/start-azure-tunnel.sh" 2>/dev/null || true
       rm -f "${TUNNEL_PID_FILE}"
       last_action_msg="${YELLOW}[!] Stopped Azure Dev Tunnel${RESET}"
       ;;
@@ -381,12 +517,10 @@ stop_all_services() {
   stop_service "all"
 }
 
-# Status Badges
 get_status_badge() {
   local status=$1
   local pid_file=$2
   local log_file=$3
-
   local recorded_pid
   recorded_pid=$(read_service_pid "$pid_file")
 
@@ -408,18 +542,28 @@ get_status_badge() {
 get_tunnel_badge() {
   local pid
   pid=$(read_service_pid "${TUNNEL_PID_FILE}")
-  if [ -z "$pid" ]; then
-    pid=$(pgrep -f "devtunnel host" | head -n 1)
-  fi
-
   if [ -n "$pid" ] && is_pid_alive "$pid"; then
     echo -e "${GREEN}[ONLINE] ${DIM}(${DEVTUNNEL_NAME}, PID ${pid})${RESET}"
-  else
+  elif [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
     echo -e "${DIM}[STOPPED]${RESET}"
+  else
+    echo -e "${DIM}[DISABLED] (--tunnel)${RESET}"
   fi
 }
 
-# Utility Actions
+get_supabase_badge() {
+  local api_st db_st
+  api_st=$(check_port "${SUPABASE_API_PORT}")
+  db_st=$(check_port "${SUPABASE_DB_PORT}")
+  if [ "$api_st" = "ONLINE" ] && [ "$db_st" = "ONLINE" ]; then
+    echo -e "${GREEN}[ONLINE] ${DIM}(API :${SUPABASE_API_PORT}, PG :${SUPABASE_DB_PORT})${RESET}"
+  elif [ "$api_st" = "ONLINE" ] || [ "$db_st" = "ONLINE" ]; then
+    echo -e "${YELLOW}[PARTIAL] ${DIM}(API:${api_st} PG:${db_st})${RESET}"
+  else
+    echo -e "${YELLOW}[OFFLINE] ${DIM}(ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT})${RESET}"
+  fi
+}
+
 clear_logs() {
   > "${FRONTEND_LOG}"
   > "${BACKEND_LOG}"
@@ -441,13 +585,13 @@ copy_active_log_to_clipboard() {
   if [ -f "$target_log" ]; then
     if command -v wl-copy >/dev/null 2>&1; then
       tail -n 100 "$target_log" | wl-copy 2>/dev/null || true
-      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard (Wayland)!${RESET}"
+      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard (Wayland).${RESET}"
     elif command -v xclip >/dev/null 2>&1; then
       tail -n 100 "$target_log" | xclip -selection clipboard -i 2>/dev/null || true
-      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard (X11)!${RESET}"
+      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard (X11).${RESET}"
     elif command -v xsel >/dev/null 2>&1; then
       tail -n 100 "$target_log" | xsel -i -b 2>/dev/null || true
-      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard!${RESET}"
+      last_action_msg="${GREEN}[OK] Copied last 100 log lines to system clipboard.${RESET}"
     else
       last_action_msg="${YELLOW}[WARN] No clipboard utility (wl-copy/xclip/xsel) found on system.${RESET}"
     fi
@@ -465,64 +609,97 @@ open_url() {
   fi
 }
 
-# Non-interactive CLI Status Output
 print_cli_status() {
-  local fe_st
-  local be_st
-  local py_st
-  fe_st=$(check_port 3000)
-  be_st=$(check_port 4000)
-  py_st=$(check_port 8000)
+  local fe_st be_st py_st
+  fe_st=$(check_port "${FRONTEND_PORT}")
+  be_st=$(check_port "${BACKEND_PORT}")
+  py_st=$(check_port "${RAG_PORT}")
 
-  local fe_pid
-  local be_pid
-  local py_pid
+  local fe_pid be_pid py_pid
   fe_pid=$(read_service_pid "${FRONTEND_PID_FILE}")
   be_pid=$(read_service_pid "${BACKEND_PID_FILE}")
   py_pid=$(read_service_pid "${PYTHON_PID_FILE}")
 
+  local py_mode="workers=1"
+  if [ "${UVICORN_RELOAD}" = "1" ] || [ "${UVICORN_RELOAD}" = "true" ]; then
+    py_mode="reload"
+  fi
+
   echo -e "${BOLD}VectraForge Service Status:${RESET}"
-  echo -e "  Frontend (Next.js)    : Port 3000 | PID: ${fe_pid:-OFF} | Status: $(get_status_badge "$fe_st" "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}")"
-  echo -e "  Backend (Node Express): Port 4000 | PID: ${be_pid:-OFF} | Status: $(get_status_badge "$be_st" "${BACKEND_PID_FILE}" "${BACKEND_LOG}")"
-  echo -e "  Python RAG (FastAPI)  : Port 8000 | PID: ${py_pid:-OFF} | Status: $(get_status_badge "$py_st" "${PYTHON_PID_FILE}" "${PYTHON_LOG}")"
-  local tu_badge
-  tu_badge=$(get_tunnel_badge)
-  echo -e "  Azure Dev Tunnel      : ${DEVTUNNEL_NAME} | Status: ${tu_badge}"
+  echo -e "  Frontend (Next.js)     : Port ${FRONTEND_PORT} | PID: ${fe_pid:-OFF} | Status: $(get_status_badge "$fe_st" "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}")"
+  echo -e "  Backend (Node Gateway) : Port ${BACKEND_PORT} | PID: ${be_pid:-OFF} | Status: $(get_status_badge "$be_st" "${BACKEND_PID_FILE}" "${BACKEND_LOG}")"
+  echo -e "  Python RAG (FastAPI)   : Port ${RAG_PORT} | PID: ${py_pid:-OFF} | Status: $(get_status_badge "$py_st" "${PYTHON_PID_FILE}" "${PYTHON_LOG}") ${DIM}[${py_mode}, device=${EMBEDDING_DEVICE}, worker=${ENABLE_INGESTION_WORKER}]${RESET}"
+  echo -e "  Local Supabase         : Ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT} | Status: $(get_supabase_badge)"
+  echo -e "  Azure Dev Tunnel       : ${DEVTUNNEL_NAME} | Status: $(get_tunnel_badge)"
 }
 
-# CLI Help Usage
+print_health_report() {
+  local exit_code=0
+  echo -e "${BOLD}VectraForge Health Verification:${RESET}"
+
+  if check_http_endpoint "http://${RAG_HOST}:${RAG_PORT}/health"; then
+    echo -e "  Python RAG (/health)   : ${GREEN}[OK]${RESET} http://${RAG_HOST}:${RAG_PORT}/health"
+  else
+    echo -e "  Python RAG (/health)   : ${RED}[FAIL]${RESET} http://${RAG_HOST}:${RAG_PORT}/health"
+    exit_code=1
+  fi
+
+  if check_http_endpoint "http://127.0.0.1:${BACKEND_PORT}/health"; then
+    echo -e "  Node Gateway (/health) : ${GREEN}[OK]${RESET} http://127.0.0.1:${BACKEND_PORT}/health"
+  else
+    echo -e "  Node Gateway (/health) : ${RED}[FAIL]${RESET} http://127.0.0.1:${BACKEND_PORT}/health"
+    exit_code=1
+  fi
+
+  if check_http_endpoint "http://127.0.0.1:${FRONTEND_PORT}/login"; then
+    echo -e "  Frontend (/login)      : ${GREEN}[OK]${RESET} http://127.0.0.1:${FRONTEND_PORT}/login"
+  elif check_port_raw "${FRONTEND_PORT}"; then
+    echo -e "  Frontend (TCP)         : ${YELLOW}[LISTENING]${RESET} http://127.0.0.1:${FRONTEND_PORT}"
+  else
+    echo -e "  Frontend               : ${RED}[FAIL]${RESET} http://127.0.0.1:${FRONTEND_PORT}"
+    exit_code=1
+  fi
+
+  echo -e "  Local Supabase         : $(get_supabase_badge)"
+  return "$exit_code"
+}
+
 show_usage() {
   echo -e "${BOLD}VectraForge Service Manager${RESET}"
-  echo -e "Usage: ./start.sh [OPTION]"
+  echo -e "Usage: ./start.sh [FLAGS] [COMMAND]"
   echo -e ""
-  echo -e "Options:"
-  echo -e "  ${BOLD}(no args)${RESET}         Start all services in background and exit"
-  echo -e "  ${BOLD}-t, --tmux${RESET}        Launch or attach to balanced 2x2 tmux service dashboard"
-  echo -e "  ${BOLD}-c, --controller${RESET}  Open interactive service controller & log streamer"
-  echo -e "  ${BOLD}-s, --status${RESET}      Print current service statuses and exit"
+  echo -e "Commands:"
+  echo -e "  ${BOLD}(no command)${RESET}        Start Frontend, Node Gateway, and Python RAG in background"
+  echo -e "  ${BOLD}-t, --tmux${RESET}          Launch or attach to balanced 2x2 tmux service dashboard"
+  echo -e "  ${BOLD}-c, --controller${RESET}    Open interactive service controller & log streamer"
+  echo -e "  ${BOLD}-s, --status${RESET}        Print current service statuses and exit"
+  echo -e "  ${BOLD}--health${RESET}            Probe HTTP /health endpoints for all core services"
   echo -e "  ${BOLD}-r, --restart <svc>${RESET} Restart a service: frontend|backend|python|tunnel|all"
-  echo -e "  ${BOLD}-k, --stop${RESET}        Stop all running services and free ports"
-  echo -e "  ${BOLD}--stream-log <svc>${RESET} Stream formatted color logs for: frontend|backend|python|tunnel"
-  echo -e "  ${BOLD}-h, --help${RESET}        Show this help message"
+  echo -e "  ${BOLD}-k, --stop${RESET}          Stop all running services and free ports"
+  echo -e "  ${BOLD}--stream-log <svc>${RESET}  Stream formatted color logs for: frontend|backend|python|tunnel"
+  echo -e "  ${BOLD}-h, --help${RESET}          Show this help message"
+  echo -e ""
+  echo -e "Modifiers:"
+  echo -e "  ${BOLD}--tunnel${RESET}            Opt-in to launching Azure Dev Tunnel (or set ENABLE_TUNNEL=true)"
+  echo -e "  ${BOLD}--supabase${RESET}          Auto-run 'npx supabase start' if ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT} are offline"
+  echo -e "  ${BOLD}--reload${RESET}            Run Python RAG with uvicorn --reload instead of locked --workers 1"
   echo -e ""
   echo -e "Tmux Mode Shortcuts:"
-  echo -e "  [Alt + Arrows]  Seamlessly navigate between panes without tmux prefix"
-  echo -e "  [Alt + z]       Zoom/maximize active pane (press again to restore)"
-  echo -e "  [Ctrl + b d]    Detach from tmux session (leaves all services running)"
-  echo -e "  [Ctrl + b z]    Native tmux pane zoom toggle"
+  echo -e "  [Alt + Arrows]  Move focus between panes without tmux prefix"
+  echo -e "  [Alt + z]       Zoom or restore active pane"
+  echo -e "  [Ctrl + b d]    Detach from tmux session (services remain running)"
   echo -e ""
-  echo -e "Interactive Controller Keybindings (in bottom pane or with -c):"
+  echo -e "Interactive Controller Keybindings:"
   echo -e "  [f] Restart Frontend        [b] Restart Backend        [p] Restart Python RAG"
   echo -e "  [u] Restart Azure Tunnel    [a] Restart All Services   [k] Stop All Services"
   echo -e "  [c] Clear Logs              [t] Open Tmux Dashboard    [y] Copy Log to Clipboard"
-  echo -e "  [o] Open Web App            [d] Open FastAPI Docs      [h] Help Legend"
+  echo -e "  [o] Open Web App            [d] Open Python /health    [h] Help Legend"
   echo -e "  [q] Quit & Shutdown"
 }
 
-# Tmux Mode (Balanced 2x2 Service Grid + Bottom Process Controller)
 launch_tmux() {
   if ! command -v tmux >/dev/null 2>&1; then
-    echo -e "${RED}[WARN] tmux is not installed on this system. Falling back to standard interactive menu.${RESET}"
+    echo -e "${RED}[WARN] tmux is not installed on this system. Falling back to interactive controller.${RESET}"
     local fe_pid be_pid py_pid
     fe_pid=$(read_service_pid "${FRONTEND_PID_FILE}")
     be_pid=$(read_service_pid "${BACKEND_PID_FILE}")
@@ -536,7 +713,6 @@ launch_tmux() {
     return
   fi
 
-  # Start background services if any are stopped
   touch "${FRONTEND_LOG}" "${BACKEND_LOG}" "${PYTHON_LOG}" "${TUNNEL_LOG}"
   local fe_pid be_pid py_pid tu_pid
   fe_pid=$(read_service_pid "${FRONTEND_PID_FILE}")
@@ -544,12 +720,13 @@ launch_tmux() {
   py_pid=$(read_service_pid "${PYTHON_PID_FILE}")
   tu_pid=$(read_service_pid "${TUNNEL_PID_FILE}")
 
-  [ -z "$fe_pid" ] || ! is_pid_alive "$fe_pid" && start_frontend
-  [ -z "$be_pid" ] || ! is_pid_alive "$be_pid" && start_backend
-  [ -z "$py_pid" ] || ! is_pid_alive "$py_pid" && start_python
-  [ -z "$tu_pid" ] || ! is_pid_alive "$tu_pid" && start_tunnel
+  if [ -z "$fe_pid" ] || ! is_pid_alive "$fe_pid"; then start_frontend; fi
+  if [ -z "$be_pid" ] || ! is_pid_alive "$be_pid"; then start_backend; fi
+  if [ -z "$py_pid" ] || ! is_pid_alive "$py_pid"; then start_python; fi
+  if [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
+    if [ -z "$tu_pid" ] || ! is_pid_alive "$tu_pid"; then start_tunnel; fi
+  fi
 
-  # Check if tmux session already exists
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     if [ -n "${TMUX:-}" ]; then
       echo -e "${GREEN}[OK] Already inside tmux. Switching to session '${SESSION}'...${RESET}"
@@ -564,11 +741,9 @@ launch_tmux() {
     fi
   fi
 
-  # 1. Create session with Frontend in initial pane (Top-Left)
   local P_FE
   P_FE=$(tmux new-session -d -P -F "#{pane_id}" -s "$SESSION" -n "VectraForge" "bash '${ROOT_DIR}/start.sh' --stream-log frontend")
 
-  # Tmux Ergonomics & Visual Configuration
   tmux set-option -t "$SESSION" -g mouse on
   tmux set-option -t "$SESSION" -g history-limit 50000
   tmux set-option -t "$SESSION" -g set-clipboard on
@@ -577,23 +752,20 @@ launch_tmux() {
   tmux set-option -t "$SESSION" pane-active-border-style "fg=colour51,bold"
   tmux set-option -t "$SESSION" pane-border-format " #[bold]#{pane_title}#[default] "
 
-  # Status Bar Configuration
   tmux set-option -t "$SESSION" status on
   tmux set-option -t "$SESSION" status-interval 2
   tmux set-option -t "$SESSION" status-style "bg=colour235,fg=colour252"
-  tmux set-option -t "$SESSION" status-left "#[bold]#[fg=colour51] VectraForge #[default]│ "
+  tmux set-option -t "$SESSION" status-left "#[bold]#[fg=colour51] VectraForge #[default]| "
   tmux set-option -t "$SESSION" status-left-length 20
-  tmux set-option -t "$SESSION" status-right "#[fg=colour244]%Y-%m-%d %H:%M:%S #[bold]#[fg=colour84]│ Alt+Arrows: Move Pane │ Alt+z: Zoom #[default]"
+  tmux set-option -t "$SESSION" status-right "#[fg=colour244]%Y-%m-%d %H:%M:%S #[bold]#[fg=colour84]| Alt+Arrows: Move Pane | Alt+z: Zoom #[default]"
   tmux set-option -t "$SESSION" status-right-length 75
 
-  # Quick Navigation Bindings (no prefix required)
   tmux bind-key -n M-Left select-pane -L
   tmux bind-key -n M-Right select-pane -R
   tmux bind-key -n M-Up select-pane -U
   tmux bind-key -n M-Down select-pane -D
   tmux bind-key -n M-z resize-pane -Z
 
-  # Clipboard bindings (Wayland & X11)
   if command -v wl-copy >/dev/null 2>&1; then
     tmux bind-key -T copy-mode C-c send-keys -X copy-pipe "wl-copy"
     tmux bind-key -T copy-mode-vi C-c send-keys -X copy-pipe "wl-copy"
@@ -608,44 +780,35 @@ launch_tmux() {
     tmux bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe "xsel -i -b"
   fi
 
-  # 2. Split vertically to create the bottom Controller pane (takes exactly 7 lines at bottom)
   local P_CTRL
   P_CTRL=$(tmux split-window -v -l 7 -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --tmux-controller")
 
-  # 3. Split top area horizontally: Left side stays Frontend (P_FE), Right side is Backend (P_BE)
   local P_BE
   P_BE=$(tmux split-window -h -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log backend")
 
-  # 4. Split P_FE vertically: Top-Left is Frontend (P_FE), Bottom-Left is Python RAG (P_PY)
   local P_PY
   P_PY=$(tmux split-window -v -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log python")
 
-  # 5. Split P_BE vertically: Top-Right is Backend (P_BE), Bottom-Right is Azure Tunnel (P_TU)
   local P_TU
   P_TU=$(tmux split-window -v -P -F "#{pane_id}" -t "$P_BE" "bash '${ROOT_DIR}/start.sh' --stream-log tunnel")
 
-  # Tag each pane accurately by its immutable pane ID
-  [ -n "$P_FE" ] && tmux select-pane -t "$P_FE" -T "[1] Frontend (Next.js :3000)"
-  [ -n "$P_BE" ] && tmux select-pane -t "$P_BE" -T "[2] Backend Gateway (Node :4000)"
-  [ -n "$P_PY" ] && tmux select-pane -t "$P_PY" -T "[3] Python RAG Engine (:8000)"
+  [ -n "$P_FE" ] && tmux select-pane -t "$P_FE" -T "[1] Frontend (Next.js :${FRONTEND_PORT})"
+  [ -n "$P_BE" ] && tmux select-pane -t "$P_BE" -T "[2] Backend Gateway (Node :${BACKEND_PORT})"
+  [ -n "$P_PY" ] && tmux select-pane -t "$P_PY" -T "[3] Python RAG Engine (:${RAG_PORT})"
   [ -n "$P_TU" ] && tmux select-pane -t "$P_TU" -T "[4] Azure Dev Tunnel (${DEVTUNNEL_NAME})"
   [ -n "$P_CTRL" ] && tmux select-pane -t "$P_CTRL" -T "[5] VectraForge Process Controller"
-
-  # Focus the interactive controller pane
   [ -n "$P_CTRL" ] && tmux select-pane -t "$P_CTRL"
 
-  # Handle non-interactive environments (scripts / headless runner / dumb terminal)
-  if { [ ! -t 0 ] || [ "$TERM" = "dumb" ] || [ -z "$TERM" ]; } && [ -z "${TMUX:-}" ]; then
+  if { [ ! -t 0 ] || [ "${TERM:-}" = "dumb" ] || [ -z "${TERM:-}" ]; } && [ -z "${TMUX:-}" ]; then
     echo -e "${GREEN}[OK] Created tmux session '${SESSION}' in background.${RESET}"
     echo -e "${DIM}Attach anytime in your terminal with: tmux attach-session -t ${SESSION}${RESET}"
     return
   fi
 
-  # Handle nesting vs standalone attach
   if [ -n "${TMUX:-}" ]; then
     echo -e "${GREEN}[OK] Created tmux session '${SESSION}'.${RESET}"
     tmux switch-client -t "$SESSION" 2>/dev/null || {
-      echo -e "${YELLOW}[WARN] Nested inside tmux. Switch to session '${SESSION}' with: tmux switch-client -t ${SESSION}${RESET}"
+      echo -e "${YELLOW}[WARN] Nested inside tmux. Switch with: tmux switch-client -t ${SESSION}${RESET}"
     }
   else
     echo -e "${GREEN}[OK] Attaching to tmux session '${SESSION}'...${RESET}"
@@ -655,22 +818,21 @@ launch_tmux() {
   fi
 }
 
-# Stream individual service log in pane with colorization
 stream_log() {
   local service=$1
   local target_log=""
   local title=""
   case "$service" in
-    "frontend") target_log="${FRONTEND_LOG}"; title="Next.js Frontend (Port 3000)" ;;
-    "backend") target_log="${BACKEND_LOG}"; title="Node.js Gateway (Port 4000)" ;;
-    "python") target_log="${PYTHON_LOG}"; title="Python RAG Service (Port 8000)" ;;
+    "frontend") target_log="${FRONTEND_LOG}"; title="Next.js Frontend (Port ${FRONTEND_PORT})" ;;
+    "backend") target_log="${BACKEND_LOG}"; title="Node.js Gateway (Port ${BACKEND_PORT})" ;;
+    "python") target_log="${PYTHON_LOG}"; title="Python RAG Service (Port ${RAG_PORT})" ;;
     "tunnel") target_log="${TUNNEL_LOG}"; title="Azure Dev Tunnel (${DEVTUNNEL_NAME})" ;;
     *) echo "Unknown service: $service"; exit 1 ;;
   esac
 
   touch "$target_log"
   echo -e "${BOLD}${CYAN}[LOG] Streaming ${title}...${RESET} ${DIM}[Timezone: ${TZ:-$(date +%Z)}]${RESET}"
-  echo -e "${DIM}[File: ${target_log} │ Alt+z: Zoom │ Alt+Arrows: Navigate]${RESET}\n"
+  echo -e "${DIM}[File: ${target_log} | Alt+z: Zoom | Alt+Arrows: Navigate]${RESET}\n"
 
   while true; do
     tail -n 60 -F "$target_log" 2>/dev/null | colorize_logs
@@ -678,7 +840,6 @@ stream_log() {
   done
 }
 
-# Log Tail & Colorizer
 tail_pid=""
 
 stop_tail() {
@@ -692,16 +853,11 @@ colorize_logs() {
   sed -u \
     -e 's/\(\[[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}[ T][0-9]\{2\}:[0-9]\{2\}:[0-9]\{2\}\(\.[0-9]\{3\}\)\?[^]]*\]\)/\x1b[36m\x1b[2m\1\x1b[0m/g' \
     -e 's/\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}[ T][0-9]\{2\}:[0-9]\{2\}:[0-9]\{2\}\)/\x1b[36m\x1b[2m\1\x1b[0m/g' \
-    -e 's/\(▲ Next.js[^\x1b]*\)/\x1b[36m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(✓ Compiled[^\x1b]*\)/\x1b[32m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(✓[[:space:]]\+\)/\x1b[32m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(○ Compiling[^\x1b]*\)/\x1b[33m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(○[[:space:]]\+\)/\x1b[33m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(⨯[[:space:]]\+\)/\x1b[31m\x1b[1m\1\x1b[0m/g' \
+    -e 's/\(Next\.js[^\x1b]*\)/\x1b[36m\x1b[1m\1\x1b[0m/g' \
+    -e 's/\(Compiled[^\x1b]*\)/\x1b[32m\x1b[1m\1\x1b[0m/g' \
+    -e 's/\(Compiling[^\x1b]*\)/\x1b[33m\x1b[1m\1\x1b[0m/g' \
     -e 's/\(Failed to compile[^\x1b]*\)/\x1b[31m\x1b[1m\1\x1b[0m/g' \
     -e 's/\(Ready in [0-9]\+ms\)/\x1b[32m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(⚠[[:space:]]\+\)/\x1b[33m\x1b[1m\1\x1b[0m/g' \
-    -e 's/\(Fast Refresh[^\x1b]*\)/\x1b[35m\x1b[1m\1\x1b[0m/g' \
     -e 's/\(INFO:\?[[:space:]]\+\)/\x1b[32m\x1b[1m\1\x1b[0m/g' \
     -e 's/\(\[INFO\]\)/\x1b[32m\x1b[1m[INFO]\x1b[0m/g' \
     -e 's/\(WARNING:\?[[:space:]]\+\)/\x1b[33m\x1b[1m\1\x1b[0m/g' \
@@ -721,12 +877,11 @@ colorize_logs() {
     -e 's/\("GET[^"]*"\)/\x1b[36m\1\x1b[0m/g' \
     -e 's/\("POST[^"]*"\)/\x1b[35m\1\x1b[0m/g' \
     -e 's/\( 200 OK\| 200 \| 201 \| 304 \)/\x1b[32m\1\x1b[0m/g' \
-    -e 's/\( 404 \| 400 \| 422 \)/\x1b[33m\1\x1b[0m/g' \
+    -e 's/\( 401 \| 403 \| 404 \| 400 \| 422 \)/\x1b[33m\1\x1b[0m/g' \
     -e 's/\( 500 \| 502 \| 503 \)/\x1b[31m\x1b[1m\1\x1b[0m/g' \
     -e 's/\(in [0-9]\+ms\)/\x1b[36m\1\x1b[0m/g'
 }
 
-# Dedicated Tmux Compact Controller (Fixed 5-line non-scrolling process dashboard)
 run_tmux_controller() {
   trap cleanup_and_exit SIGINT SIGTERM
   trap restore_terminal EXIT
@@ -735,25 +890,25 @@ run_tmux_controller() {
 
   while true; do
     local fe_st be_st py_st tu_st
-    fe_st=$(check_port 3000)
-    be_st=$(check_port 4000)
-    py_st=$(check_port 8000)
+    fe_st=$(check_port "${FRONTEND_PORT}")
+    be_st=$(check_port "${BACKEND_PORT}")
+    py_st=$(check_port "${RAG_PORT}")
     tu_st=$(get_tunnel_badge)
 
-    local fe_badge="${RED}[3000 OFF]${RESET}"
-    local be_badge="${RED}[4000 OFF]${RESET}"
-    local py_badge="${RED}[8000 OFF]${RESET}"
-    local tu_badge="${RED}[TUNNEL OFF]${RESET}"
+    local fe_badge="${RED}[${FRONTEND_PORT} OFF]${RESET}"
+    local be_badge="${RED}[${BACKEND_PORT} OFF]${RESET}"
+    local py_badge="${RED}[${RAG_PORT} OFF]${RESET}"
+    local tu_badge="${DIM}[TUNNEL OFF]${RESET}"
 
-    [ "$fe_st" == "ONLINE" ] && fe_badge="${GREEN}[3000 OK]${RESET}"
-    [ "$be_st" == "ONLINE" ] && be_badge="${GREEN}[4000 OK]${RESET}"
-    [ "$py_st" == "ONLINE" ] && py_badge="${GREEN}[8000 OK]${RESET}"
+    [ "$fe_st" == "ONLINE" ] && fe_badge="${GREEN}[${FRONTEND_PORT} OK]${RESET}"
+    [ "$be_st" == "ONLINE" ] && be_badge="${GREEN}[${BACKEND_PORT} OK]${RESET}"
+    [ "$py_st" == "ONLINE" ] && py_badge="${GREEN}[${RAG_PORT} OK]${RESET}"
     [[ "$tu_st" == *"ONLINE"* ]] && tu_badge="${GREEN}[TUNNEL OK]${RESET}"
 
     printf "\033[H\033[J"
-    echo -e "${BOLD}${CYAN}VECTRAFORGE CONTROLLER${RESET} │ FE: ${fe_badge} │ BE: ${be_badge} │ PY: ${py_badge} │ ${tu_badge} │ ${DIM}Alt+Arrows: Move │ Alt+z: Zoom${RESET}"
+    echo -e "${BOLD}${CYAN}VECTRAFORGE CONTROLLER${RESET} | FE: ${fe_badge} | BE: ${be_badge} | PY: ${py_badge} | ${tu_badge} | ${DIM}Alt+Arrows: Move | Alt+z: Zoom${RESET}"
     echo -e " ${BOLD}Hotkeys:${RESET} [${BOLD}f${RESET}] Restart FE   [${BOLD}b${RESET}] Restart BE   [${BOLD}p${RESET}] Restart Python   [${BOLD}u${RESET}] Restart Tunnel   [${BOLD}a${RESET}] Restart All"
-    echo -e "          [${BOLD}c${RESET}] Clear Logs    [${BOLD}o${RESET}] Open App UI  [${BOLD}d${RESET}] Open API Docs    [${BOLD}k${RESET}] Stop All         [${BOLD}q${RESET}] Shutdown & Exit"
+    echo -e "          [${BOLD}c${RESET}] Clear Logs    [${BOLD}o${RESET}] Open App UI  [${BOLD}d${RESET}] Open /health     [${BOLD}k${RESET}] Stop All         [${BOLD}q${RESET}] Shutdown & Exit"
     if [ -n "$last_msg" ]; then
       echo -e " ${last_msg}"
     else
@@ -778,7 +933,7 @@ run_tmux_controller() {
         "b"|"B")
           stop_service "backend"
           start_backend
-          last_msg="${GREEN}[OK] Restarted Backend Node.js${RESET}"
+          last_msg="${GREEN}[OK] Restarted Backend Gateway (Node.js)${RESET}"
           ;;
         "p"|"P")
           stop_service "python"
@@ -788,27 +943,24 @@ run_tmux_controller() {
         "u"|"U")
           stop_service "tunnel"
           start_tunnel
-          last_msg="${GREEN}[OK] Restarted Azure Dev Tunnel${RESET}"
+          last_msg="${GREEN}[OK] Triggered Azure Dev Tunnel${RESET}"
           ;;
         "a"|"A")
           stop_service "all"
-          start_frontend
-          start_backend
-          start_python
-          start_tunnel
-          last_msg="${GREEN}[OK] Restarted All Services${RESET}"
+          start_all_services
+          last_msg="${GREEN}[OK] Restarted Core Services${RESET}"
           ;;
         "c"|"C")
           clear_logs
           last_msg="${GREEN}[OK] All log files truncated successfully.${RESET}"
           ;;
         "o"|"O")
-          open_url "http://localhost:3000" "Frontend App"
+          open_url "http://localhost:${FRONTEND_PORT}" "Frontend App"
           last_msg="${CYAN}[WEB] Opening Frontend in browser...${RESET}"
           ;;
         "d"|"D")
-          open_url "http://localhost:8000/docs" "FastAPI Docs"
-          last_msg="${CYAN}[WEB] Opening API Docs in browser...${RESET}"
+          open_url "http://${RAG_HOST}:${RAG_PORT}/health" "Python RAG Health"
+          last_msg="${CYAN}[WEB] Opening Python /health in browser...${RESET}"
           ;;
         "k"|"K")
           stop_service "all"
@@ -822,7 +974,6 @@ run_tmux_controller() {
   done
 }
 
-# TUI Views & Rendering
 active_view="status"
 first_draw=true
 last_action_msg=""
@@ -833,38 +984,29 @@ show_header() {
 
 render_status_buffer() {
   local fe_st be_st py_st
-  fe_st=$(check_port 3000)
-  be_st=$(check_port 4000)
-  py_st=$(check_port 8000)
+  fe_st=$(check_port "${FRONTEND_PORT}")
+  be_st=$(check_port "${BACKEND_PORT}")
+  py_st=$(check_port "${RAG_PORT}")
 
-  local tu_badge
+  local tu_badge supa_badge
   tu_badge=$(get_tunnel_badge)
+  supa_badge=$(get_supabase_badge)
 
   local buf=""
-  buf+="${BOLD}${BLUE}======================================================================${RESET}${CLEAR_LINE}\n"
-  buf+="${BOLD}${CYAN}               VECTRAFORGE MULTI-SERVICE CONTROLLER                  ${RESET}${CLEAR_LINE}\n"
-  buf+="${BOLD}${BLUE}======================================================================${RESET}${CLEAR_LINE}\n"
-  buf+=" ${BOLD}1. Frontend (Next.js)${RESET}     : http://localhost:3000 | Status: $(get_status_badge "$fe_st" "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}")${CLEAR_LINE}\n"
-  buf+=" ${BOLD}2. Backend (Node.js)${RESET}     : http://localhost:4000 | Status: $(get_status_badge "$be_st" "${BACKEND_PID_FILE}" "${BACKEND_LOG}")${CLEAR_LINE}\n"
-  buf+=" ${BOLD}3. RAG Service (Python)${RESET}  : http://localhost:8000 | Status: $(get_status_badge "$py_st" "${PYTHON_PID_FILE}" "${PYTHON_LOG}")${CLEAR_LINE}\n"
-  buf+=" ${BOLD}4. Azure Dev Tunnel${RESET}      : ${DEVTUNNEL_NAME} | Status: ${tu_badge}${CLEAR_LINE}\n"
-  buf+="${BLUE}----------------------------------------------------------------------${RESET}${CLEAR_LINE}\n"
-  buf+=" ${BOLD}Controls & Hotkeys:${RESET}${CLEAR_LINE}\n"
-  buf+="   [${BOLD}1-4${RESET}] View Logs   [${BOLD}5${RESET}] Combined Logs   [${BOLD}s${RESET}] Status Screen   [${BOLD}c${RESET}] Clear Logs${CLEAR_LINE}\n"
-  buf+="   [${BOLD}f/b/p/u/a${RESET}] Restart Service (u: Tunnel)  [${BOLD}k${RESET}] Stop All${CLEAR_LINE}\n"
-  buf+="   [${BOLD}o${RESET}] Open App UI     [${BOLD}d${RESET}] Open API Docs    [${BOLD}t${RESET}] Tmux Mode     [${BOLD}q${RESET}] Quit All${CLEAR_LINE}\n"
-  buf+="   [${BOLD}h${RESET}] Help Legend${CLEAR_LINE}\n"
-  buf+="${BLUE}======================================================================${RESET}${CLEAR_LINE}\n"
+  buf+="${BOLD}${CYAN}VECTRAFORGE MULTI-SERVICE CONTROLLER${RESET}${CLEAR_LINE}\n"
+  buf+=" ${BOLD}1. Frontend (Next.js)${RESET}     : http://localhost:${FRONTEND_PORT} | Status: $(get_status_badge "$fe_st" "${FRONTEND_PID_FILE}" "${FRONTEND_LOG}")${CLEAR_LINE}\n"
+  buf+=" ${BOLD}2. Backend Gateway (Node)${RESET} : http://localhost:${BACKEND_PORT} | Status: $(get_status_badge "$be_st" "${BACKEND_PID_FILE}" "${BACKEND_LOG}")${CLEAR_LINE}\n"
+  buf+=" ${BOLD}3. RAG Engine (Python)${RESET}    : http://${RAG_HOST}:${RAG_PORT} | Status: $(get_status_badge "$py_st" "${PYTHON_PID_FILE}" "${PYTHON_LOG}")${CLEAR_LINE}\n"
+  buf+=" ${BOLD}4. Azure Dev Tunnel${RESET}       : ${DEVTUNNEL_NAME} | Status: ${tu_badge}${CLEAR_LINE}\n"
+  buf+=" ${BOLD}5. Local Supabase${RESET}         : Ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT} | Status: ${supa_badge}${CLEAR_LINE}\n"
+  buf+=" ${BOLD}Views:${RESET}   [1] FE Logs  [2] BE Logs  [3] Python Logs  [4] Tunnel  [5] Combined  [s] Status${CLEAR_LINE}\n"
+  buf+=" ${BOLD}Actions:${RESET} [f] Rest FE  [b] Rest BE  [p] Rest Python  [u] Tunnel  [a] Rest All  [t] Tmux${CLEAR_LINE}\n"
+  buf+=" ${BOLD}Utils:${RESET}   [c] Clear    [y] Copy     [o] Open Web App [d] /health [k] Stop All  [h] Help  [q] Quit${CLEAR_LINE}\n"
 
   if [ -n "$last_action_msg" ]; then
     buf+=" ${last_action_msg}${CLEAR_LINE}\n"
-    buf+="${BLUE}----------------------------------------------------------------------${RESET}${CLEAR_LINE}\n"
-  fi
-
-  if [ "$active_view" == "status" ]; then
-    buf+="${BOLD}${GREEN}All services managed automatically in background.${RESET}${CLEAR_LINE}\n"
-    buf+="${DIM}Logs directory: ${LOG_DIR}${RESET}${CLEAR_LINE}\n"
-    buf+="\nPress control key [1-4, s, t, f, b, p, a, c, o, d, k, q, h]...${CLEAR_LINE}\n"
+  else
+    buf+="${CLEAR_LINE}\n"
   fi
 
   printf "%b" "$buf"
@@ -887,32 +1029,32 @@ render_view() {
 
   case "$active_view" in
     "frontend")
-      echo -e "${BOLD}${CYAN}--- LIVE LOGS: FRONTEND (Press 's' for Status, 'q' to Quit) ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${CYAN}[LIVE LOGS: FRONTEND] (Press 's' for Status, 'q' to Quit)${RESET}${CLEAR_LINE}"
       tail -n 25 -F "${FRONTEND_LOG}" | colorize_logs &
       tail_pid=$!
       ;;
     "backend")
-      echo -e "${BOLD}${GREEN}--- LIVE LOGS: BACKEND NODE [${TZ:-$(date +%Z)}] (Press 's' for Status, 'q' to Quit) ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${GREEN}[LIVE LOGS: BACKEND NODE (${TZ:-$(date +%Z)})] (Press 's' for Status, 'q' to Quit)${RESET}${CLEAR_LINE}"
       tail -n 25 -F "${BACKEND_LOG}" | colorize_logs &
       tail_pid=$!
       ;;
     "python")
-      echo -e "${BOLD}${MAGENTA}--- LIVE LOGS: PYTHON RAG [${TZ:-$(date +%Z)}] (Press 's' for Status, 'q' to Quit) ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${MAGENTA}[LIVE LOGS: PYTHON RAG (${TZ:-$(date +%Z)})] (Press 's' for Status, 'q' to Quit)${RESET}${CLEAR_LINE}"
       tail -n 25 -F "${PYTHON_LOG}" | colorize_logs &
       tail_pid=$!
       ;;
     "tunnel")
-      echo -e "${BOLD}${YELLOW}--- LIVE LOGS: AZURE DEV TUNNEL [${TZ:-$(date +%Z)}] (Press 's' for Status, 'q' to Quit) ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${YELLOW}[LIVE LOGS: AZURE DEV TUNNEL (${TZ:-$(date +%Z)})] (Press 's' for Status, 'q' to Quit)${RESET}${CLEAR_LINE}"
       tail -n 25 -F "${TUNNEL_LOG}" | colorize_logs &
       tail_pid=$!
       ;;
     "combined")
-      echo -e "${BOLD}${YELLOW}--- LIVE COMBINED LOGS [${TZ:-$(date +%Z)}] (Press 's' for Status, 'q' to Quit) ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${YELLOW}[LIVE COMBINED LOGS (${TZ:-$(date +%Z)})] (Press 's' for Status, 'q' to Quit)${RESET}${CLEAR_LINE}"
       tail -n 15 -F "${FRONTEND_LOG}" "${BACKEND_LOG}" "${PYTHON_LOG}" "${TUNNEL_LOG}" | colorize_logs &
       tail_pid=$!
       ;;
     "help")
-      echo -e "${BOLD}${CYAN}--- CONTROL KEYBOARD SHORTCUTS HELP ---${RESET}${CLEAR_LINE}"
+      echo -e "${BOLD}${CYAN}[CONTROL KEYBOARD SHORTCUTS HELP]${RESET}${CLEAR_LINE}"
       echo -e "   ${BOLD}1${RESET} : Stream Frontend Logs        ${BOLD}f${RESET} : Restart Frontend${CLEAR_LINE}"
       echo -e "   ${BOLD}2${RESET} : Stream Backend Logs         ${BOLD}b${RESET} : Restart Backend${CLEAR_LINE}"
       echo -e "   ${BOLD}3${RESET} : Stream Python RAG Logs      ${BOLD}p${RESET} : Restart Python RAG${CLEAR_LINE}"
@@ -920,35 +1062,30 @@ render_view() {
       echo -e "   ${BOLD}5${RESET} : Stream Combined Logs        ${BOLD}a${RESET} : Restart All Services${CLEAR_LINE}"
       echo -e "   ${BOLD}s${RESET} : View Service Status         ${BOLD}k${RESET} : Stop All Services${CLEAR_LINE}"
       echo -e "   ${BOLD}t${RESET} : Open Tmux Split Dashboard   ${BOLD}c${RESET} : Truncate / Clear Logs${CLEAR_LINE}"
-      echo -e "   ${BOLD}y${RESET} : Copy Active Log to Clipboard ${BOLD}o${RESET} : Open App (localhost:3000)${CLEAR_LINE}"
-      echo -e "   ${BOLD}d${RESET} : Open API Docs (localhost:8000/docs) ${BOLD}q${RESET} : Shutdown & Quit${CLEAR_LINE}"
+      echo -e "   ${BOLD}y${RESET} : Copy Active Log to Clipboard ${BOLD}o${RESET} : Open App (localhost:${FRONTEND_PORT})${CLEAR_LINE}"
+      echo -e "   ${BOLD}d${RESET} : Open Python /health JSON    ${BOLD}q${RESET} : Shutdown & Quit${CLEAR_LINE}"
       echo -e ""
-      echo -e "  * Note: In Tmux mode or terminal, mouse drag or clipboard hotkeys copy directly.${CLEAR_LINE}"
+      echo -e "  * Note: Python RAG internal routes require X-Internal-Service-Key; /health is unauthenticated.${CLEAR_LINE}"
       echo -e "  * Press 's' to return to Status view.${CLEAR_LINE}"
       ;;
     *)
       echo -e "${BOLD}${GREEN}All services managed automatically in background.${RESET}${CLEAR_LINE}"
       echo -e "${DIM}Logs directory: ${LOG_DIR}${RESET}${CLEAR_LINE}"
-      echo -e "\nPress control key [1-4, s, t, f, b, p, a, c, o, d, k, q, h]...${CLEAR_LINE}"
+      echo -e "\nPress control key [1-5, s, t, f, b, p, a, c, o, d, k, q, h]...${CLEAR_LINE}"
       ;;
   esac
 }
 
-# Main Interactive Controller Loop
 run_controller() {
-  # Trap SIGINT/SIGTERM for clean shutdown
   trap cleanup_and_exit SIGINT SIGTERM
-  # Trap EXIT only to restore cursor and echo (never kills services on normal exit)
   trap restore_terminal EXIT
 
   render_view
 
   while true; do
     local cmd=""
-    # Direct non-blocking read without subshell fork overhead
     read -s -n 1 -t 2 cmd 2>/dev/null || cmd=""
 
-    # Silent escape-sequence flush for arrow keys / mouse scroll
     if [ "$cmd" == $'\x1b' ]; then
       read -s -n 2 -t 0.05 extra 2>/dev/null || true
       cmd=""
@@ -965,8 +1102,8 @@ run_controller() {
         "t"|"T") launch_tmux ;;
         "c"|"C") clear_logs; render_view ;;
         "y"|"Y") copy_active_log_to_clipboard; render_view ;;
-        "o"|"O") open_url "http://localhost:3000" "Frontend App"; render_view ;;
-        "d"|"D") open_url "http://localhost:8000/docs" "Python FastAPI Docs"; render_view ;;
+        "o"|"O") open_url "http://localhost:${FRONTEND_PORT}" "Frontend App"; render_view ;;
+        "d"|"D") open_url "http://${RAG_HOST}:${RAG_PORT}/health" "Python RAG Health"; render_view ;;
         "h"|"H"|"?") active_view="help"; render_view ;;
         "k"|"K")
           stop_service "all"
@@ -982,7 +1119,7 @@ run_controller() {
         "b"|"B")
           stop_service "backend"
           start_backend
-          last_action_msg="${GREEN}[OK] Restarted Backend Node.js${RESET}"
+          last_action_msg="${GREEN}[OK] Restarted Backend Gateway (Node.js)${RESET}"
           sleep 1
           render_view
           ;;
@@ -996,28 +1133,22 @@ run_controller() {
         "u"|"U")
           stop_service "tunnel"
           start_tunnel
-          last_action_msg="${GREEN}[OK] Restarted Azure Dev Tunnel${RESET}"
+          last_action_msg="${GREEN}[OK] Triggered Azure Dev Tunnel${RESET}"
           sleep 1
           render_view
           ;;
         "a"|"A")
           stop_service "all"
-          start_frontend
-          start_backend
-          start_python
-          start_tunnel
-          last_action_msg="${GREEN}[OK] Restarted All Services${RESET}"
+          start_all_services
+          last_action_msg="${GREEN}[OK] Restarted Core Services${RESET}"
           sleep 1
           render_view
           ;;
         "q"|"Q")
           cleanup_and_exit
           ;;
-        *)
-          ;;
       esac
     else
-      # Periodic non-blocking atomic refresh of status screen without buffer flicker or scroll
       if [ "$active_view" == "status" ]; then
         printf "\033[H%b\033[J" "$(render_status_buffer)"
       fi
@@ -1031,7 +1162,6 @@ cleanup_and_exit() {
   echo -e "\n${YELLOW}[WARN] Stopping all services...${RESET}"
   stop_all_services
 
-  # If running inside the VectraForge tmux session, close the session too
   if [ -n "${TMUX:-}" ]; then
     local current_session
     current_session=$(tmux display-message -p '#S' 2>/dev/null || true)
@@ -1045,8 +1175,80 @@ cleanup_and_exit() {
   exit 0
 }
 
-# Top-Level Command-Line Argument Dispatcher
-case "${1:-}" in
+handle_restart_command() {
+  local target="${1:-all}"
+  case "$target" in
+    frontend|fe)
+      stop_service "frontend"
+      start_frontend
+      echo -e "${GREEN}[OK] Restarted Frontend (Next.js)${RESET}"
+      ;;
+    backend|be)
+      stop_service "backend"
+      start_backend
+      echo -e "${GREEN}[OK] Restarted Backend Gateway (Node.js)${RESET}"
+      ;;
+    python|py|rag)
+      stop_service "python"
+      start_python
+      echo -e "${GREEN}[OK] Restarted Python RAG Service${RESET}"
+      ;;
+    tunnel|tun)
+      stop_service "tunnel"
+      start_tunnel
+      echo -e "${GREEN}[OK] Triggered Azure Dev Tunnel${RESET}"
+      ;;
+    all|*)
+      kill_existing_processes
+      start_all_services
+      wait_for_services_ready 20
+      echo -e "${GREEN}[OK] Restarted Services${RESET}"
+      ;;
+  esac
+}
+
+# Parse global modifiers while preserving positional command & target
+COMMAND=""
+COMMAND_ARG=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tunnel)
+      ENABLE_TUNNEL="true"
+      shift
+      ;;
+    --supabase)
+      START_SUPABASE="true"
+      shift
+      ;;
+    --reload)
+      UVICORN_RELOAD="1"
+      shift
+      ;;
+    -r|--restart|-restart|restart|--stream-log)
+      if [ -z "$COMMAND" ]; then
+        COMMAND="$1"
+        COMMAND_ARG="${2:-}"
+        if [ -n "${2:-}" ]; then
+          shift 2
+        else
+          shift
+        fi
+      else
+        shift
+      fi
+      ;;
+    *)
+      if [ -z "$COMMAND" ]; then
+        COMMAND="$1"
+      elif [ -z "$COMMAND_ARG" ]; then
+        COMMAND_ARG="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+case "${COMMAND:-}" in
   -h|--help|-help|help)
     show_usage
     exit 0
@@ -1055,6 +1257,10 @@ case "${1:-}" in
     print_cli_status
     exit 0
     ;;
+  --health|health)
+    print_health_report
+    exit $?
+    ;;
   -k|--stop|-stop|stop|kill)
     echo -e "${YELLOW}[WARN] Stopping all running services...${RESET}"
     stop_all_services
@@ -1062,33 +1268,8 @@ case "${1:-}" in
     exit 0
     ;;
   -r|--restart|-restart|restart)
-    case "${2:-all}" in
-      frontend|fe)
-        stop_service "frontend"
-        start_frontend
-        echo -e "${GREEN}[OK] Restarted Frontend (Next.js)${RESET}"
-        ;;
-      backend|be)
-        stop_service "backend"
-        start_backend
-        echo -e "${GREEN}[OK] Restarted Backend Node.js${RESET}"
-        ;;
-      python|py|rag)
-        stop_service "python"
-        start_python
-        echo -e "${GREEN}[OK] Restarted Python RAG Service${RESET}"
-        ;;
-      tunnel|tun)
-        stop_service "tunnel"
-        start_tunnel
-        echo -e "${GREEN}[OK] Restarted Azure Dev Tunnel${RESET}"
-        ;;
-      all|*)
-        kill_existing_processes
-        start_all_services
-        echo -e "${GREEN}[OK] Restarted All Services${RESET}"
-        ;;
-    esac
+    validate_environment
+    handle_restart_command "${COMMAND_ARG:-all}"
     exit 0
     ;;
   -t|--tmux|-tmux|tmux)
@@ -1101,11 +1282,10 @@ case "${1:-}" in
     exit 0
     ;;
   --stream-log)
-    stream_log "${2:-frontend}"
+    stream_log "${COMMAND_ARG:-frontend}"
     exit 0
     ;;
   -c|--controller|-controller|controller|-i|--interactive|-interactive|interactive)
-    # Open interactive service controller & log streamer
     validate_environment
     fe_pid=$(read_service_pid "${FRONTEND_PID_FILE}")
     be_pid=$(read_service_pid "${BACKEND_PID_FILE}")
@@ -1113,25 +1293,30 @@ case "${1:-}" in
     if [ -z "$fe_pid" ] || ! is_pid_alive "$fe_pid" || [ -z "$be_pid" ] || ! is_pid_alive "$be_pid" || [ -z "$py_pid" ] || ! is_pid_alive "$py_pid"; then
       kill_existing_processes
       start_all_services
+      wait_for_services_ready 20
     fi
     run_controller
     exit 0
     ;;
-  *)
-    # Default execution: start all services cleanly in background and print status
+  "")
     validate_environment
     kill_existing_processes
     start_all_services
-    sleep 1
+    wait_for_services_ready 20
     echo -e ""
     print_cli_status
-    echo -e "\n${GREEN}[OK] All VectraForge services started successfully in background.${RESET}"
-    echo -e "${DIM}  • View live status  : ./start.sh --status${RESET}"
-    echo -e "${DIM}  • Stream logs       : tail -f ${LOG_DIR}/*.log${RESET}"
-    echo -e "${DIM}  • Service manager   : ./start.sh --controller${RESET}"
-    echo -e "${DIM}  • Tmux dashboard    : ./start.sh --tmux${RESET}"
-    echo -e "${DIM}  • System monitor    : ./scripts/system_monitor.sh${RESET}"
-    echo -e "${DIM}  • Stop all services : ./start.sh --stop${RESET}\n"
+    echo -e "\n${GREEN}[OK] VectraForge core services started in background.${RESET}"
+    echo -e "${DIM}  - View live status  : ./start.sh --status${RESET}"
+    echo -e "${DIM}  - Probe /health     : ./start.sh --health${RESET}"
+    echo -e "${DIM}  - Stream logs       : tail -f ${LOG_DIR}/*.log${RESET}"
+    echo -e "${DIM}  - Service manager   : ./start.sh --controller${RESET}"
+    echo -e "${DIM}  - Tmux dashboard    : ./start.sh --tmux${RESET}"
+    echo -e "${DIM}  - Stop all services : ./start.sh --stop${RESET}\n"
     exit 0
+    ;;
+  *)
+    echo -e "${RED}[FAIL] Unknown option: ${COMMAND}${RESET}"
+    show_usage
+    exit 1
     ;;
 esac

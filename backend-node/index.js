@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { setupProxies } from './src/routes/proxy.js';
 import analyticsRoutes from './src/routes/analytics.js';
+import apiKeyRoutes from './src/routes/apiKeys.js';
 import documentRoutes, { documentPreviewRouter } from './src/routes/documents.js';
 import knowledgeBaseRoutes from './src/routes/knowledgeBases.js';
 import llmConnectionRoutes from './src/routes/llmConnections.js';
@@ -10,6 +11,7 @@ import modelRoutes from './src/routes/models.js';
 import profileRoutes from './src/routes/profiles.js';
 import sessionRoutes from './src/routes/sessions.js';
 import systemRoutes from './src/routes/system.js';
+import v1Routes from './src/routes/v1.js';
 import workspaceRoutes from './src/routes/workspaces.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -75,8 +77,12 @@ app.use((req, res, next) => {
 
     const timestamp = getLocalTimestamp();
     const method = req.method;
-    const userTag = req.user ? ` [${req.user.email || req.user.id}]` : '';
-    console.log(`${timestamp} [HTTP] ${method} ${url} ${status} in ${duration}ms${userTag}`);
+    const actorTag = req.user
+      ? ` [${req.user.email || req.user.id}]`
+      : req.apiKey
+        ? ` [api-key:${req.apiKey.key_prefix}]`
+        : '';
+    console.log(`${timestamp} [HTTP] ${method} ${url} ${status} in ${duration}ms${actorTag}`);
   });
   next();
 });
@@ -97,6 +103,17 @@ app.use(cors({
 }));
 
 
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
 app.use(express.json());
 
 // Mount RAG chat/retrieve/stream gateway routes after JSON body parsing (uses Node 20 native fetch streaming)
@@ -108,11 +125,13 @@ app.use('/api/kbs', knowledgeBaseRoutes);
 app.use('/api/kbs/:kbId/documents', documentRoutes);
 app.use('/api/models', modelRoutes);
 app.use('/api/llm-connections', llmConnectionRoutes);
+app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/documents', documentPreviewRouter);
 app.use('/api/profiles', profileRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/v1', v1Routes);
 
 // Serve uploads statically
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));

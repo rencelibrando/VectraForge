@@ -53,17 +53,62 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DocumentPreview } from "@/components/document-preview";
+import {
+  DEFAULT_UPLOAD_BATCH_SIZE,
+  partitionFilesIntoBatches,
+  summarizeBatchResults,
+  type UploadProgressState,
+} from "@/lib/upload-batch";
 import { EmbeddingModelPicker } from "@/components/knowledge-bases/embedding-model-picker";
+import { GuardrailsSafetyTab } from "@/components/knowledge-bases/guardrails-safety-tab";
+import { PromptPersonaTab } from "@/components/knowledge-bases/prompt-persona-tab";
+import { formatSimilarityPercent } from "@/lib/citation-utils";
 import type {
   ChunkSizeWarning,
   ChunkingStrategy,
   DocumentChunk,
   EmbeddingModel,
+  GuardrailConfig,
   KBDocument,
   KnowledgeBase,
+  LLMConnection,
+  PromptConfig,
   RerankerType,
+  RetrieveResponse,
+  RetrievedChunk,
   SupportedEmbeddingDim,
 } from "@/types/rag-contracts";
+
+const DEFAULT_PROMPT_CONFIG_STATE: PromptConfig = {
+  assistant_name: "Knowledge Assistant",
+  company_name: "",
+  tone: "professional",
+  output_format: "markdown",
+  response_language: "match_user",
+  citation_style: "inline_brackets",
+  disclaimer_text: "",
+  starter_prompts: [],
+};
+
+const DEFAULT_GUARDRAIL_CONFIG_STATE: GuardrailConfig = {
+  strict_context_only: true,
+  abstention_min_similarity: 0.28,
+  fallback_message:
+    "I could not find sufficient information in the knowledge base to answer that question.",
+  blocked_topics: [],
+  blocked_keywords: [],
+  blocked_topic_response: "I cannot assist with that topic based on this workspace's policy.",
+  prompt_injection_defense: true,
+  pii_redaction: {
+    enabled: false,
+    redact_input: true,
+    redact_output: false,
+    entities: ["email", "phone", "credit_card", "ssn_id"],
+  },
+  nli_min_score_threshold: 0.8,
+  nli_on_fail_action: "warn",
+  max_query_chars: 4000,
+};
 
 const ACCEPTED_FILE_EXTENSIONS =
   ".pdf,.docx,.txt,.md,.csv,.xlsx,.pptx,.html,.json,.png,.jpg,.jpeg";
@@ -118,7 +163,7 @@ export default function KnowledgeBaseDetailPage() {
   const params = useParams<{ kbId: string }>();
   const kbId = String(params?.kbId || "");
   const router = useRouter();
-  const { activeWorkspaceId, canEdit, refreshKbs } = useWorkspace();
+  const { activeWorkspace, activeWorkspaceId, canEdit, refreshKbs } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<string>("documents");
   const [kb, setKb] = useState<KnowledgeBase | null>(null);
@@ -131,6 +176,7 @@ export default function KnowledgeBaseDetailPage() {
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [docSearch, setDocSearch] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
   const [uploadFeedback, setUploadFeedback] = useState<{
     type: "success" | "error" | "info";
     message: string;
@@ -152,10 +198,22 @@ export default function KnowledgeBaseDetailPage() {
   const [chunks, setChunks] = useState<DocumentChunk[]>([]);
   const [loadingChunks, setLoadingChunks] = useState(false);
   const [copiedChunkId, setCopiedChunkId] = useState<string | null>(null);
+  const [testRetrievalQuery, setTestRetrievalQuery] = useState("");
+  const [testRetrievalBusy, setTestRetrievalBusy] = useState(false);
+  const [testRetrievalResults, setTestRetrievalResults] = useState<RetrievedChunk[] | null>(null);
+  const [testRetrievalMeta, setTestRetrievalMeta] = useState<{
+    latency_ms: number;
+    reranker: string;
+    index_version: number;
+  } | null>(null);
+  const [testRetrievalError, setTestRetrievalError] = useState<string | null>(null);
 
-  // Retrieval / LLM / Chunking settings state
+  // Retrieval / LLM / Prompt / Guardrails settings state
+  const [chatConnections, setChatConnections] = useState<LLMConnection[]>([]);
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
+  const [defaultLlmId, setDefaultLlmId] = useState<string>("");
+  const [fallbackLlmId, setFallbackLlmId] = useState<string>("");
   const [topK, setTopK] = useState(8);
   const [vectorWeight, setVectorWeight] = useState(1.0);
   const [ftsWeight, setFtsWeight] = useState(0.7);
@@ -163,6 +221,9 @@ export default function KnowledgeBaseDetailPage() {
   const [minSimilarity, setMinSimilarity] = useState(0.25);
   const [reranker, setReranker] = useState<RerankerType>("none");
   const [nliEnabled, setNliEnabled] = useState(false);
+  const [defaultFilterPairs, setDefaultFilterPairs] = useState<
+    Array<{ key: string; value: string }>
+  >([]);
   const [temperature, setTemperature] = useState(0.2);
   const [maxOutputTokens, setMaxOutputTokens] = useState(2048);
   const [topP, setTopP] = useState(1.0);
@@ -172,8 +233,10 @@ export default function KnowledgeBaseDetailPage() {
   const [chunkSize, setChunkSize] = useState(512);
   const [chunkOverlap, setChunkOverlap] = useState(64);
   const [systemPrompt, setSystemPrompt] = useState("");
-  const [strictContextOnly, setStrictContextOnly] = useState(true);
-  const [fallbackMessage, setFallbackMessage] = useState("");
+  const [promptConfig, setPromptConfig] = useState<PromptConfig>(DEFAULT_PROMPT_CONFIG_STATE);
+  const [guardrailConfig, setGuardrailConfig] = useState<GuardrailConfig>(
+    DEFAULT_GUARDRAIL_CONFIG_STATE
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsFeedback, setSettingsFeedback] = useState<{
     type: "success" | "error";
@@ -201,6 +264,8 @@ export default function KnowledgeBaseDetailPage() {
   const hydrateFormsFromKb = useCallback((loaded: KnowledgeBase) => {
     setEditName(loaded.name || "");
     setEditDesc(loaded.description || "");
+    setDefaultLlmId(loaded.default_llm_connection_id || "");
+    setFallbackLlmId(loaded.fallback_llm_connection_id || "");
     setTopK(loaded.retrieval_config?.top_k ?? 8);
     setVectorWeight(loaded.retrieval_config?.vector_weight ?? 1.0);
     setFtsWeight(loaded.retrieval_config?.fts_weight ?? 0.7);
@@ -208,6 +273,17 @@ export default function KnowledgeBaseDetailPage() {
     setMinSimilarity(loaded.retrieval_config?.min_similarity ?? 0.25);
     setReranker((loaded.retrieval_config?.reranker as RerankerType) || "none");
     setNliEnabled(Boolean(loaded.retrieval_config?.nli_grounding_enabled));
+    const rawFilter = loaded.retrieval_config?.default_metadata_filter;
+    if (rawFilter && typeof rawFilter === "object" && !Array.isArray(rawFilter)) {
+      setDefaultFilterPairs(
+        Object.entries(rawFilter).map(([key, value]) => ({
+          key,
+          value: String(value ?? ""),
+        }))
+      );
+    } else {
+      setDefaultFilterPairs([]);
+    }
     setTemperature(loaded.generation_config?.temperature ?? 0.2);
     setMaxOutputTokens(loaded.generation_config?.max_tokens ?? 2048);
     setTopP(loaded.generation_config?.top_p ?? 1.0);
@@ -217,8 +293,30 @@ export default function KnowledgeBaseDetailPage() {
     setChunkSize(loaded.chunk_size || 512);
     setChunkOverlap(loaded.chunk_overlap ?? 64);
     setSystemPrompt(loaded.system_prompt || "");
-    setStrictContextOnly(loaded.guardrail_config?.strict_context_only ?? true);
-    setFallbackMessage(loaded.guardrail_config?.fallback_message || "");
+    setPromptConfig({
+      ...DEFAULT_PROMPT_CONFIG_STATE,
+      ...(loaded.prompt_config || {}),
+      starter_prompts: Array.isArray(loaded.prompt_config?.starter_prompts)
+        ? [...loaded.prompt_config.starter_prompts]
+        : [],
+    });
+    setGuardrailConfig({
+      ...DEFAULT_GUARDRAIL_CONFIG_STATE,
+      ...(loaded.guardrail_config || {}),
+      blocked_topics: Array.isArray(loaded.guardrail_config?.blocked_topics)
+        ? [...loaded.guardrail_config.blocked_topics]
+        : [],
+      blocked_keywords: Array.isArray(loaded.guardrail_config?.blocked_keywords)
+        ? [...loaded.guardrail_config.blocked_keywords]
+        : [],
+      pii_redaction: {
+        ...DEFAULT_GUARDRAIL_CONFIG_STATE.pii_redaction,
+        ...(loaded.guardrail_config?.pii_redaction || {}),
+        entities: Array.isArray(loaded.guardrail_config?.pii_redaction?.entities)
+          ? [...loaded.guardrail_config.pii_redaction.entities]
+          : [...DEFAULT_GUARDRAIL_CONFIG_STATE.pii_redaction.entities],
+      },
+    });
 
     setReindexModelId(loaded.embedding_model_id);
     setReindexDim(loaded.embedding_dim);
@@ -286,7 +384,7 @@ export default function KnowledgeBaseDetailPage() {
     let cancelled = false;
     const init = async () => {
       try {
-        const [kbRes, docRes] = await Promise.all([
+        const [kbRes, docRes, llmRes] = await Promise.all([
           apiFetch<{ knowledge_base: KnowledgeBase; warnings: ChunkSizeWarning[] }>(
             `/api/kbs/${encodeURIComponent(kbId)}`,
             { workspaceId: activeWorkspaceId }
@@ -295,12 +393,16 @@ export default function KnowledgeBaseDetailPage() {
             `/api/kbs/${encodeURIComponent(kbId)}/documents`,
             { workspaceId: activeWorkspaceId }
           ),
+          apiFetch<{ connections: LLMConnection[] }>("/api/llm-connections?purpose=chat", {
+            workspaceId: activeWorkspaceId,
+          }).catch(() => ({ connections: [] })),
         ]);
         if (cancelled) return;
         setKb(kbRes.knowledge_base);
         setKbWarnings(kbRes.warnings || []);
         setKbError(null);
         hydrateFormsFromKb(kbRes.knowledge_base);
+        setChatConnections(Array.isArray(llmRes?.connections) ? llmRes.connections : []);
 
         const list = Array.isArray(docRes?.documents) ? docRes.documents : [];
         setDocuments(list);
@@ -415,63 +517,93 @@ export default function KnowledgeBaseDetailPage() {
       return;
     }
 
+    const cleanTags: Record<string, string> = {};
+    for (const pair of metadataTags) {
+      if (pair.key.trim() && pair.value.trim()) {
+        cleanTags[pair.key.trim()] = pair.value.trim();
+      }
+    }
+    const serializedMetadata =
+      Object.keys(cleanTags).length > 0 ? JSON.stringify(cleanTags) : null;
+
+    const batches = partitionFilesIntoBatches(files, DEFAULT_UPLOAD_BATCH_SIZE);
+    const qs = replaceDuplicates ? "?replace=true" : "";
+    const endpoint = `/api/kbs/${encodeURIComponent(kbId)}/documents${qs}`;
+
     setUploading(true);
     setUploadFeedback(null);
+    setUploadProgress({
+      completedFiles: 0,
+      totalFiles: files.length,
+      currentBatch: 1,
+      totalBatches: batches.length,
+    });
+
+    let totalQueued = 0;
+    let totalDeduplicated = 0;
+    let failedBatches = 0;
+    let firstError: string | null = null;
+    let completedFiles = 0;
 
     try {
-      const form = new FormData();
-      for (const file of files) {
-        form.append("files", file, file.name);
-      }
-      const cleanTags: Record<string, string> = {};
-      for (const pair of metadataTags) {
-        if (pair.key.trim() && pair.value.trim()) {
-          cleanTags[pair.key.trim()] = pair.value.trim();
+      for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
+        const batch = batches[batchIdx];
+        setUploadProgress({
+          completedFiles,
+          totalFiles: files.length,
+          currentBatch: batchIdx + 1,
+          totalBatches: batches.length,
+        });
+
+        const form = new FormData();
+        for (const file of batch) {
+          form.append("files", file, file.name);
+        }
+        if (serializedMetadata) {
+          form.append("metadata", serializedMetadata);
+        }
+
+        try {
+          const res = await apiFetch<{
+            deduplicated?: boolean;
+            summary?: { queued: number; deduplicated: number; total: number };
+          }>(endpoint, {
+            method: "POST",
+            workspaceId: activeWorkspaceId,
+            body: form,
+          });
+
+          if (res?.summary) {
+            totalQueued += res.summary.queued;
+            totalDeduplicated += res.summary.deduplicated;
+          } else if (res?.deduplicated) {
+            totalDeduplicated += batch.length;
+          } else {
+            totalQueued += batch.length;
+          }
+        } catch (batchErr) {
+          failedBatches += 1;
+          if (!firstError) {
+            firstError = batchErr instanceof Error ? batchErr.message : "Upload failed.";
+          }
+        } finally {
+          completedFiles += batch.length;
         }
       }
-      if (Object.keys(cleanTags).length > 0) {
-        form.append("metadata", JSON.stringify(cleanTags));
-      }
 
-      const qs = replaceDuplicates ? "?replace=true" : "";
-      const res = await apiFetch<{
-        deduplicated?: boolean;
-        summary?: { queued: number; deduplicated: number; total: number };
-      }>(`/api/kbs/${encodeURIComponent(kbId)}/documents${qs}`, {
-        method: "POST",
-        workspaceId: activeWorkspaceId,
-        body: form,
-      });
-
-      if (res?.summary) {
-        const { queued, deduplicated } = res.summary;
-        const msgParts: string[] = [];
-        if (queued > 0) msgParts.push(`${queued} file(s) queued for ingestion`);
-        if (deduplicated > 0) msgParts.push(`${deduplicated} duplicate(s) skipped`);
-        setUploadFeedback({
-          type: queued > 0 ? "success" : "info",
-          message: msgParts.join(" · ") || "Upload complete.",
-        });
-      } else if (res?.deduplicated) {
-        setUploadFeedback({
-          type: "info",
-          message: "Identical file already indexed in this KB (enable Replace Duplicates to re-ingest).",
-        });
-      } else {
-        setUploadFeedback({
-          type: "success",
-          message: "Document queued for background parsing, chunking, and embedding.",
-        });
-      }
+      setUploadFeedback(
+        summarizeBatchResults({
+          queued: totalQueued,
+          deduplicated: totalDeduplicated,
+          failedBatches,
+          firstError,
+        })
+      );
 
       await Promise.all([loadDocuments(false), loadKb(true), refreshKbs()]);
-    } catch (err) {
-      setUploadFeedback({
-        type: "error",
-        message: err instanceof Error ? err.message : "Upload failed.",
-      });
     } finally {
       setUploading(false);
+      setUploadProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
@@ -496,15 +628,58 @@ export default function KnowledgeBaseDetailPage() {
     }
   };
 
-  const handleSaveSettings = async () => {
-    if (!activeWorkspaceId || !kb || !canEdit) return;
+  const handleRunTestRetrieval = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeWorkspaceId || !kbId || !testRetrievalQuery.trim()) return;
+    setTestRetrievalBusy(true);
+    setTestRetrievalError(null);
+    try {
+      const res = await apiFetch<RetrieveResponse>("/api/retrieve", {
+        method: "POST",
+        workspaceId: activeWorkspaceId,
+        json: {
+          kb_id: kbId,
+          query: testRetrievalQuery.trim(),
+        },
+      });
+      setTestRetrievalResults(Array.isArray(res.chunks) ? res.chunks : []);
+      setTestRetrievalMeta({
+        latency_ms: res.latency_ms,
+        reranker: res.reranker,
+        index_version: res.index_version,
+      });
+    } catch (err) {
+      setTestRetrievalError(err instanceof Error ? err.message : "Test retrieval failed.");
+      setTestRetrievalResults([]);
+    } finally {
+      setTestRetrievalBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (): Promise<boolean> => {
+    if (!activeWorkspaceId || !kb || !canEdit) return false;
     setSavingSettings(true);
     setSettingsFeedback(null);
     try {
+      const cleanedFilter: Record<string, string> = {};
+      for (const pair of defaultFilterPairs) {
+        if (pair.key.trim() && pair.value.trim()) {
+          cleanedFilter[pair.key.trim()] = pair.value.trim();
+        }
+      }
+
       const payload: Record<string, unknown> = {
         name: editName.trim(),
         description: editDesc.trim(),
+        default_llm_connection_id: defaultLlmId || null,
+        fallback_llm_connection_id: fallbackLlmId || null,
         system_prompt: systemPrompt.trim(),
+        prompt_config: {
+          ...promptConfig,
+          assistant_name: promptConfig.assistant_name.trim() || "Knowledge Assistant",
+          company_name: promptConfig.company_name.trim(),
+          disclaimer_text: promptConfig.disclaimer_text.trim(),
+        },
         retrieval_config: {
           top_k: topK,
           vector_weight: vectorWeight,
@@ -513,6 +688,7 @@ export default function KnowledgeBaseDetailPage() {
           min_similarity: minSimilarity,
           reranker,
           nli_grounding_enabled: nliEnabled,
+          default_metadata_filter: Object.keys(cleanedFilter).length > 0 ? cleanedFilter : null,
         },
         generation_config: {
           temperature,
@@ -522,8 +698,13 @@ export default function KnowledgeBaseDetailPage() {
           memory_max_turns: memoryMaxTurns,
         },
         guardrail_config: {
-          strict_context_only: strictContextOnly,
-          fallback_message: fallbackMessage.trim() || undefined,
+          ...guardrailConfig,
+          fallback_message:
+            guardrailConfig.fallback_message.trim() ||
+            DEFAULT_GUARDRAIL_CONFIG_STATE.fallback_message,
+          blocked_topic_response:
+            guardrailConfig.blocked_topic_response.trim() ||
+            DEFAULT_GUARDRAIL_CONFIG_STATE.blocked_topic_response,
         },
       };
 
@@ -544,18 +725,28 @@ export default function KnowledgeBaseDetailPage() {
 
       setKb(res.knowledge_base);
       setKbWarnings(res.warnings || []);
+      hydrateFormsFromKb(res.knowledge_base);
       setSettingsFeedback({
         type: "success",
-        message: "Knowledge Base settings saved.",
+        message: "Knowledge Base configuration saved.",
       });
       await refreshKbs();
+      return true;
     } catch (err) {
       setSettingsFeedback({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to save settings.",
       });
+      return false;
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSaveAndTestInPlayground = async () => {
+    const saved = await handleSaveSettings();
+    if (saved && kb) {
+      router.push(`/playground?kb=${encodeURIComponent(kb.id)}`);
     }
   };
 
@@ -612,6 +803,94 @@ export default function KnowledgeBaseDetailPage() {
   }, [documents, docSearch]);
 
   const totalChunkPages = Math.max(1, Math.ceil(chunkTotal / 20));
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!kb) return false;
+    const savedFilter = kb.retrieval_config?.default_metadata_filter || null;
+    const currentFilterObj: Record<string, string> = {};
+    for (const pair of defaultFilterPairs) {
+      if (pair.key.trim() && pair.value.trim()) {
+        currentFilterObj[pair.key.trim()] = pair.value.trim();
+      }
+    }
+    const normalizedCurrentFilter =
+      Object.keys(currentFilterObj).length > 0 ? currentFilterObj : null;
+
+    return (
+      editName !== (kb.name || "") ||
+      editDesc !== (kb.description || "") ||
+      defaultLlmId !== (kb.default_llm_connection_id || "") ||
+      fallbackLlmId !== (kb.fallback_llm_connection_id || "") ||
+      systemPrompt !== (kb.system_prompt || "") ||
+      topK !== (kb.retrieval_config?.top_k ?? 8) ||
+      vectorWeight !== (kb.retrieval_config?.vector_weight ?? 1.0) ||
+      ftsWeight !== (kb.retrieval_config?.fts_weight ?? 0.7) ||
+      rrfK !== (kb.retrieval_config?.rrf_k ?? 60) ||
+      minSimilarity !== (kb.retrieval_config?.min_similarity ?? 0.25) ||
+      reranker !== ((kb.retrieval_config?.reranker as RerankerType) || "none") ||
+      nliEnabled !== Boolean(kb.retrieval_config?.nli_grounding_enabled) ||
+      JSON.stringify(normalizedCurrentFilter) !== JSON.stringify(savedFilter) ||
+      temperature !== (kb.generation_config?.temperature ?? 0.2) ||
+      maxOutputTokens !== (kb.generation_config?.max_tokens ?? 2048) ||
+      topP !== (kb.generation_config?.top_p ?? 1.0) ||
+      memoryEnabled !== (kb.generation_config?.memory_enabled ?? true) ||
+      memoryMaxTurns !== (kb.generation_config?.memory_max_turns ?? 10) ||
+      chunkStrategy !== (kb.chunking_strategy || "recursive") ||
+      chunkSize !== (kb.chunk_size || 512) ||
+      chunkOverlap !== (kb.chunk_overlap ?? 64) ||
+      JSON.stringify(promptConfig) !==
+        JSON.stringify({
+          ...DEFAULT_PROMPT_CONFIG_STATE,
+          ...(kb.prompt_config || {}),
+          starter_prompts: Array.isArray(kb.prompt_config?.starter_prompts)
+            ? kb.prompt_config.starter_prompts
+            : [],
+        }) ||
+      JSON.stringify(guardrailConfig) !==
+        JSON.stringify({
+          ...DEFAULT_GUARDRAIL_CONFIG_STATE,
+          ...(kb.guardrail_config || {}),
+          blocked_topics: Array.isArray(kb.guardrail_config?.blocked_topics)
+            ? kb.guardrail_config.blocked_topics
+            : [],
+          blocked_keywords: Array.isArray(kb.guardrail_config?.blocked_keywords)
+            ? kb.guardrail_config.blocked_keywords
+            : [],
+          pii_redaction: {
+            ...DEFAULT_GUARDRAIL_CONFIG_STATE.pii_redaction,
+            ...(kb.guardrail_config?.pii_redaction || {}),
+            entities: Array.isArray(kb.guardrail_config?.pii_redaction?.entities)
+              ? kb.guardrail_config.pii_redaction.entities
+              : DEFAULT_GUARDRAIL_CONFIG_STATE.pii_redaction.entities,
+          },
+        })
+    );
+  }, [
+    kb,
+    editName,
+    editDesc,
+    defaultLlmId,
+    fallbackLlmId,
+    systemPrompt,
+    topK,
+    vectorWeight,
+    ftsWeight,
+    rrfK,
+    minSimilarity,
+    reranker,
+    nliEnabled,
+    defaultFilterPairs,
+    temperature,
+    maxOutputTokens,
+    topP,
+    memoryEnabled,
+    memoryMaxTurns,
+    chunkStrategy,
+    chunkSize,
+    chunkOverlap,
+    promptConfig,
+    guardrailConfig,
+  ]);
 
   if (loadingKb && !kb) {
     return (
@@ -681,6 +960,14 @@ export default function KnowledgeBaseDetailPage() {
                 Ready
               </Badge>
             )}
+            {hasUnsavedChanges && (
+              <Badge
+                variant="outline"
+                className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[11px]"
+              >
+                Unsaved changes
+              </Badge>
+            )}
           </div>
           {kb.description && (
             <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
@@ -748,7 +1035,7 @@ export default function KnowledgeBaseDetailPage() {
         </div>
       )}
 
-      {/* Main Studio Tabs */}
+      {/* Main 5-Tab Studio */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="w-full sm:w-fit overflow-x-auto">
           <TabsTrigger value="documents">
@@ -759,19 +1046,21 @@ export default function KnowledgeBaseDetailPage() {
             <Layers className="w-4 h-4" />
             Chunk Inspector ({(kb.chunk_count ?? 0).toLocaleString()})
           </TabsTrigger>
+          <TabsTrigger value="prompt">
+            <Sparkles className="w-4 h-4" />
+            Prompt &amp; Persona
+          </TabsTrigger>
+          <TabsTrigger value="guardrails">
+            <ShieldCheck className="w-4 h-4" />
+            Guardrails &amp; Safety
+          </TabsTrigger>
           <TabsTrigger value="settings">
             <Sliders className="w-4 h-4" />
             Retrieval, LLM &amp; Re-Index
           </TabsTrigger>
-          <TabsTrigger value="prompt">
-            <ShieldCheck className="w-4 h-4" />
-            Prompt &amp; Guardrails
-          </TabsTrigger>
         </TabsList>
 
-        {/* ================================================================ */}
-        {/* TAB 1: DOCUMENTS                                                 */}
-        {/* ================================================================ */}
+        {/* Tab 1: Documents */}
         <TabsContent value="documents" className="space-y-4">
           {/* Drag-and-Drop Multi-File Uploader */}
           {canEdit && (
@@ -821,12 +1110,16 @@ export default function KnowledgeBaseDetailPage() {
                   <p className="text-sm font-semibold text-foreground">
                     {isReindexing
                       ? "Uploads paused during re-indexing"
+                      : uploading && uploadProgress
+                      ? uploadProgress.totalBatches > 1
+                        ? `Uploading batch ${uploadProgress.currentBatch} of ${uploadProgress.totalBatches} (${uploadProgress.completedFiles}/${uploadProgress.totalFiles} files processed)...`
+                        : `Uploading ${uploadProgress.totalFiles} file(s) & enqueueing ingestion jobs...`
                       : uploading
                       ? "Uploading & enqueueing ingestion jobs..."
                       : "Drop files here or click to upload"}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Up to 20 files (50 MB each): PDF, DOCX, TXT, MD, CSV, XLSX, PPTX, HTML, JSON, PNG, JPG.{" "}
+                    Bulk uploads supported (auto-batched, 50 MB max per file): PDF, DOCX, TXT, MD, CSV, XLSX, PPTX, HTML, JSON, PNG, JPG.{" "}
                     <span className="text-amber-700 dark:text-amber-300 font-medium">
                       Legacy .doc is unsupported in v1.
                     </span>
@@ -1087,10 +1380,106 @@ export default function KnowledgeBaseDetailPage() {
           </Card>
         </TabsContent>
 
-        {/* ================================================================ */}
-        {/* TAB 2: CHUNK INSPECTOR                                           */}
-        {/* ================================================================ */}
+        {/* Tab 2: Chunk Inspector & Live Test Retrieval */}
         <TabsContent value="chunks" className="space-y-4">
+          <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-semibold">Live Test Retrieval</CardTitle>
+              <CardDescription className="text-xs">
+                Run an instant hybrid search query against index v{kb.active_index_version} to
+                verify chunk ranking and reranker scores.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <form onSubmit={handleRunTestRetrieval} className="flex items-center gap-2">
+                <Input
+                  value={testRetrievalQuery}
+                  onChange={(e) => setTestRetrievalQuery(e.target.value)}
+                  placeholder="Enter a test query to score top chunks..."
+                  className="rounded-xl h-9 text-xs flex-1"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={testRetrievalBusy || !testRetrievalQuery.trim()}
+                  className="rounded-xl h-9 px-3.5 text-xs cursor-pointer"
+                >
+                  {testRetrievalBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5 mr-1.5" />
+                  )}
+                  Test Retrieval
+                </Button>
+                {testRetrievalResults !== null && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setTestRetrievalResults(null);
+                      setTestRetrievalMeta(null);
+                      setTestRetrievalError(null);
+                    }}
+                    className="rounded-xl h-9 px-2.5 text-xs cursor-pointer"
+                  >
+                    Clear
+                  </Button>
+                )}
+              </form>
+
+              {testRetrievalError && (
+                <p className="text-xs text-destructive">{testRetrievalError}</p>
+              )}
+
+              {testRetrievalResults !== null && (
+                <div className="space-y-2">
+                  {testRetrievalMeta && (
+                    <p className="text-[11px] text-muted-foreground font-mono">
+                      {testRetrievalResults.length} matches · v{testRetrievalMeta.index_version} ·
+                      reranker={testRetrievalMeta.reranker} · {testRetrievalMeta.latency_ms}ms
+                    </p>
+                  )}
+                  {testRetrievalResults.length === 0 ? (
+                    <p className="text-xs text-muted-foreground rounded-xl border border-dashed border-border p-3 text-center">
+                      No chunks matched the current min_similarity threshold.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {testRetrievalResults.map((hit, idx) => (
+                        <div
+                          key={hit.chunk_id}
+                          className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-foreground">
+                              #{idx + 1} · {hit.filename} (chunk {hit.chunk_index})
+                            </span>
+                            <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                              <Badge variant="secondary">
+                                vec {formatSimilarityPercent(hit.vector_similarity)}
+                              </Badge>
+                              <Badge variant="outline">fts {hit.fts_rank.toFixed(3)}</Badge>
+                              <Badge variant="outline">rrf {hit.rrf_score.toFixed(4)}</Badge>
+                              {hit.rerank_score !== null && hit.rerank_score !== undefined && (
+                                <Badge variant="secondary">
+                                  rerank {hit.rerank_score.toFixed(3)}
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                            {hit.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
           <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
             <CardHeader className="pb-3">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1281,9 +1670,39 @@ export default function KnowledgeBaseDetailPage() {
           </Card>
         </TabsContent>
 
-        {/* ================================================================ */}
-        {/* TAB 3: RETRIEVAL, LLM & RE-INDEX                                 */}
-        {/* ================================================================ */}
+        {/* Tab 3: Prompt & Persona Studio */}
+        <TabsContent value="prompt" className="space-y-4">
+          <PromptPersonaTab
+            kbName={kb.name}
+            workspaceName={activeWorkspace?.name}
+            canEdit={canEdit}
+            systemPrompt={systemPrompt}
+            onSystemPromptChange={setSystemPrompt}
+            promptConfig={promptConfig}
+            onPromptConfigChange={setPromptConfig}
+            guardrailConfig={guardrailConfig}
+            saving={savingSettings}
+            feedback={settingsFeedback}
+            onSave={handleSaveSettings}
+            onSaveAndTest={handleSaveAndTestInPlayground}
+          />
+        </TabsContent>
+
+        {/* Tab 4: Guardrails & Safety */}
+        <TabsContent value="guardrails" className="space-y-4">
+          <GuardrailsSafetyTab
+            canEdit={canEdit}
+            guardrailConfig={guardrailConfig}
+            onGuardrailConfigChange={setGuardrailConfig}
+            nliEnabled={nliEnabled}
+            onNliEnabledChange={setNliEnabled}
+            saving={savingSettings}
+            feedback={settingsFeedback}
+            onSave={handleSaveSettings}
+          />
+        </TabsContent>
+
+        {/* Tab 5: Retrieval, LLM & Re-Index */}
         <TabsContent value="settings" className="space-y-4">
           {/* Card A: Locked Embedding Model & Zero-Downtime Re-Index */}
           <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
@@ -1476,13 +1895,123 @@ export default function KnowledgeBaseDetailPage() {
                   />
                   <span>Enable optional NLI Faithfulness verification (adds post-generation audit latency)</span>
                 </label>
+
+                {/* Default Metadata Filter KV Editor */}
+                <div className="space-y-2 pt-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      Default Metadata Filter (merged automatically into all KB searches)
+                    </label>
+                    {canEdit && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setDefaultFilterPairs((prev) => [...prev, { key: "", value: "" }])
+                        }
+                        className="h-7 px-2 text-[11px] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3 mr-1" />
+                        Add Filter
+                      </Button>
+                    )}
+                  </div>
+                  {defaultFilterPairs.length > 0 && (
+                    <div className="space-y-1.5">
+                      {defaultFilterPairs.map((pair, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <Input
+                            value={pair.key}
+                            disabled={!canEdit}
+                            onChange={(e) =>
+                              setDefaultFilterPairs((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, key: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="key (e.g., environment)"
+                            className="rounded-xl h-8 text-xs flex-1"
+                          />
+                          <Input
+                            value={pair.value}
+                            disabled={!canEdit}
+                            onChange={(e) =>
+                              setDefaultFilterPairs((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, value: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="value (e.g., production)"
+                            className="rounded-xl h-8 text-xs flex-1"
+                          />
+                          {canEdit && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                setDefaultFilterPairs((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* LLM Generation Params */}
+              {/* LLM Generation, Primary & Fallback Failover */}
               <div className="space-y-3 pt-2 border-t border-border/60">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  LLM Generation &amp; Memory
+                  LLM Generation, Failover &amp; Memory
                 </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-muted-foreground">
+                      Primary Default LLM Connection
+                    </label>
+                    <select
+                      value={defaultLlmId}
+                      onChange={(e) => setDefaultLlmId(e.target.value)}
+                      disabled={!canEdit}
+                      className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">Inherit Workspace Default LLM</option>
+                      {chatConnections.map((conn) => (
+                        <option key={conn.id} value={conn.id}>
+                          {conn.name} ({conn.provider} · {conn.model_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-muted-foreground">
+                      Fallback LLM Connection (Automatic Failover on 429/5xx/Timeout)
+                    </label>
+                    <select
+                      value={fallbackLlmId}
+                      onChange={(e) => setFallbackLlmId(e.target.value)}
+                      disabled={!canEdit}
+                      className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">None (No automatic failover)</option>
+                      {chatConnections
+                        .filter((conn) => conn.id !== defaultLlmId)
+                        .map((conn) => (
+                          <option key={conn.id} value={conn.id}>
+                            {conn.name} ({conn.provider} · {conn.model_id})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="space-y-1">
                     <label className="text-[11px] text-muted-foreground">Temperature (0–2)</label>
@@ -1631,80 +2160,6 @@ export default function KnowledgeBaseDetailPage() {
                     <Save className="w-3.5 h-3.5 mr-1.5" />
                   )}
                   Save Settings
-                </Button>
-              )}
-            </CardFooter>
-          </Card>
-        </TabsContent>
-
-        {/* ================================================================ */}
-        {/* TAB 4: PROMPT & GUARDRAILS QUICK EDITOR                          */}
-        {/* ================================================================ */}
-        <TabsContent value="prompt" className="space-y-4">
-          <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-primary" />
-                System Prompt &amp; Grounding Policy
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Define how this Knowledge Base answers questions and falls back when evidence is insufficient. Full Persona Templates &amp; PII Studio expand in Phase 4.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-foreground">
-                  System Prompt Template
-                </label>
-                <textarea
-                  rows={5}
-                  value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                  disabled={!canEdit}
-                  className="w-full rounded-xl border border-border bg-background/60 p-3 text-xs sm:text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-60"
-                />
-              </div>
-
-              <label className="inline-flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
-                <Switch
-                  checked={strictContextOnly}
-                  onCheckedChange={setStrictContextOnly}
-                  disabled={!canEdit}
-                  size="sm"
-                />
-                <span>Strict Context-Only (abstain with fallback message when no retrieved chunk meets similarity threshold)</span>
-              </label>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-foreground">
-                  Abstention / Fallback Message
-                </label>
-                <Input
-                  value={fallbackMessage}
-                  onChange={(e) => setFallbackMessage(e.target.value)}
-                  disabled={!canEdit}
-                  className="rounded-xl h-9 text-xs"
-                />
-              </div>
-            </CardContent>
-            <CardFooter className="border-t border-border/60 py-3.5 flex items-center justify-between bg-muted/15">
-              <div className="text-xs text-muted-foreground">
-                {settingsFeedback?.message || "Variables supported: {{company_name}}, {{kb_name}}, {{assistant_name}}, {{current_date}}"}
-              </div>
-              {canEdit && (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={savingSettings}
-                  onClick={handleSaveSettings}
-                  className="rounded-xl h-9 px-4 cursor-pointer"
-                >
-                  {savingSettings ? (
-                    <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-                  ) : (
-                    <Save className="w-3.5 h-3.5 mr-1.5" />
-                  )}
-                  Save Prompt &amp; Guardrails
                 </Button>
               )}
             </CardFooter>

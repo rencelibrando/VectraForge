@@ -74,11 +74,18 @@ const CHUNKING_OPTIONS: Array<{
   },
 ];
 
-function CreateQueryParamSync({ onOpenCreate }: { onOpenCreate: () => void }) {
+function CreateQueryParamSync({
+  onOpenCreate,
+}: {
+  onOpenCreate: (opts?: { modelId?: string | null; connectionId?: string | null }) => void;
+}) {
   const searchParams = useSearchParams();
   useEffect(() => {
     if (searchParams.get("create") === "1") {
-      onOpenCreate();
+      onOpenCreate({
+        modelId: searchParams.get("model"),
+        connectionId: searchParams.get("connection_id"),
+      });
     }
   }, [searchParams, onOpenCreate]);
   return null;
@@ -116,41 +123,55 @@ export default function KnowledgeBasesPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const loadEmbeddingCatalog = useCallback(async () => {
-    if (!activeWorkspaceId) return;
-    setLoadingModels(true);
-    try {
-      const res = await apiFetch<{ models: EmbeddingModel[] }>("/api/models/embeddings", {
-        workspaceId: activeWorkspaceId,
-      });
-      const list = Array.isArray(res?.models) ? res.models : [];
-      setEmbeddingModels(list);
+  const loadEmbeddingCatalog = useCallback(
+    async (preferred?: { modelId?: string | null; connectionId?: string | null }) => {
+      if (!activeWorkspaceId) return;
+      setLoadingModels(true);
+      try {
+        const res = await apiFetch<{ models: EmbeddingModel[] }>("/api/models/embeddings", {
+          workspaceId: activeWorkspaceId,
+        });
+        const list = Array.isArray(res?.models) ? res.models : [];
+        setEmbeddingModels(list);
 
-      // Respect workspace default embedding model if configured
-      const wsDefaultId =
-        typeof activeWorkspace?.settings?.default_embedding_model_id === "string" &&
-        activeWorkspace.settings.default_embedding_model_id
-          ? activeWorkspace.settings.default_embedding_model_id
-          : "intfloat/multilingual-e5-base";
-      const matched = list.find((m) => m.id === wsDefaultId) || list[0];
-      if (matched) {
-        setSelectedModelId(matched.id);
-        setSelectedDim(matched.dimensions);
-        setSelectedConnectionId(matched.connection_id || null);
+        const targetModelId =
+          preferred?.modelId ||
+          (typeof activeWorkspace?.settings?.default_embedding_model_id === "string" &&
+          activeWorkspace.settings.default_embedding_model_id
+            ? activeWorkspace.settings.default_embedding_model_id
+            : "intfloat/multilingual-e5-base");
+        const targetConnId = preferred?.connectionId || null;
+
+        const matched =
+          (targetConnId
+            ? list.find((m) => m.id === targetModelId && m.connection_id === targetConnId)
+            : null) ||
+          list.find((m) => m.id === targetModelId && !m.metadata?.is_workspace_connection) ||
+          list.find((m) => m.id === targetModelId) ||
+          list[0];
+        if (matched) {
+          setSelectedModelId(matched.id);
+          setSelectedDim(matched.dimensions);
+          setSelectedConnectionId(matched.connection_id || null);
+        }
+      } catch {
+        setEmbeddingModels([]);
+      } finally {
+        setLoadingModels(false);
       }
-    } catch {
-      setEmbeddingModels([]);
-    } finally {
-      setLoadingModels(false);
-    }
-  }, [activeWorkspaceId, activeWorkspace]);
+    },
+    [activeWorkspaceId, activeWorkspace]
+  );
 
-  const handleOpenCreate = useCallback(() => {
-    if (!canEdit) return;
-    setCreateError(null);
-    setIsCreateOpen(true);
-    void loadEmbeddingCatalog();
-  }, [canEdit, loadEmbeddingCatalog]);
+  const handleOpenCreate = useCallback(
+    (opts?: { modelId?: string | null; connectionId?: string | null }) => {
+      if (!canEdit) return;
+      setCreateError(null);
+      setIsCreateOpen(true);
+      void loadEmbeddingCatalog(opts);
+    },
+    [canEdit, loadEmbeddingCatalog]
+  );
 
   const selectedModel = useMemo(
     () =>
@@ -274,7 +295,7 @@ export default function KnowledgeBasesPage() {
             <Button
               type="button"
               size="sm"
-              onClick={handleOpenCreate}
+              onClick={() => handleOpenCreate()}
               className="rounded-xl h-9 px-4 cursor-pointer"
             >
               <Plus className="w-4 h-4 mr-1.5" />
@@ -353,7 +374,7 @@ export default function KnowledgeBasesPage() {
             {knowledgeBases.length === 0 && canEdit && (
               <Button
                 type="button"
-                onClick={handleOpenCreate}
+                onClick={() => handleOpenCreate()}
                 className="mt-4 rounded-xl cursor-pointer"
               >
                 <Plus className="w-4 h-4 mr-1.5" />

@@ -230,7 +230,13 @@ export function getThrottleState(): ThrottleState {
     if (!raw) return { attempts: 0, lockoutUntil: null };
     const state = JSON.parse(raw) as ThrottleState;
 
-    if (state.lockoutUntil && Date.now() >= state.lockoutUntil) {
+    if (!state || typeof state.attempts !== "number" || !Number.isFinite(state.attempts)) {
+      resetThrottleState();
+      return { attempts: 0, lockoutUntil: null };
+    }
+
+    if (typeof state.lockoutUntil === "number" && Date.now() >= state.lockoutUntil) {
+      resetThrottleState();
       return { attempts: 0, lockoutUntil: null };
     }
 
@@ -292,9 +298,15 @@ export function resetThrottleState(): void {
 
 export function getRemainingLockoutSeconds(): number {
   const state = getThrottleState();
-  if (!state.lockoutUntil) return 0;
+  if (typeof state.lockoutUntil !== "number" || !Number.isFinite(state.lockoutUntil)) {
+    return 0;
+  }
   const remaining = Math.ceil((state.lockoutUntil - Date.now()) / 1000);
-  return remaining > 0 ? remaining : 0;
+  if (remaining <= 0) {
+    resetThrottleState();
+    return 0;
+  }
+  return remaining;
 }
 
 /**

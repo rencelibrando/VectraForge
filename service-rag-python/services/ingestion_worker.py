@@ -321,9 +321,7 @@ class IngestionWorker:
     async def _run_claimed_job(self, job: Dict[str, Any]) -> None:
         await self._execute_job(job)
 
-    # ------------------------------------------------------------------
     # PostgreSQL Queue Claiming, Heartbeat & Status Persistence
-    # ------------------------------------------------------------------
 
     def get_job_sync(self, job_id: str) -> Optional[Dict[str, Any]]:
         sql = "SELECT * FROM public.ingestion_jobs WHERE id = %s::uuid LIMIT 1"
@@ -544,9 +542,7 @@ class IngestionWorker:
             except Exception as exc:
                 logger.warning("Failed to renew lease for job %s: %s", job_id, exc)
 
-    # ------------------------------------------------------------------
     # Job Dispatch & Execution
-    # ------------------------------------------------------------------
 
     async def _execute_job(self, job: Dict[str, Any]) -> None:
         job_id = str(job["id"])
@@ -577,9 +573,7 @@ class IngestionWorker:
             except asyncio.CancelledError:
                 pass
 
-    # ------------------------------------------------------------------
     # Helper: Resolve Embedding Spec + Decrypted Connection Credentials
-    # ------------------------------------------------------------------
 
     def _load_embedding_context_sync(
         self,
@@ -729,9 +723,7 @@ class IngestionWorker:
         except Exception as exc:
             logger.warning("Failed to insert ingest_embed usage event: %s", exc)
 
-    # ------------------------------------------------------------------
     # Handler 1: ingest_document
-    # ------------------------------------------------------------------
 
     def _fetch_doc_and_kb_sync(
         self, workspace_id: str, kb_id: str, document_id: str
@@ -1011,9 +1003,7 @@ class IngestionWorker:
             total_ms,
         )
 
-    # ------------------------------------------------------------------
     # Handler 2: reindex_kb (zero-downtime index_version swap)
-    # ------------------------------------------------------------------
 
     async def _handle_reindex_kb(self, job: Dict[str, Any]) -> None:
         workspace_id = str(job["workspace_id"])
@@ -1080,6 +1070,8 @@ class IngestionWorker:
         await self._vector_store.delete_index_version(workspace_id, kb_id, target_version)
 
         doc_updates: List[tuple[str, int, int]] = []
+        total_reindexed_tokens = 0
+        reindex_started_at = time.monotonic()
         total_docs = len(ready_docs)
         for idx, doc_row in enumerate(ready_docs):
             doc_id = str(doc_row["id"])
@@ -1136,7 +1128,9 @@ class IngestionWorker:
             if chunks:
                 embedded = await self._embed_chunks_in_batches(chunks, embed_ctx)
                 await self._vector_store.upsert_chunks(embedded)
-                doc_updates.append((doc_id, len(embedded), sum(c.token_count for c in embedded)))
+                doc_tokens = sum(c.token_count for c in embedded)
+                total_reindexed_tokens += doc_tokens
+                doc_updates.append((doc_id, len(embedded), doc_tokens))
             else:
                 doc_updates.append((doc_id, 0, 0))
 
@@ -1225,6 +1219,18 @@ class IngestionWorker:
                 conn.commit()
 
         await run_db(swap_version_sync)
+        if total_reindexed_tokens > 0:
+            reindex_ms = int((time.monotonic() - reindex_started_at) * 1000)
+            spec: EmbeddingModelSpec = embed_ctx["spec"]
+            await run_db(
+                self._record_usage_event_sync,
+                workspace_id=workspace_id,
+                kb_id=kb_id,
+                provider=spec.provider,
+                model_id=spec.model_name,
+                input_tokens=total_reindexed_tokens,
+                latency_ms=reindex_ms,
+            )
         logger.info(
             "Re-indexed KB %s to index_version=%d (%s, %d-d, %d docs)",
             kb_id,

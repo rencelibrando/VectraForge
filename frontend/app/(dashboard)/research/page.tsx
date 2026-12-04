@@ -10,16 +10,12 @@ function ResearchRedirectHandler() {
 
   useEffect(() => {
     const params = new URLSearchParams();
-    const sessionParam = searchParams.get("session")?.trim();
-    const docParam = searchParams.get("doc")?.trim();
-    const promptParam = searchParams.get("prompt")?.trim();
-
-    if (sessionParam) params.set("session", sessionParam);
-    if (docParam) params.set("doc", docParam);
-    if (promptParam) params.set("prompt", promptParam);
-
+    for (const key of ["session", "kb", "prompt", "doc", "mode"]) {
+      const value = searchParams.get(key)?.trim();
+      if (value) params.set(key, value);
+    }
     const qs = params.toString();
-    router.replace(qs ? `/chat?${qs}` : "/chat");
+    router.replace(qs ? `/playground?${qs}` : "/playground");
   }, [router, searchParams]);
 
   return (

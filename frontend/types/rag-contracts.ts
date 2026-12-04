@@ -5,9 +5,7 @@
  * and multi-tenant B2B PostgreSQL schema models.
  */
 
-// ---------------------------------------------------------------------------
 // 1. Workspaces & Team RBAC
-// ---------------------------------------------------------------------------
 
 export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
 export type PlanTier = "starter" | "pro" | "enterprise";
@@ -45,9 +43,7 @@ export interface WorkspaceMember {
   created_at: string;
 }
 
-// ---------------------------------------------------------------------------
 // 2. Embedding Models Catalog & LLM / BYOM Connections
-// ---------------------------------------------------------------------------
 
 export type SupportedEmbeddingDim = 384 | 512 | 768 | 1024 | 1536 | 3072;
 export type EmbeddingDeploymentType = "local" | "cloud_api" | "custom_api";
@@ -120,13 +116,33 @@ export interface LLMConnection {
   last_tested_at: string | null;
   last_test_status: LLMTestStatus;
   last_test_error: string | null;
+  usage_count?: number;
   created_at: string;
   updated_at: string;
 }
 
-// ---------------------------------------------------------------------------
+export interface LLMConnectionTestResult {
+  ok: boolean;
+  latency_ms: number;
+  models: string[];
+  discovered_dimensions: number | null;
+  error_code: string | null;
+  error: string | null;
+  connection?: LLMConnection;
+}
+
+export interface EmbeddingModelsRuntimeInfo {
+  embedding_device: string;
+  allow_remote_code: boolean;
+  hf_hub_offline: boolean;
+}
+
+export interface EmbeddingModelsCatalogResponse {
+  models: EmbeddingModel[];
+  runtime?: EmbeddingModelsRuntimeInfo;
+}
+
 // 3. Knowledge Bases, Prompt Studio, Guardrails & Retrieval Configuration
-// ---------------------------------------------------------------------------
 
 export type ChunkingStrategy = "recursive" | "heading" | "sentence" | "fixed_words";
 export type RerankerType = "none" | "cohere" | "jina" | "cross-encoder";
@@ -233,9 +249,7 @@ export interface ChunkSizeWarning {
   model_max_tokens?: number;
 }
 
-// ---------------------------------------------------------------------------
 // 4. Documents, Chunks & Internal RAG Pipeline Contracts
-// ---------------------------------------------------------------------------
 
 export type KBDocumentStatus =
   | "queued"
@@ -342,16 +356,38 @@ export interface CitationItem {
   excerpt: string;
 }
 
+export interface ClaimVerdictItem {
+  claim: string;
+  verdict: "entailed" | "neutral" | "contradicted";
+  rationale?: string;
+}
+
 export interface RagAnalytics {
   latency_ms: number;
   input_tokens: number;
   output_tokens: number;
   grounding_score: number | null;
   grounding_status?: "grounded" | "unverified" | "abstained" | "skipped" | null;
+  grounding_verdicts?: ClaimVerdictItem[];
   provider?: string | null;
   model_id?: string | null;
+  reranker?: string | null;
+  failover_used?: boolean;
+  pii_redacted?: boolean;
   abstained?: boolean;
   abstention_reason?: string | null;
+}
+
+export interface RetrieveResponse {
+  kb_id: string;
+  index_version: number;
+  query: string;
+  abstained: boolean;
+  abstention_reason: string | null;
+  chunks: RetrievedChunk[];
+  citations: CitationItem[];
+  latency_ms: number;
+  reranker: string;
 }
 
 export type RagStreamEvent =
@@ -363,9 +399,7 @@ export type RagStreamEvent =
   | { type: "error"; code: string; message: string }
   | { type: "end"; status: "completed" | "cancelled" | "error" };
 
-// ---------------------------------------------------------------------------
 // 5. Developer API Keys & Playground Sessions
-// ---------------------------------------------------------------------------
 
 export type ApiKeyScope = "retrieve" | "chat" | "documents:read" | "documents:write";
 
@@ -382,6 +416,20 @@ export interface ApiKeyRecord {
   expires_at: string | null;
   revoked_at: string | null;
   created_at: string;
+}
+
+export interface ApiKeyListResponse {
+  api_keys: ApiKeyRecord[];
+}
+
+export interface ApiKeyCreateResponse {
+  api_key: ApiKeyRecord;
+  secret_key: string;
+}
+
+export interface ApiKeyRevokeResponse {
+  revoked: boolean;
+  api_key: ApiKeyRecord;
 }
 
 export interface ChatSessionRecord {

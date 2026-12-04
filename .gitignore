@@ -90,3 +90,6 @@ backend-node/uploads/*
 
 # Load testing credentials cache
 scripts/stress-users.json
+
+# Agent instruction files
+AGENTS.md

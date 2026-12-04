@@ -27,7 +27,9 @@ import { validatePassword } from "@/lib/password-policy";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/context/auth-context";
 import {
+  AUTH_STORAGE_KEYS,
   getRemainingLockoutSeconds,
+  resetThrottleState,
   SESSION_MAX_AGE_DAYS,
   checkAndConsumeJustLoggedOut,
 } from "@/lib/auth-storage";
@@ -330,27 +332,62 @@ function LoginFormContent() {
     }
   }, [isAuthenticated, isAuthLoading, logoutReason, router, redirectUrl]);
 
-  // Check lockout on mount and tick down
+  const isLockedOut = lockoutSeconds > 0;
+
+  // Sync lockout timer on mount, across tabs (storage), and on tab focus (visibilitychange)
   useEffect(() => {
-    const remaining = getRemainingLockoutSeconds();
-    setLockoutSeconds(remaining);
+    const syncLockoutFromStorage = () => {
+      const remaining = getRemainingLockoutSeconds();
+      setLockoutSeconds(remaining);
+      if (remaining === 0) {
+        setErrorMsg((prevMsg) =>
+          prevMsg.includes("temporarily locked") || prevMsg.includes("Too many failed login attempts")
+            ? ""
+            : prevMsg
+        );
+        setErrorKind((prevKind) => (prevKind === "rate-limited" ? null : prevKind));
+      }
+    };
 
-    if (remaining > 0) {
-      const interval = setInterval(() => {
-        setLockoutSeconds((prev) => {
-          if (prev <= 1) {
-            clearInterval(interval);
-            setErrorMsg("");
-            setErrorKind(null);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+    syncLockoutFromStorage();
 
-      return () => clearInterval(interval);
-    }
+    const handleStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === AUTH_STORAGE_KEYS.THROTTLE) {
+        syncLockoutFromStorage();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncLockoutFromStorage();
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, []);
+
+  // Real-time wall-clock countdown while locked out; resets timer and throttle state at 0
+  useEffect(() => {
+    if (!isLockedOut) return;
+
+    const interval = setInterval(() => {
+      const remaining = getRemainingLockoutSeconds();
+      if (remaining <= 0) {
+        resetThrottleState();
+        setLockoutSeconds(0);
+        setErrorMsg("");
+        setErrorKind(null);
+      } else {
+        setLockoutSeconds((prev) => (prev === remaining ? prev : remaining));
+      }
+    }, 250);
+
+    return () => clearInterval(interval);
+  }, [isLockedOut]);
 
   const setFormError = (message: string, kind: AuthErrorKind | null = "unknown") => {
     setErrorMsg(message);
@@ -381,12 +418,17 @@ function LoginFormContent() {
   };
 
   const attemptSignIn = async () => {
-    if (lockoutSeconds > 0) {
+    const liveLockout = getRemainingLockoutSeconds();
+    if (liveLockout > 0) {
+      setLockoutSeconds(liveLockout);
       setFormError(
-        `Authentication is temporarily locked. Please wait ${lockoutSeconds} seconds.`,
+        `Authentication is temporarily locked. Please wait ${liveLockout} seconds.`,
         "rate-limited"
       );
       return;
+    }
+    if (lockoutSeconds > 0) {
+      setLockoutSeconds(0);
     }
 
     if (!validateForm()) return;

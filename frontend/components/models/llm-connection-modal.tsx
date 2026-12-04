@@ -1,0 +1,904 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { apiFetch } from "@/lib/api-client";
+import {
+  buildCustomHttpTemplatePreview,
+  DEFAULT_CUSTOM_HTTP_BODY_TEMPLATE,
+  getProviderPreset,
+  getProvidersForPurpose,
+} from "@/lib/llm-provider-presets";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import type {
+  LLMConnection,
+  LLMConnectionPurpose,
+  LLMConnectionTestResult,
+  LLMProviderType,
+  SupportedEmbeddingDim,
+} from "@/types/rag-contracts";
+
+interface HeaderPair {
+  key: string;
+  value: string;
+}
+
+interface LLMConnectionModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  workspaceId: string;
+  editingConnection: LLMConnection | null;
+  onSaved: () => Promise<void> | void;
+}
+
+const SUPPORTED_DIMS: SupportedEmbeddingDim[] = [384, 512, 768, 1024, 1536, 3072];
+
+function LLMConnectionForm({
+  workspaceId,
+  editingConnection,
+  onOpenChange,
+  onSaved,
+}: Omit<LLMConnectionModalProps, "open">) {
+  const isEditing = Boolean(editingConnection);
+  const initialAdapter = editingConnection?.request_adapter || {};
+  const initialParams = editingConnection?.default_params || {};
+  const defaultPreset = getProviderPreset("openai");
+
+  const [name, setName] = useState(editingConnection?.name || "");
+  const [purpose, setPurpose] = useState<LLMConnectionPurpose>(
+    editingConnection?.purpose || "chat"
+  );
+  const [provider, setProvider] = useState<LLMProviderType>(
+    editingConnection?.provider || "openai"
+  );
+  const [modelId, setModelId] = useState(
+    editingConnection?.model_id || defaultPreset.exampleChatModel
+  );
+  const [baseUrl, setBaseUrl] = useState(editingConnection?.base_url || "");
+  const [apiKey, setApiKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [clearApiKey, setClearApiKey] = useState(false);
+
+  const [authHeaderName, setAuthHeaderName] = useState(
+    editingConnection?.auth_header_name || "Authorization"
+  );
+  const [authHeaderPrefix, setAuthHeaderPrefix] = useState(
+    editingConnection?.auth_header_prefix ?? "Bearer "
+  );
+  const [customHeaders, setCustomHeaders] = useState<HeaderPair[]>(() =>
+    Object.entries(editingConnection?.custom_headers || {}).map(([key, value]) => ({
+      key,
+      value: String(value),
+    }))
+  );
+
+  const [contextWindow, setContextWindow] = useState(
+    editingConnection?.context_window_tokens || defaultPreset.defaultContextWindow
+  );
+  const [temperature, setTemperature] = useState(
+    typeof initialParams.temperature === "number" ? initialParams.temperature : 0.2
+  );
+  const [maxTokens, setMaxTokens] = useState(
+    typeof initialParams.max_tokens === "number" ? initialParams.max_tokens : 2048
+  );
+  const [embeddingDim, setEmbeddingDim] = useState<string>(
+    editingConnection?.embedding_dim ? String(editingConnection.embedding_dim) : ""
+  );
+  const [isDefault, setIsDefault] = useState(Boolean(editingConnection?.is_default));
+
+  const [azureApiVersion, setAzureApiVersion] = useState(
+    typeof initialAdapter.api_version === "string"
+      ? initialAdapter.api_version
+      : "2024-10-21"
+  );
+  const [stripThinkTags, setStripThinkTags] = useState(
+    Boolean(initialAdapter.strip_think_tags)
+  );
+  const [httpMethod, setHttpMethod] = useState<"POST" | "PUT">(
+    initialAdapter.method === "PUT" ? "PUT" : "POST"
+  );
+  const [streamMode, setStreamMode] = useState<"json" | "sse">(
+    initialAdapter.stream_mode === "sse" ? "sse" : "json"
+  );
+  const [bodyTemplateText, setBodyTemplateText] = useState(() =>
+    JSON.stringify(
+      initialAdapter.body_template || DEFAULT_CUSTOM_HTTP_BODY_TEMPLATE,
+      null,
+      2
+    )
+  );
+  const [responseTextPath, setResponseTextPath] = useState(
+    typeof initialAdapter.response_text_path === "string"
+      ? initialAdapter.response_text_path
+      : "data.generated_text"
+  );
+  const [streamTextPath, setStreamTextPath] = useState(
+    typeof initialAdapter.stream_text_path === "string"
+      ? initialAdapter.stream_text_path
+      : "delta.text"
+  );
+  const [usageInputPath, setUsageInputPath] = useState(
+    typeof initialAdapter.usage_input_path === "string"
+      ? initialAdapter.usage_input_path
+      : "meta.prompt_tokens"
+  );
+  const [usageOutputPath, setUsageOutputPath] = useState(
+    typeof initialAdapter.usage_output_path === "string"
+      ? initialAdapter.usage_output_path
+      : "meta.completion_tokens"
+  );
+
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<LLMConnectionTestResult | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const availableProviders = useMemo(() => getProvidersForPurpose(purpose), [purpose]);
+  const preset = useMemo(() => getProviderPreset(provider), [provider]);
+
+  const handlePurposeChange = (nextPurpose: LLMConnectionPurpose) => {
+    setPurpose(nextPurpose);
+    setTestResult(null);
+    const matching = getProvidersForPurpose(nextPurpose);
+    const nextProv = matching.some((p) => p.id === provider) ? provider : matching[0].id;
+    const nextPreset = getProviderPreset(nextProv);
+    setProvider(nextProv);
+    if (!isEditing) {
+      if (nextPurpose === "embedding") {
+        setModelId(nextPreset.exampleEmbeddingModel || nextPreset.exampleChatModel);
+      } else if (nextPurpose === "rerank") {
+        setModelId(nextPreset.exampleRerankModel || nextPreset.exampleChatModel);
+      } else {
+        setModelId(nextPreset.exampleChatModel);
+      }
+      setBaseUrl(nextPreset.requiresBaseUrl ? nextPreset.defaultBaseUrl : "");
+      setContextWindow(nextPreset.defaultContextWindow);
+    }
+  };
+
+  const handleProviderChange = (nextProvider: LLMProviderType) => {
+    setProvider(nextProvider);
+    setTestResult(null);
+    const nextPreset = getProviderPreset(nextProvider);
+    if (!isEditing) {
+      if (purpose === "embedding") {
+        setModelId(nextPreset.exampleEmbeddingModel || nextPreset.exampleChatModel);
+      } else if (purpose === "rerank") {
+        setModelId(nextPreset.exampleRerankModel || nextPreset.exampleChatModel);
+      } else {
+        setModelId(nextPreset.exampleChatModel);
+      }
+      setBaseUrl(
+        nextPreset.requiresBaseUrl || nextPreset.category === "local"
+          ? nextPreset.defaultBaseUrl
+          : ""
+      );
+      setContextWindow(nextPreset.defaultContextWindow);
+    }
+  };
+
+  const templatePreview = useMemo(() => {
+    if (provider !== "custom_http") return null;
+    return buildCustomHttpTemplatePreview(bodyTemplateText, {
+      modelId,
+      temperature,
+      maxTokens,
+    });
+  }, [provider, bodyTemplateText, modelId, temperature, maxTokens]);
+
+  const buildPayload = () => {
+    const headersObj: Record<string, string> = {};
+    for (const pair of customHeaders) {
+      const k = pair.key.trim();
+      if (k) headersObj[k] = pair.value.trim();
+    }
+
+    const requestAdapter: Record<string, unknown> = {};
+    if (provider === "azure_openai") {
+      requestAdapter.api_version = azureApiVersion.trim() || "2024-10-21";
+    } else if (provider === "lmstudio" || provider === "ollama" || provider === "vllm") {
+      requestAdapter.strip_think_tags = stripThinkTags;
+    } else if (provider === "custom_http") {
+      let parsedTemplate: unknown;
+      try {
+        parsedTemplate = JSON.parse(bodyTemplateText);
+      } catch {
+        throw new Error("Custom HTTP body_template must be valid JSON.");
+      }
+      requestAdapter.method = httpMethod;
+      requestAdapter.stream_mode = streamMode;
+      requestAdapter.body_template = parsedTemplate;
+      requestAdapter.response_text_path = responseTextPath.trim() || "text";
+      if (streamMode === "sse" && streamTextPath.trim()) {
+        requestAdapter.stream_text_path = streamTextPath.trim();
+      }
+      if (usageInputPath.trim()) requestAdapter.usage_input_path = usageInputPath.trim();
+      if (usageOutputPath.trim()) requestAdapter.usage_output_path = usageOutputPath.trim();
+    }
+
+    const payload: Record<string, unknown> = {
+      name: name.trim(),
+      purpose,
+      provider,
+      model_id: modelId.trim(),
+      base_url: baseUrl.trim() || null,
+      auth_header_name: authHeaderName.trim() || "Authorization",
+      auth_header_prefix: authHeaderPrefix,
+      custom_headers: headersObj,
+      request_adapter: requestAdapter,
+      default_params: {
+        temperature,
+        max_tokens: maxTokens,
+      },
+      context_window_tokens: contextWindow,
+      embedding_dim:
+        purpose === "embedding" && embeddingDim ? Number(embeddingDim) : null,
+      is_default: isDefault,
+    };
+
+    if (apiKey.trim()) {
+      payload.api_key = apiKey.trim();
+    } else if (isEditing && clearApiKey) {
+      payload.clear_api_key = true;
+    }
+
+    return payload;
+  };
+
+  const handleTest = async () => {
+    setFormError(null);
+    setTestResult(null);
+    let payload: Record<string, unknown>;
+    try {
+      payload = buildPayload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Invalid configuration.");
+      return;
+    }
+    if (!modelId.trim()) {
+      setFormError("Model ID is required before testing.");
+      return;
+    }
+
+    setTesting(true);
+    try {
+      const testBody: Record<string, unknown> = {
+        ...payload,
+        persist_result: false,
+      };
+      if (editingConnection) {
+        testBody.connection_id = editingConnection.id;
+      }
+      delete testBody.name;
+      delete testBody.is_default;
+      delete testBody.embedding_dim;
+      delete testBody.clear_api_key;
+
+      const res = await apiFetch<LLMConnectionTestResult>("/api/llm-connections/test", {
+        method: "POST",
+        workspaceId,
+        json: testBody,
+      });
+      setTestResult(res);
+      if (
+        res.ok &&
+        purpose === "embedding" &&
+        res.discovered_dimensions &&
+        SUPPORTED_DIMS.includes(res.discovered_dimensions as SupportedEmbeddingDim)
+      ) {
+        setEmbeddingDim(String(res.discovered_dimensions));
+      }
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        latency_ms: 0,
+        models: [],
+        discovered_dimensions: null,
+        error_code: "TEST_FAILED",
+        error: err instanceof Error ? err.message : "Connection test failed.",
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (name.trim().length < 2) {
+      setFormError("Connection name must be at least 2 characters.");
+      return;
+    }
+    if (!modelId.trim()) {
+      setFormError("Model ID is required.");
+      return;
+    }
+    if (preset.requiresBaseUrl && !baseUrl.trim()) {
+      setFormError(`Base URL is required for ${preset.label}.`);
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      payload = buildPayload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Invalid form values.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (editingConnection) {
+        await apiFetch(`/api/llm-connections/${editingConnection.id}`, {
+          method: "PATCH",
+          workspaceId,
+          json: payload,
+        });
+      } else {
+        await apiFetch("/api/llm-connections", {
+          method: "POST",
+          workspaceId,
+          json: payload,
+        });
+      }
+      await onSaved();
+      onOpenChange(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "Failed to save model connection."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const showCustomAuth = provider === "custom_openai" || provider === "custom_http";
+  const isLocalProvider =
+    provider === "lmstudio" || provider === "ollama" || provider === "vllm";
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-name">Connection Name</Label>
+          <Input
+            id="conn-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Production OpenAI GPT-4o"
+            required
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-purpose">Purpose</Label>
+          <select
+            id="conn-purpose"
+            value={purpose}
+            onChange={(e) => handlePurposeChange(e.target.value as LLMConnectionPurpose)}
+            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="chat">Chat LLM</option>
+            <option value="embedding">Custom Embedding API</option>
+            <option value="rerank">Reranker API</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-provider">Provider</Label>
+          <select
+            id="conn-provider"
+            value={provider}
+            onChange={(e) => handleProviderChange(e.target.value as LLMProviderType)}
+            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            {availableProviders.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label} ({item.category})
+              </option>
+            ))}
+          </select>
+          <p className="text-[11px] text-muted-foreground">{preset.description}</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-model-id">Model / Deployment ID</Label>
+          <Input
+            id="conn-model-id"
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            placeholder={preset.exampleChatModel}
+            required
+          />
+          <p className="text-[11px] text-muted-foreground">Auth: {preset.authHint}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-base-url">
+            Base URL {preset.requiresBaseUrl ? "(Required)" : "(Optional override)"}
+          </Label>
+          <Input
+            id="conn-base-url"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder={preset.defaultBaseUrl}
+            required={preset.requiresBaseUrl}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-api-key">
+            API Key{" "}
+            {editingConnection?.api_key_hint && (
+              <span className="font-mono text-xs text-muted-foreground">
+                (Saved: {editingConnection.api_key_hint})
+              </span>
+            )}
+          </Label>
+          <div className="relative">
+            <Input
+              id="conn-api-key"
+              type={showKey ? "text" : "password"}
+              value={apiKey}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                if (e.target.value) setClearApiKey(false);
+              }}
+              placeholder={
+                isEditing && editingConnection?.api_key_hint
+                  ? "Leave blank to keep existing key"
+                  : preset.requiresApiKey
+                  ? "Enter provider API key"
+                  : "Optional"
+              }
+              className="pr-9"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((prev) => !prev)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label={showKey ? "Hide API key" : "Show API key"}
+            >
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          {isEditing && editingConnection?.api_key_hint && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={clearApiKey}
+                onChange={(e) => {
+                  setClearApiKey(e.target.checked);
+                  if (e.target.checked) setApiKey("");
+                }}
+              />
+              Remove stored API key
+            </label>
+          )}
+        </div>
+      </div>
+
+      {purpose === "chat" && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-ctx">Context Window (tokens)</Label>
+            <Input
+              id="conn-ctx"
+              type="number"
+              min={1024}
+              max={2000000}
+              value={contextWindow}
+              onChange={(e) => setContextWindow(Number(e.target.value) || 8192)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-temp">Default Temperature</Label>
+            <Input
+              id="conn-temp"
+              type="number"
+              step="0.05"
+              min={0}
+              max={2}
+              value={temperature}
+              onChange={(e) => setTemperature(Number(e.target.value))}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-max-tok">Default Max Tokens</Label>
+            <Input
+              id="conn-max-tok"
+              type="number"
+              min={64}
+              max={100000}
+              value={maxTokens}
+              onChange={(e) => setMaxTokens(Number(e.target.value) || 2048)}
+            />
+          </div>
+        </div>
+      )}
+
+      {purpose === "embedding" && (
+        <div className="space-y-1.5">
+          <Label htmlFor="conn-dim">Vector Dimensions</Label>
+          <select
+            id="conn-dim"
+            value={embeddingDim}
+            onChange={(e) => setEmbeddingDim(e.target.value)}
+            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="">Auto-discover via Test Connection</option>
+            {SUPPORTED_DIMS.map((dim) => (
+              <option key={dim} value={String(dim)}>
+                {dim} dimensions
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {provider === "azure_openai" && (
+        <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3">
+          <Label htmlFor="conn-azure-version">Azure OpenAI api-version</Label>
+          <Input
+            id="conn-azure-version"
+            value={azureApiVersion}
+            onChange={(e) => setAzureApiVersion(e.target.value)}
+            placeholder="2024-10-21"
+          />
+        </div>
+      )}
+
+      {isLocalProvider && purpose === "chat" && (
+        <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 p-3">
+          <div>
+            <p className="text-xs font-medium text-foreground">
+              Strip &lt;think&gt; reasoning blocks
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Hide internal chain-of-thought tags emitted by local reasoning models.
+            </p>
+          </div>
+          <Switch checked={stripThinkTags} onCheckedChange={setStripThinkTags} />
+        </div>
+      )}
+
+      {showCustomAuth && (
+        <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
+          <p className="text-xs font-semibold text-foreground">
+            Custom Authentication &amp; Headers
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="conn-auth-header">Auth Header Name</Label>
+              <Input
+                id="conn-auth-header"
+                value={authHeaderName}
+                onChange={(e) => setAuthHeaderName(e.target.value)}
+                placeholder="Authorization"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="conn-auth-prefix">Auth Header Prefix</Label>
+              <Input
+                id="conn-auth-prefix"
+                value={authHeaderPrefix}
+                onChange={(e) => setAuthHeaderPrefix(e.target.value)}
+                placeholder="Bearer "
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Extra HTTP Headers</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() =>
+                  setCustomHeaders((prev) => [...prev, { key: "", value: "" }])
+                }
+              >
+                <Plus className="w-3 h-3 mr-1" />
+                Add Header
+              </Button>
+            </div>
+            {customHeaders.map((pair, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <Input
+                  value={pair.key}
+                  onChange={(e) =>
+                    setCustomHeaders((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, key: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="X-Tenant-Id"
+                  className="h-8 text-xs font-mono"
+                />
+                <Input
+                  value={pair.value}
+                  onChange={(e) =>
+                    setCustomHeaders((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, value: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="acme-prod"
+                  className="h-8 text-xs font-mono"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
+                  onClick={() =>
+                    setCustomHeaders((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  aria-label="Remove header"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {provider === "custom_http" && (
+        <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <p className="text-xs font-semibold text-foreground">
+              Typed JSON AST Request Adapter
+            </p>
+            <div className="flex items-center gap-2">
+              <select
+                value={httpMethod}
+                onChange={(e) => setHttpMethod(e.target.value as "POST" | "PUT")}
+                className="h-7 rounded-md border border-input bg-card px-2 text-xs"
+                aria-label="HTTP method"
+              >
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+              </select>
+              <select
+                value={streamMode}
+                onChange={(e) => setStreamMode(e.target.value as "json" | "sse")}
+                className="h-7 rounded-md border border-input bg-card px-2 text-xs"
+                aria-label="Stream mode"
+              >
+                <option value="json">JSON response</option>
+                <option value="sse">SSE stream</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label htmlFor="conn-body-template">Body Template (JSON)</Label>
+            <textarea
+              id="conn-body-template"
+              rows={6}
+              value={bodyTemplateText}
+              onChange={(e) => setBodyTemplateText(e.target.value)}
+              className="w-full rounded-md border border-input bg-card px-3 py-2 text-xs font-mono focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Placeholders:{" "}
+              {`{{model_id}}, {{system_prompt}}, {{user_query}}, {{messages}}, {{temperature}}, {{max_tokens}}`}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <Label htmlFor="conn-resp-path">
+                {streamMode === "sse" ? "Stream Chunk Path" : "Response Text Path"}
+              </Label>
+              <Input
+                id="conn-resp-path"
+                value={streamMode === "sse" ? streamTextPath : responseTextPath}
+                onChange={(e) =>
+                  streamMode === "sse"
+                    ? setStreamTextPath(e.target.value)
+                    : setResponseTextPath(e.target.value)
+                }
+                placeholder={
+                  streamMode === "sse" ? "delta.text" : "data.generated_text"
+                }
+                className="h-8 text-xs font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label htmlFor="conn-in-path">Input Tokens Path</Label>
+                <Input
+                  id="conn-in-path"
+                  value={usageInputPath}
+                  onChange={(e) => setUsageInputPath(e.target.value)}
+                  placeholder="meta.prompt_tokens"
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="conn-out-path">Output Tokens Path</Label>
+                <Input
+                  id="conn-out-path"
+                  value={usageOutputPath}
+                  onChange={(e) => setUsageOutputPath(e.target.value)}
+                  placeholder="meta.completion_tokens"
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {templatePreview && (
+            <div className="space-y-1">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Live Typed AST Preview
+              </p>
+              {templatePreview.ok ? (
+                <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-background p-2.5 text-[11px] font-mono text-foreground">
+                  {templatePreview.formatted}
+                </pre>
+              ) : (
+                <p className="text-xs text-destructive">{templatePreview.error}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 p-3">
+        <div>
+          <p className="text-xs font-medium text-foreground">
+            Set as workspace default ({purpose})
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Automatically pre-selected for new Knowledge Bases and Playground sessions.
+          </p>
+        </div>
+        <Switch checked={isDefault} onCheckedChange={setIsDefault} />
+      </div>
+
+      {testResult && (
+        <div
+          className={
+            testResult.ok
+              ? "rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1"
+              : "rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs space-y-1"
+          }
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              {testResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-destructive" />
+              )}
+              {testResult.ok
+                ? `Connection verified (${testResult.latency_ms}ms)`
+                : `Connection failed${testResult.error_code ? ` (${testResult.error_code})` : ""}`}
+            </span>
+            {testResult.discovered_dimensions && (
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                {testResult.discovered_dimensions}d discovered
+              </Badge>
+            )}
+          </div>
+          {testResult.error && (
+            <p className="text-destructive break-words">{testResult.error}</p>
+          )}
+          {testResult.ok && testResult.models.length > 0 && (
+            <p className="text-muted-foreground truncate">
+              Models detected: {testResult.models.slice(0, 5).join(", ")}
+            </p>
+          )}
+        </div>
+      )}
+
+      {formError && (
+        <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {formError}
+        </p>
+      )}
+
+      <DialogFooter className="gap-2 sm:justify-between">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={handleTest}
+          disabled={testing || saving}
+        >
+          {testing ? (
+            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+          ) : (
+            <Play className="w-4 h-4 mr-1.5" />
+          )}
+          Test Connection
+        </Button>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving}>
+            {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+            {isEditing ? "Save Changes" : "Save Connection"}
+          </Button>
+        </div>
+      </DialogFooter>
+    </form>
+  );
+}
+
+export function LLMConnectionModal({
+  open,
+  onOpenChange,
+  workspaceId,
+  editingConnection,
+  onSaved,
+}: LLMConnectionModalProps) {
+  const isEditing = Boolean(editingConnection);
+  const formKey = editingConnection
+    ? `edit-${editingConnection.id}-${editingConnection.updated_at}`
+    : "create-new";
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {isEditing ? "Edit Model Connection" : "Add Model Connection"}
+          </DialogTitle>
+          <DialogDescription>
+            API keys are encrypted at rest with AES-256-GCM bound to your workspace ID and
+            are never returned after saving.
+          </DialogDescription>
+        </DialogHeader>
+
+        {open && (
+          <LLMConnectionForm
+            key={formKey}
+            workspaceId={workspaceId}
+            editingConnection={editingConnection}
+            onOpenChange={onOpenChange}
+            onSaved={onSaved}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Download, FileText, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiFetch, apiFetchRaw } from "@/lib/api-client";
+import { sanitizePreviewHtml } from "@/lib/sanitize-html";
 import { apiUrl } from "@/lib/config";
 import type { KBDocument, KBDocumentStatus } from "@/types/rag-contracts";
 
@@ -110,7 +111,7 @@ export function DocxViewer({
         const arrayBuffer = await response.arrayBuffer();
         const { default: mammothLib } = await import("mammoth");
         const result = await mammothLib.convertToHtml({ arrayBuffer });
-        if (isMounted) setHtml(result.value || "");
+        if (isMounted) setHtml(sanitizePreviewHtml(result.value || ""));
       } catch (err) {
         if (isMounted) {
           setHtml("");

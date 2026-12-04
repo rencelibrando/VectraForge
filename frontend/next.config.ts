@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import fs from "fs";
 import path from "path";
 
 const backendUrl =
@@ -7,12 +8,38 @@ const backendUrl =
   process.env.NEXT_PUBLIC_BACKEND_URL ||
   "http://localhost:4000";
 
+const parentDir = path.resolve(process.cwd(), "..");
+const hasWorkspaceParent =
+  process.env.BUILD_STANDALONE !== "true" &&
+  fs.existsSync(path.join(parentDir, "package.json"));
+
 const nextConfig: NextConfig = {
   turbopack: {
-    root: path.resolve(process.cwd(), ".."),
+    root: hasWorkspaceParent ? parentDir : process.cwd(),
   },
   // Output standalone build for containers when explicitly requested
   output: process.env.BUILD_STANDALONE === "true" ? "standalone" : undefined,
+
+  async headers() {
+    const securityHeaders = [
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      { key: "X-Frame-Options", value: "SAMEORIGIN" },
+      { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+    ];
+    if (process.env.NODE_ENV === "production") {
+      securityHeaders.push({
+        key: "Strict-Transport-Security",
+        value: "max-age=31536000; includeSubDomains",
+      });
+    }
+    return [
+      {
+        source: "/:path*",
+        headers: securityHeaders,
+      },
+    ];
+  },
 
   // Rewrites for proxying internal Admin Console API routes to Express gateway
   async rewrites() {
@@ -88,6 +115,10 @@ const nextConfig: NextConfig = {
       {
         source: "/api/chat/:path*",
         destination: `${backendUrl}/api/chat/:path*`,
+      },
+      {
+        source: "/api/retrieve",
+        destination: `${backendUrl}/api/retrieve`,
       },
     ];
   },

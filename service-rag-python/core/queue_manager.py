@@ -1,40 +1,116 @@
+"""Provider-aware adaptive concurrency queue for shared local GPU endpoints.
+
+Cloud LLM APIs and customer self-hosted BYOM endpoints execute concurrently without
+waiting behind the platform's shared local GPU semaphore. Only connections targeting
+the platform's own shared local inference endpoint acquire a bounded FIFO GPU slot.
+"""
+
+from __future__ import annotations
+
 import asyncio
-import time
 import logging
-from typing import Dict, List, Tuple
-from core.config import MAX_CONCURRENT_QUERIES, MAX_QUEUE_SIZE, QUEUE_TIMEOUT_SECONDS
+import os
+import time
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+from core.config import (
+    MAX_LOCAL_GPU_CONCURRENT,
+    MAX_QUEUE_SIZE,
+    PLATFORM_LOCAL_LLM_URL,
+    QUEUE_TIMEOUT_SECONDS,
+)
+from services.ports.llm import LLMConnectionConfig
 
 logger = logging.getLogger("vectraforge.queue")
 
+LOCAL_GPU_PROVIDERS = frozenset({"lmstudio", "ollama", "vllm"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
+
+
+def _normalize_origin(url: Optional[str]) -> Optional[Tuple[str, int]]:
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None
+    scheme = (parsed.scheme or "http").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    canonical_host = "loopback" if host in _LOOPBACK_HOSTS else host
+    return canonical_host, port
+
+
+def is_platform_shared_gpu_url(
+    base_url: Optional[str],
+    *,
+    platform_local_url: Optional[str] = None,
+) -> bool:
+    """Return True when base_url targets the platform's shared local GPU endpoint."""
+    configured_platform = (
+        platform_local_url
+        if platform_local_url is not None
+        else os.getenv("PLATFORM_LOCAL_LLM_URL", PLATFORM_LOCAL_LLM_URL)
+    )
+    platform_origin = _normalize_origin(configured_platform)
+    if platform_origin is None:
+        return False
+
+    if not base_url or not base_url.strip():
+        return True
+
+    target_origin = _normalize_origin(base_url)
+    if target_origin is None:
+        return False
+    return target_origin == platform_origin
+
+
+def needs_local_gpu_slot(
+    connection: Optional[LLMConnectionConfig],
+    *,
+    platform_local_url: Optional[str] = None,
+) -> bool:
+    """Decide whether a request must acquire a shared local GPU slot.
+
+    Cloud providers and external customer BYOM endpoints return False so they run
+    concurrently. Only shared platform local inference connections return True.
+    """
+    if connection is None:
+        return True
+    provider = (connection.provider or "").strip().lower()
+    if provider not in LOCAL_GPU_PROVIDERS:
+        return False
+    return is_platform_shared_gpu_url(
+        connection.base_url,
+        platform_local_url=platform_local_url,
+    )
+
+
 class QueryQueueManager:
-    """
-    Unified In-Memory Concurrency Limiter & FIFO Resource Queue.
-    
-    Protects the underlying LLM (LM Studio Gemma 4 on a 6GB VRAM GPU)
-    from multiple simultaneous queries that would trigger severe CUDA OOM crashes,
-    PCIe memory thrashing, or extreme latency degradation.
-    """
+    """Provider-aware FIFO concurrency queue for shared local GPU inference."""
 
     def __init__(
         self,
-        max_concurrent: int = MAX_CONCURRENT_QUERIES,
+        max_concurrent: int = MAX_LOCAL_GPU_CONCURRENT,
         max_queue_size: int = MAX_QUEUE_SIZE,
-        queue_timeout: float = QUEUE_TIMEOUT_SECONDS
-    ):
-        self.max_concurrent = max_concurrent
-        self.max_queue_size = max_queue_size
-        self.queue_timeout = queue_timeout
+        queue_timeout: float = QUEUE_TIMEOUT_SECONDS,
+        platform_local_url: Optional[str] = None,
+    ) -> None:
+        self.max_concurrent = max(1, int(max_concurrent))
+        self.max_queue_size = max(1, int(max_queue_size))
+        self.queue_timeout = float(queue_timeout)
+        self._platform_local_url = platform_local_url
 
         self._lock = asyncio.Lock()
         self._ticket_counter = 0
+        self._waiters: List[Dict[str, Any]] = []
+        self._active_slots: Dict[int, Dict[str, Any]] = {}
 
-        # Waiters waiting in FIFO order: list of dicts
-        self._waiters: List[Dict] = []
-        
-        # Currently active execution slots: ticket -> info dict
-        self._active_slots: Dict[int, Dict] = {}
+        self._active_cloud_queries = 0
+        self.total_cloud_served = 0
 
-        # Global statistics
         self._started_at = time.time()
         self.total_served = 0
         self.total_queued = 0
@@ -50,43 +126,49 @@ class QueryQueueManager:
     def queued_queries(self) -> int:
         return len(self._waiters)
 
+    @property
+    def active_cloud_queries(self) -> int:
+        return self._active_cloud_queries
+
+    def requires_gpu_slot(self, connection: Optional[LLMConnectionConfig]) -> bool:
+        """Check whether the given LLM connection must serialize on the shared local GPU."""
+        return needs_local_gpu_slot(connection, platform_local_url=self._platform_local_url)
+
     async def enter_queue(
         self,
         user_id: str = "anon",
         session_id: str = "",
         user_name: str = "",
-        user_email: str = ""
+        user_email: str = "",
     ) -> Tuple[bool, int, str]:
-        """
-        Request entry into the query processing pipeline.
-        
-        Returns:
-            (acquired_immediately: bool, ticket_id: int, error_code: str)
-            - If acquired_immediately is True: The caller can proceed directly without waiting.
-            - If acquired_immediately is False and error_code == "": Caller is registered in queue.
-            - If error_code != "": Caller was rejected (e.g. "QUEUE_FULL").
+        """Request a shared local GPU slot.
+
+        Returns (acquired_immediately, ticket_id, error_code).
         """
         async with self._lock:
             self._ticket_counter += 1
             ticket = self._ticket_counter
 
-            # Check if queue has exceeded maximum allowed capacity
             if len(self._waiters) >= self.max_queue_size:
                 self.total_rejections += 1
-                logger.warning(f"Queue rejected ticket {ticket}: Queue full ({len(self._waiters)}/{self.max_queue_size})")
+                logger.warning(
+                    "Local GPU queue rejected ticket %s: queue full (%s/%s)",
+                    ticket,
+                    len(self._waiters),
+                    self.max_queue_size,
+                )
                 return False, -1, "QUEUE_FULL"
 
-            # Auto-prune stale / abandoned active slots (e.g. hung client or orphaned stream > 300s)
             now = time.time()
             stale_tickets = [
-                t for t, s in self._active_slots.items()
-                if (now - s.get("started_at", now)) > 300.0
+                t
+                for t, slot in self._active_slots.items()
+                if (now - slot.get("started_at", now)) > 300.0
             ]
-            for st in stale_tickets:
-                logger.warning(f"[Queue] Auto-evicting stale/orphaned ticket #{st} (ran > 300s)")
-                self._active_slots.pop(st, None)
+            for stale_ticket in stale_tickets:
+                logger.warning("Auto-evicting stale local GPU ticket #%s (>300s)", stale_ticket)
+                self._active_slots.pop(stale_ticket, None)
 
-            # Check if execution slot is immediately available
             if len(self._active_slots) < self.max_concurrent:
                 self._active_slots[ticket] = {
                     "ticket": ticket,
@@ -96,47 +178,69 @@ class QueryQueueManager:
                     "session_id": session_id,
                     "started_at": time.time(),
                 }
-                logger.info(f"[Queue] Ticket #{ticket} immediately granted slot ({len(self._active_slots)}/{self.max_concurrent} active) for user '{user_name or user_email or user_id}'.")
                 return True, ticket, ""
 
-            # Concurrency limit reached -> Enqueue request in FIFO order
             event = asyncio.Event()
-            waiter_info = {
-                "ticket": ticket,
-                "user_id": user_id,
-                "user_name": user_name,
-                "user_email": user_email,
-                "session_id": session_id,
-                "event": event,
-                "entered_at": time.time(),
-            }
-            self._waiters.append(waiter_info)
+            self._waiters.append(
+                {
+                    "ticket": ticket,
+                    "user_id": user_id,
+                    "user_name": user_name,
+                    "user_email": user_email,
+                    "session_id": session_id,
+                    "event": event,
+                    "entered_at": time.time(),
+                }
+            )
             self.total_queued += 1
-            pos = len(self._waiters)
-            logger.info(f"[Queue] Ticket #{ticket} enqueued at position #{pos} (Active: {len(self._active_slots)}/{self.max_concurrent}) for user '{user_name or user_email or user_id}'.")
             return False, ticket, ""
 
-    async def get_queue_position(self, ticket: int) -> int:
-        """Returns the current 1-based position in queue, or 0 if active/not in queue."""
+    async def wait_for_slot(
+        self,
+        ticket: int,
+        *,
+        timeout: Optional[float] = None,
+    ) -> bool:
+        """Wait until a queued ticket is promoted to an active slot or times out."""
+        event: Optional[asyncio.Event] = None
         async with self._lock:
-            for idx, w in enumerate(self._waiters):
-                if w["ticket"] == ticket:
+            if ticket in self._active_slots:
+                return True
+            for waiter in self._waiters:
+                if waiter["ticket"] == ticket:
+                    event = waiter["event"]
+                    break
+        if event is None:
+            return False
+
+        effective_timeout = self.queue_timeout if timeout is None else float(timeout)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=effective_timeout)
+            return True
+        except asyncio.TimeoutError:
+            async with self._lock:
+                self._waiters = [w for w in self._waiters if w["ticket"] != ticket]
+                self.total_timeouts += 1
+            return False
+
+    async def get_queue_position(self, ticket: int) -> int:
+        """Return 1-based FIFO position, or 0 if active or not queued."""
+        async with self._lock:
+            for idx, waiter in enumerate(self._waiters):
+                if waiter["ticket"] == ticket:
                     return idx + 1
             return 0
 
-    async def cancel_waiter(self, ticket: int):
-        """Remove a waiting ticket if the client disconnects or cancels prematurely."""
+    async def cancel_waiter(self, ticket: int) -> None:
+        """Remove a waiting ticket if the caller disconnects or cancels."""
         async with self._lock:
-            initial_count = len(self._waiters)
+            initial = len(self._waiters)
             self._waiters = [w for w in self._waiters if w["ticket"] != ticket]
-            if len(self._waiters) < initial_count:
-                logger.info(f"[Queue] Ticket #{ticket} cancelled while in queue.")
+            if len(self._waiters) < initial:
+                logger.info("Local GPU ticket #%s cancelled while waiting in queue", ticket)
 
-    async def release_slot(self, ticket: int):
-        """
-        Release an active execution slot.
-        Automatically grants the freed slot to the next waiter in FIFO line.
-        """
+    async def release_slot(self, ticket: int) -> None:
+        """Release an active GPU slot and promote the next FIFO waiter."""
         async with self._lock:
             if ticket in self._active_slots:
                 slot_info = self._active_slots.pop(ticket)
@@ -145,9 +249,7 @@ class QueryQueueManager:
                 self._recent_latencies.append(duration)
                 if len(self._recent_latencies) > 50:
                     self._recent_latencies.pop(0)
-                logger.info(f"[Queue] Ticket #{ticket} completed in {duration:.2f}s. Active: {len(self._active_slots)}/{self.max_concurrent}.")
 
-            # If there are pending waiters and free capacity, wake up the next waiter
             while self._waiters and len(self._active_slots) < self.max_concurrent:
                 next_waiter = self._waiters.pop(0)
                 next_ticket = next_waiter["ticket"]
@@ -159,36 +261,77 @@ class QueryQueueManager:
                     "session_id": next_waiter["session_id"],
                     "started_at": time.time(),
                 }
-                # Signal the waiting coroutine that its turn has arrived
                 next_waiter["event"].set()
-                logger.info(f"[Queue] Ticket #{next_ticket} promoted from queue to active slot ({len(self._active_slots)}/{self.max_concurrent} active).")
 
-    def get_status(self) -> Dict:
-        """Returns a snapshot of the current queue and concurrency metrics."""
+    @asynccontextmanager
+    async def acquire_for_connection(
+        self,
+        connection: Optional[LLMConnectionConfig],
+        *,
+        user_id: str = "anon",
+        session_id: str = "",
+        user_name: str = "",
+        user_email: str = "",
+        timeout: Optional[float] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Adaptive execution gate: bypasses queue for cloud/BYOM, queues shared local GPU."""
+        if not self.requires_gpu_slot(connection):
+            self._active_cloud_queries += 1
+            try:
+                yield {"bypassed_gpu_queue": True, "ticket": None, "was_queued": False}
+            finally:
+                self._active_cloud_queries = max(0, self._active_cloud_queries - 1)
+                self.total_cloud_served += 1
+            return
+
+        acquired, ticket, err_code = await self.enter_queue(
+            user_id=user_id,
+            session_id=session_id,
+            user_name=user_name,
+            user_email=user_email,
+        )
+        if err_code:
+            raise RuntimeError(err_code)
+
+        was_queued = not acquired
+        try:
+            if was_queued:
+                promoted = await self.wait_for_slot(ticket, timeout=timeout)
+                if not promoted:
+                    raise TimeoutError("QUEUE_TIMEOUT")
+            yield {"bypassed_gpu_queue": False, "ticket": ticket, "was_queued": was_queued}
+        finally:
+            if ticket in self._active_slots:
+                await asyncio.shield(self.release_slot(ticket))
+            else:
+                await asyncio.shield(self.cancel_waiter(ticket))
+
+    def get_status(self) -> Dict[str, Any]:
+        """Return a snapshot of local GPU queue and concurrent cloud metrics."""
         now = time.time()
-        active_list = []
-        for ticket, slot in self._active_slots.items():
-            active_list.append({
+        active_list = [
+            {
                 "ticket": ticket,
                 "user_id": slot.get("user_id"),
                 "user_name": slot.get("user_name", ""),
                 "user_email": slot.get("user_email", ""),
                 "session_id": slot.get("session_id"),
-                "running_time_sec": round(now - slot.get("started_at", now), 1)
-            })
-
-        waiters_list = []
-        for idx, w in enumerate(self._waiters):
-            waiters_list.append({
+                "running_time_sec": round(now - slot.get("started_at", now), 1),
+            }
+            for ticket, slot in self._active_slots.items()
+        ]
+        waiters_list = [
+            {
                 "position": idx + 1,
                 "ticket": w["ticket"],
                 "user_id": w.get("user_id"),
                 "user_name": w.get("user_name", ""),
                 "user_email": w.get("user_email", ""),
                 "session_id": w.get("session_id"),
-                "wait_time_sec": round(now - w.get("entered_at", now), 1)
-            })
-
+                "wait_time_sec": round(now - w.get("entered_at", now), 1),
+            }
+            for idx, w in enumerate(self._waiters)
+        ]
         avg_latency = (
             round(sum(self._recent_latencies) / len(self._recent_latencies), 2)
             if self._recent_latencies
@@ -201,6 +344,8 @@ class QueryQueueManager:
             "queue_timeout_sec": self.queue_timeout,
             "active_queries": len(self._active_slots),
             "queued_queries": len(self._waiters),
+            "active_cloud_queries": self._active_cloud_queries,
+            "total_cloud_served": self.total_cloud_served,
             "total_served": self.total_served,
             "total_queued": self.total_queued,
             "total_timeouts": self.total_timeouts,
@@ -211,5 +356,5 @@ class QueryQueueManager:
             "uptime_sec": round(now - self._started_at, 1),
         }
 
-# Global singleton instance initialized from unified configuration
+
 queue_manager = QueryQueueManager()

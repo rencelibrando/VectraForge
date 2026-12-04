@@ -18,6 +18,7 @@ export type StreamOutcome = "completed" | "cancelled" | "error" | "expired";
 export interface ResumableStreamOptions {
   backendUrl: string;
   lockName?: string;
+  workspaceId?: string | null;
   start?: (signal: AbortSignal) => Promise<Response>;
   resume?: { jobId: string; after: number };
   getToken: () => Promise<string>;
@@ -30,7 +31,7 @@ const RESUME_STALE_MS = 5000;
 const MAX_RETRIES = 8;
 
 async function executeStream(options: ResumableStreamOptions): Promise<StreamOutcome> {
-  const { backendUrl, start, resume, getToken, onEvent, signal } = options;
+  const { backendUrl, workspaceId, start, resume, getToken, onEvent, signal } = options;
 
   let currentJobId = resume?.jobId || null;
   let lastSeq = resume?.after !== undefined ? resume.after : -1;
@@ -93,6 +94,7 @@ async function executeStream(options: ResumableStreamOptions): Promise<StreamOut
             signal: connectionAbortController.signal,
             headers: {
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              ...(workspaceId ? { "x-workspace-id": workspaceId } : {}),
               "Last-Event-ID": String(lastSeq),
               "X-Tunnel-Skip-AntiPhishing-Page": "true",
             },

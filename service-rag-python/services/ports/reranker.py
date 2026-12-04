@@ -22,6 +22,7 @@ class BaseReranker(ABC):
         top_k: int = 8,
         api_key: Optional[str] = None,
         model_id: Optional[str] = None,
+        base_url: Optional[str] = None,
     ) -> List[RetrievedChunk]:
         """Score and re-order ``chunks`` for ``query``, returning up to ``top_k`` items."""
         ...
@@ -40,7 +41,10 @@ class RerankerRegistry:
         self._adapters[key] = reranker
 
     def get(self, provider_name: str) -> BaseReranker:
-        key = (provider_name or "none").strip().lower()
+        raw_key = (provider_name or "none").strip().lower()
+        key = "none" if raw_key == "noop" else raw_key
+        if key == "cross_encoder":
+            key = "cross-encoder"
         adapter = self._adapters.get(key)
         if adapter is None:
             available = ", ".join(sorted(self._adapters.keys())) or "<none>"

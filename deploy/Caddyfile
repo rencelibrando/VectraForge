@@ -1,0 +1,36 @@
+# Production Caddy reverse proxy for VectraForge v1
+# Splits browser console (app.) from external /v1 API & SSE streams (api.)
+
+app.{$DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	reverse_proxy frontend:3000
+}
+
+api.{$DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	request_body {
+		max_size 250MB
+	}
+
+	reverse_proxy backend-node:4000 {
+		# Disable response buffering so SSE chunks stream immediately
+		flush_interval -1
+		transport http {
+			read_timeout 360s
+			write_timeout 360s
+		}
+	}
+}

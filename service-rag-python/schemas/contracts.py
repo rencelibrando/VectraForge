@@ -90,25 +90,43 @@ class ContextState(BaseModel):
 
     workspace_id: str
     kb_id: str
+    kb_name: str = ""
+    company_name: str = ""
     index_version: int = Field(default=1, ge=1)
+    embedding_model_id: str = ""
+    embedding_dim: int = Field(default=768)
+    embedding_connection_id: Optional[str] = None
     session_id: Optional[str] = None
+    mode: Literal["chat", "retrieve"] = "chat"
     query: str
+    sanitized_query: Optional[str] = None
     metadata_filter: Optional[Dict[str, Any]] = None
+    system_prompt: str = ""
     retrieval_config: Dict[str, Any] = Field(default_factory=dict)
     prompt_config: Dict[str, Any] = Field(default_factory=dict)
     generation_config: Dict[str, Any] = Field(default_factory=dict)
     guardrail_config: Dict[str, Any] = Field(default_factory=dict)
+    include_citations: bool = True
     abstained: bool = False
     abstention_reason: Optional[str] = None
+    short_circuit_response: Optional[str] = None
+    redacted_entities: List[str] = Field(default_factory=list)
     query_embedding: Optional[List[float]] = None
     candidates: List[RetrievedChunk] = Field(default_factory=list)
     selected_chunks: List[RetrievedChunk] = Field(default_factory=list)
+    citations: List["CitationItem"] = Field(default_factory=list)
     history: List[Dict[str, str]] = Field(default_factory=list)
     assembled_messages: List[Dict[str, str]] = Field(default_factory=list)
+    effective_max_tokens: Optional[int] = None
     generated_text: str = ""
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
+    failover_used: bool = False
     grounding_score: Optional[float] = None
+    grounding_status: Optional[Literal["grounded", "unverified", "abstained", "skipped"]] = None
+    grounding_verdicts: List["ClaimVerdictItem"] = Field(default_factory=list)
     latency_ms: int = Field(default=0, ge=0)
 
 
@@ -137,6 +155,16 @@ class CitationItem(BaseModel):
     excerpt: str = ""
 
 
+class ClaimVerdictItem(BaseModel):
+    """Single atomic claim evaluation returned by optional NLI grounding verification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim: str
+    verdict: Literal["entailed", "neutral", "contradicted"]
+    rationale: str = ""
+
+
 class RagAnalytics(BaseModel):
     """Telemetry payload emitted at the end of a RAG completion."""
 
@@ -147,8 +175,12 @@ class RagAnalytics(BaseModel):
     output_tokens: int = Field(default=0, ge=0)
     grounding_score: Optional[float] = None
     grounding_status: Optional[Literal["grounded", "unverified", "abstained", "skipped"]] = None
+    grounding_verdicts: List[ClaimVerdictItem] = Field(default_factory=list)
     provider: Optional[str] = None
     model_id: Optional[str] = None
+    reranker: Optional[str] = None
+    failover_used: bool = False
+    pii_redacted: bool = False
     abstained: bool = False
     abstention_reason: Optional[str] = None
 
@@ -236,3 +268,6 @@ class EmbeddingModelSpec(BaseModel):
                 f"Unsupported dimensions {value}; expected one of {sorted(SUPPORTED_EMBEDDING_DIMS)}"
             )
         return value
+
+
+ContextState.model_rebuild()
