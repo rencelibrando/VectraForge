@@ -25,6 +25,9 @@ import {
 import { useAuth } from "@/context/auth-context";
 import { useChat, type PlaygroundMessage } from "@/context/chat-context";
 import { useWorkspace } from "@/context/workspace-context";
+import { PageShell } from "@/components/layout/page-shell";
+import { SelectField } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { ChatMessageItem } from "@/components/playground/chat-message-item";
 import { RetrievalResultsView } from "@/components/playground/retrieval-results-view";
 import { SourcesGroundingDrawer } from "@/components/playground/sources-grounding-drawer";
@@ -36,7 +39,7 @@ const DocumentPreview = dynamic(
     loading: () => (
       <div className="h-full flex items-center justify-center text-xs text-muted-foreground gap-2">
         <Loader2 className="w-4 h-4 animate-spin text-primary" />
-        Loading document preview...
+        Loading document preview…
       </div>
     ),
   }
@@ -190,111 +193,114 @@ function PlaygroundContent() {
 
   if (loadingWorkspace && knowledgeBases.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border text-muted-foreground gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-primary" />
-        <span className="text-xs font-medium">Loading RAG Playground...</span>
-      </div>
+      <PageShell width="full" scroll="locked">
+        <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border text-muted-foreground gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-primary" aria-hidden="true" />
+          <span className="text-xs font-medium">Loading RAG Playground…</span>
+        </div>
+      </PageShell>
     );
   }
 
   if (knowledgeBases.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-card rounded-2xl border border-border p-8 text-center space-y-3">
-        <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
-          <Database className="w-6 h-6" />
+      <PageShell width="full" scroll="locked">
+        <div className="flex-1 flex flex-col items-center justify-center bg-card rounded-2xl border border-border p-8 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
+            <Database className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <div className="space-y-1 max-w-md">
+            <h1 className="text-base font-semibold text-foreground">Create a Knowledge Base First</h1>
+            <p className="text-xs text-muted-foreground">
+              Upload your team documents into a Knowledge Base to test hybrid retrieval, reranking,
+              guardrails, and cited RAG responses here.
+            </p>
+          </div>
+          <Link href="/knowledge-bases?create=1">
+            <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
+              <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+              New Knowledge Base
+            </Button>
+          </Link>
         </div>
-        <div className="space-y-1 max-w-md">
-          <h1 className="text-base font-semibold text-foreground">Create a Knowledge Base First</h1>
-          <p className="text-xs text-muted-foreground">
-            Upload your team documents into a Knowledge Base to test hybrid retrieval, reranking,
-            guardrails, and cited RAG responses here.
-          </p>
-        </div>
-        <Link href="/knowledge-bases?create=1">
-          <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
-            <Plus className="w-4 h-4 mr-1.5" />
-            New Knowledge Base
-          </Button>
-        </Link>
-      </div>
+      </PageShell>
     );
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-card rounded-2xl border border-border overflow-hidden shadow-xs">
-      {/* Top Playground Control Bar */}
-      <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {/* Knowledge Base Selector */}
-          <div className="flex items-center gap-1.5 bg-background border border-border rounded-xl px-2.5 h-8.5">
-            <Database className="w-3.5 h-3.5 text-primary shrink-0" />
-            <select
-              aria-label="Select Knowledge Base"
-              value={selectedKbId}
-              onChange={(e) => {
-                setSelectedKbId(e.target.value);
-                if (messages.length > 0) {
-                  startNewChat(e.target.value);
-                }
-              }}
-              className="bg-transparent text-xs font-medium text-foreground focus:outline-none max-w-[200px] sm:max-w-[240px]"
-            >
-              {knowledgeBases.map((kb) => (
-                <option key={kb.id} value={kb.id}>
-                  {kb.name} ({kb.embedding_dim}d · {kb.ready_document_count ?? 0} docs)
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Mode Toggle: Full RAG Chat vs Retrieval-Only */}
-          <div className="inline-flex items-center rounded-xl border border-border bg-background p-0.5 h-8.5">
-            <button
-              type="button"
-              onClick={() => setMode("chat")}
-              className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                mode === "chat"
-                  ? "bg-primary text-primary-foreground shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              Full RAG
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("retrieve")}
-              className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                mode === "retrieve"
-                  ? "bg-primary text-primary-foreground shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileSearch className="w-3.5 h-3.5" />
-              Retrieval-Only
-            </button>
-          </div>
-
-          {/* LLM Connection Selector */}
-          {mode === "chat" && (
-            <div className="flex items-center gap-1.5 bg-background border border-border rounded-xl px-2.5 h-8.5">
-              <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-              <select
-                aria-label="Select LLM Connection"
-                value={selectedLlmId}
-                onChange={(e) => setSelectedLlmId(e.target.value)}
-                className="bg-transparent text-xs text-foreground focus:outline-none max-w-[180px] sm:max-w-[220px]"
-              >
-                <option value="">KB / Workspace Default LLM</option>
-                {llmConnections.map((conn) => (
-                  <option key={conn.id} value={conn.id}>
-                    {conn.name} ({conn.model_id})
-                  </option>
-                ))}
-              </select>
+    <PageShell width="full" scroll="locked">
+      <div className="flex-1 min-h-0 flex flex-col bg-card rounded-2xl border border-border overflow-hidden shadow-xs">
+        {/* Top Playground Control Bar */}
+        <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {/* Knowledge Base Selector */}
+            <div className="flex items-center gap-1.5 min-w-0 max-w-[260px]">
+              <Database className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+              <SelectField
+                ariaLabel="Select Knowledge Base"
+                size="sm"
+                value={selectedKbId}
+                onValueChange={(nextKb) => {
+                  setSelectedKbId(nextKb);
+                  if (messages.length > 0) {
+                    startNewChat(nextKb);
+                  }
+                }}
+                options={knowledgeBases.map((kb) => ({
+                  value: kb.id,
+                  label: `${kb.name} (${kb.embedding_dim}d · ${kb.ready_document_count ?? 0} docs)`,
+                }))}
+              />
             </div>
-          )}
-        </div>
+
+            {/* Mode Toggle: Full RAG Chat vs Retrieval-Only */}
+            <div className="inline-flex items-center rounded-xl border border-border bg-background p-0.5 h-8.5">
+              <button
+                type="button"
+                onClick={() => setMode("chat")}
+                className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  mode === "chat"
+                    ? "bg-primary text-primary-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                Full RAG
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("retrieve")}
+                className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  mode === "retrieve"
+                    ? "bg-primary text-primary-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <FileSearch className="w-3.5 h-3.5" aria-hidden="true" />
+                Retrieval-Only
+              </button>
+            </div>
+
+            {/* LLM Connection Selector */}
+            {mode === "chat" && (
+              <div className="flex items-center gap-1.5 min-w-0 max-w-[240px]">
+                <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                <SelectField
+                  ariaLabel="Select LLM Connection"
+                  size="sm"
+                  value={selectedLlmId}
+                  onValueChange={setSelectedLlmId}
+                  options={[
+                    { value: "", label: "KB / Workspace Default LLM" },
+                    ...llmConnections.map((conn) => ({
+                      value: conn.id,
+                      label: `${conn.name} (${conn.model_id})`,
+                    })),
+                  ]}
+                />
+              </div>
+            )}
+          </div>
 
         {/* Right Controls: Metadata Filter, New Chat, Sources Drawer Toggle */}
         <div className="flex items-center gap-1.5 shrink-0">
@@ -475,7 +481,7 @@ function PlaygroundContent() {
                     </Badge>
                     {selectedKb.guardrail_config?.strict_context_only && (
                       <Badge variant="outline" className="text-[10px]">
-                        <ShieldCheck className="w-3 h-3 mr-1 text-emerald-500" />
+                        <ShieldCheck className="w-3 h-3 mr-1 text-green" aria-hidden="true" />
                         Strict Context
                       </Badge>
                     )}
@@ -494,7 +500,7 @@ function PlaygroundContent() {
                     key={idx}
                     type="button"
                     onClick={() => void sendQuery(promptText)}
-                    className="text-left rounded-xl border border-border/80 bg-muted/20 hover:bg-accent/50 hover:border-primary/40 p-3 text-xs text-foreground transition-all cursor-pointer"
+                    className="text-left rounded-xl border border-border/80 bg-muted/20 hover:bg-accent/50 hover:border-primary/40 p-3 text-xs text-foreground transition-colors cursor-pointer"
                   >
                     {promptText}
                   </button>
@@ -543,9 +549,10 @@ function PlaygroundContent() {
               </div>
             )}
             <div className="flex items-end gap-2">
-              <textarea
+              <Textarea
                 rows={1}
                 value={inputText}
+                aria-label="Playground message input"
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
@@ -554,7 +561,7 @@ function PlaygroundContent() {
                   }
                 }}
                 placeholder={getPlaygroundInputPlaceholder(mode, selectedKb?.name)}
-                className="flex-1 resize-none rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs sm:text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 max-h-36"
+                className="flex-1 min-h-[40px] max-h-36 resize-none text-xs sm:text-sm"
               />
               {isTyping ? (
                 <Button
@@ -564,7 +571,7 @@ function PlaygroundContent() {
                   onClick={() => void stopGeneration()}
                   className="h-10 px-3.5 rounded-xl cursor-pointer shrink-0"
                 >
-                  <Square className="w-3.5 h-3.5 mr-1.5" />
+                  <Square className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                   Stop
                 </Button>
               ) : (
@@ -574,7 +581,7 @@ function PlaygroundContent() {
                   disabled={!inputText.trim() || !selectedKbId}
                   className="h-10 px-4 rounded-xl cursor-pointer shrink-0"
                 >
-                  <Send className="w-3.5 h-3.5 mr-1.5" />
+                  <Send className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                   {mode === "retrieve" ? "Search" : "Send"}
                 </Button>
               )}
@@ -584,7 +591,7 @@ function PlaygroundContent() {
 
         {/* Single responsive Sources & Grounding Drawer (mobile overlay + desktop side panel) */}
         {mode === "chat" && drawerOpen && (
-          <aside className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px] lg:static lg:inset-auto lg:z-auto lg:block lg:w-80 xl:w-96 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none min-h-0">
+          <aside className="fixed inset-0 z-40 flex justify-end bg-background/75 backdrop-blur-xs lg:static lg:inset-auto lg:z-auto lg:block lg:w-80 xl:w-96 lg:shrink-0 lg:bg-transparent lg:backdrop-blur-none min-h-0">
             <div className="w-[88vw] max-w-sm lg:w-full lg:max-w-none h-full shadow-xl lg:shadow-none">
               <SourcesGroundingDrawer
                 citations={activeTurn?.citations ?? []}
@@ -602,8 +609,8 @@ function PlaygroundContent() {
         open={Boolean(previewCitation)}
         onOpenChange={(open) => !open && setPreviewCitation(null)}
       >
-        <DialogContent className="sm:max-w-4xl h-[82vh] flex flex-col rounded-2xl">
-          <DialogHeader>
+        <DialogContent className="sm:max-w-4xl h-[82vh] p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+          <DialogHeader className="p-5 pb-3 border-b border-border/60">
             <DialogTitle className="truncate pr-8">
               {previewCitation?.filename || "Source Document Preview"}
             </DialogTitle>
@@ -611,7 +618,7 @@ function PlaygroundContent() {
               Authorized private preview via short-lived HMAC token scoped to your active workspace.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex-1 min-h-0">
+          <div className="flex-1 min-h-0 p-4">
             {previewCitation && selectedKbId && activeWorkspaceId && (
               <DocumentPreview
                 document={{
@@ -629,7 +636,8 @@ function PlaygroundContent() {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+      </div>
+    </PageShell>
   );
 }
 
@@ -637,9 +645,11 @@ export default function PlaygroundPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border">
-          <Loader2 className="w-6 h-6 animate-spin text-primary" />
-        </div>
+        <PageShell width="full" scroll="locked">
+          <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border">
+            <Loader2 className="w-6 h-6 animate-spin text-primary" aria-hidden="true" />
+          </div>
+        </PageShell>
       }
     >
       <PlaygroundContent />

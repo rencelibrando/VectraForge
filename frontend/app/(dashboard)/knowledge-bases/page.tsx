@@ -21,6 +21,9 @@ import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PageHeader, PageShell, StatusBanner } from "@/components/layout/page-shell";
+import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
 import {
   Card,
   CardContent,
@@ -31,6 +34,7 @@ import {
 } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -65,7 +69,7 @@ const CHUNKING_OPTIONS: Array<{
   {
     value: "sentence",
     label: "Sentence",
-    desc: "Groups complete sentences — ideal for FAQs & policies",
+    desc: "Groups complete sentences; ideal for FAQs and policies",
   },
   {
     value: "fixed_words",
@@ -256,63 +260,64 @@ export default function KnowledgeBasesPage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto pr-1 space-y-5">
+    <PageShell width="standard">
       <Suspense fallback={null}>
         <CreateQueryParamSync onOpenCreate={handleOpenCreate} />
       </Suspense>
 
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-              Knowledge Bases
-            </h1>
-            {activeWorkspace && (
-              <Badge variant="secondary" className="text-xs">
-                {activeWorkspace.name}
-              </Badge>
-            )}
-          </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Create isolated multi-dimension vector indices, upload multi-format documents, and configure chunking &amp; retrieval behavior.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isLoadingKbs}
-            onClick={() => void refreshKbs()}
-            className="rounded-xl h-9 px-3 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isLoadingKbs ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-          {canEdit && (
+      <PageHeader
+        title="Knowledge Bases"
+        description="Create isolated multi-dimension vector indices, upload multi-format documents, and configure chunking and retrieval behavior."
+        badge={
+          activeWorkspace ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              {activeWorkspace.name}
+            </Badge>
+          ) : null
+        }
+        actions={
+          <div className="flex items-center gap-2">
             <Button
               type="button"
+              variant="outline"
               size="sm"
-              onClick={() => handleOpenCreate()}
-              className="rounded-xl h-9 px-4 cursor-pointer"
+              disabled={isLoadingKbs}
+              onClick={() => void refreshKbs()}
+              className="rounded-xl h-9 px-3 cursor-pointer"
             >
-              <Plus className="w-4 h-4 mr-1.5" />
-              New Knowledge Base
+              <RefreshCw
+                className={`w-3.5 h-3.5 mr-1.5 ${isLoadingKbs ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
             </Button>
-          )}
-        </div>
-      </div>
+            {canEdit && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => handleOpenCreate()}
+                className="rounded-xl h-9 px-4 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+                New Knowledge Base
+              </Button>
+            )}
+          </div>
+        }
+      />
 
       {/* Filter Toolbar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search
+            className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter knowledge bases by name or embedding model..."
+            aria-label="Filter knowledge bases"
+            placeholder="Filter knowledge bases by name or embedding model…"
             className="pl-9 h-9 rounded-xl bg-card"
           />
         </div>
@@ -392,7 +397,7 @@ export default function KnowledgeBasesPage() {
             return (
               <Card
                 key={kb.id}
-                className="rounded-2xl border-border/80 bg-card shadow-xs hover:border-primary/40 transition-all flex flex-col"
+                className="rounded-2xl border-border/80 bg-card shadow-xs hover:border-primary/40 transition-colors flex flex-col"
               >
                 <CardHeader className="pb-3">
                   <div className="flex items-start justify-between gap-2">
@@ -406,14 +411,17 @@ export default function KnowledgeBasesPage() {
                     </Link>
 
                     {isReindexing ? (
-                      <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[11px] shrink-0">
-                        <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                      <Badge
+                        variant="outline"
+                        className="bg-gold-soft text-gold border-gold/30 text-[11px] shrink-0"
+                      >
+                        <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
                         Re-indexing {kb.reindex_progress}%
                       </Badge>
                     ) : (
                       <Badge
-                        variant="secondary"
-                        className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20 text-[11px] shrink-0"
+                        variant="outline"
+                        className="bg-green-soft text-green border-green/30 text-[11px] shrink-0"
                       >
                         Ready
                       </Badge>
@@ -472,8 +480,8 @@ export default function KnowledgeBasesPage() {
                   {(procDocs > 0 || errDocs > 0) && (
                     <div className="flex items-center gap-2 text-[11px] flex-wrap">
                       {procDocs > 0 && (
-                        <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                        <span className="inline-flex items-center gap-1 text-blue-text">
+                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                           {procDocs} ingesting
                         </span>
                       )}
@@ -519,154 +527,158 @@ export default function KnowledgeBasesPage() {
 
       {/* Create Knowledge Base Modal */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl">
-          <DialogHeader>
+        <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+          <DialogHeader className="p-5 pb-4 border-b border-border/60">
             <DialogTitle>Create Knowledge Base</DialogTitle>
             <DialogDescription>
-              Bind an embedding model and chunking strategy. New KBs automatically inherit your Workspace AI Defaults.
+              Bind an embedding model and chunking strategy. New KBs automatically inherit your
+              Workspace AI Defaults.
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleCreateKb} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label htmlFor="kb-name" className="text-xs font-medium text-foreground">
-                  Knowledge Base Name *
-                </label>
-                <Input
-                  id="kb-name"
-                  required
-                  minLength={2}
-                  maxLength={100}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Employee Handbook & HR"
-                  className="rounded-xl h-9"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="kb-desc" className="text-xs font-medium text-foreground">
-                  Description
-                </label>
-                <Input
-                  id="kb-desc"
-                  maxLength={500}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Policies, SOPs, and onboarding docs"
-                  className="rounded-xl h-9"
-                />
-              </div>
-            </div>
-
-            {/* Interactive Embedding Model Picker */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-foreground">
-                  Embedding Model *
-                </label>
-                {selectedModel && (
-                  <span className="text-[11px] font-mono text-muted-foreground">
-                    Selected: {selectedModel.id} ({selectedDim}d · max {selectedModel.max_tokens} tok)
-                  </span>
-                )}
-              </div>
-              <EmbeddingModelPicker
-                models={embeddingModels}
-                loading={loadingModels}
-                selectedModelId={selectedModelId}
-                selectedConnectionId={selectedConnectionId}
-                selectedDim={selectedDim}
-                onSelect={({ model, dim, connectionId }) => {
-                  setSelectedModelId(model.id);
-                  setSelectedDim(dim);
-                  setSelectedConnectionId(connectionId);
-                }}
-              />
-            </div>
-
-            {/* Chunking Configuration */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <div className="space-y-1.5">
-                <label htmlFor="kb-strategy" className="text-xs font-medium text-foreground">
-                  Chunking Strategy
-                </label>
-                <select
-                  id="kb-strategy"
-                  value={chunkStrategy}
-                  onChange={(e) => setChunkStrategy(e.target.value as ChunkingStrategy)}
-                  className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
-                >
-                  {CHUNKING_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="kb-chunk-size" className="text-xs font-medium text-foreground">
-                  Chunk Size (tokens)
-                </label>
-                <Input
-                  id="kb-chunk-size"
-                  type="number"
-                  min={100}
-                  max={4000}
-                  value={chunkSize}
-                  onChange={(e) => setChunkSize(Number(e.target.value) || 100)}
-                  className="rounded-xl h-9 text-xs"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="kb-chunk-overlap" className="text-xs font-medium text-foreground">
-                  Chunk Overlap (tokens)
-                </label>
-                <Input
-                  id="kb-chunk-overlap"
-                  type="number"
-                  min={0}
-                  max={Math.floor(chunkSize / 2)}
-                  value={chunkOverlap}
-                  onChange={(e) => setChunkOverlap(Math.max(0, Number(e.target.value) || 0))}
-                  className="rounded-xl h-9 text-xs"
-                />
-              </div>
-            </div>
-
-            {/* Live chunk_size > max_tokens Warning */}
-            {exceedsMaxTokens && selectedModel && (
-              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <p>
-                    <strong>Chunk size ({chunkSize} tokens)</strong> exceeds{" "}
-                    <span className="font-mono">{selectedModel.display_name}</span>&apos;s{" "}
-                    <strong>{selectedModel.max_tokens}-token</strong> limit and will be silently truncated during embedding.
-                  </p>
+          <form onSubmit={handleCreateKb} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DialogBody className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-name" className="text-xs font-medium text-foreground">
+                    Knowledge Base Name *
+                  </Label>
+                  <Input
+                    id="kb-name"
+                    required
+                    minLength={2}
+                    maxLength={100}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Employee Handbook & HR"
+                    className="rounded-xl h-9"
+                  />
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setChunkSize(recommendedChunkSize);
-                    setChunkOverlap(Math.min(chunkOverlap, Math.floor(recommendedChunkSize / 4)));
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-desc" className="text-xs font-medium text-foreground">
+                    Description
+                  </Label>
+                  <Input
+                    id="kb-desc"
+                    maxLength={500}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Policies, SOPs, and onboarding docs"
+                    className="rounded-xl h-9"
+                  />
+                </div>
+              </div>
+
+              {/* Interactive Embedding Model Picker */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">Embedding Model *</span>
+                  {selectedModel && (
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      Selected: {selectedModel.id} ({selectedDim}d &middot; max{" "}
+                      {selectedModel.max_tokens} tok)
+                    </span>
+                  )}
+                </div>
+                <EmbeddingModelPicker
+                  models={embeddingModels}
+                  loading={loadingModels}
+                  selectedModelId={selectedModelId}
+                  selectedConnectionId={selectedConnectionId}
+                  selectedDim={selectedDim}
+                  onSelect={({ model, dim, connectionId }) => {
+                    setSelectedModelId(model.id);
+                    setSelectedDim(dim);
+                    setSelectedConnectionId(connectionId);
                   }}
-                  className="h-7 text-[11px] rounded-lg shrink-0 cursor-pointer border-amber-500/50"
+                />
+              </div>
+
+              {/* Chunking Configuration */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-strategy" className="text-xs font-medium text-foreground">
+                    Chunking Strategy
+                  </Label>
+                  <SelectField
+                    id="kb-strategy"
+                    size="sm"
+                    value={chunkStrategy}
+                    onValueChange={(v) => setChunkStrategy(v as ChunkingStrategy)}
+                    options={CHUNKING_OPTIONS}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-chunk-size" className="text-xs font-medium text-foreground">
+                    Chunk Size (tokens)
+                  </Label>
+                  <Input
+                    id="kb-chunk-size"
+                    type="number"
+                    min={100}
+                    max={4000}
+                    value={chunkSize}
+                    onChange={(e) => setChunkSize(Number(e.target.value) || 0)}
+                    onBlur={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      setChunkSize(Number.isNaN(n) ? 600 : Math.max(100, Math.min(4000, n)));
+                    }}
+                    className="rounded-xl h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="kb-chunk-overlap" className="text-xs font-medium text-foreground">
+                    Chunk Overlap (tokens)
+                  </Label>
+                  <Input
+                    id="kb-chunk-overlap"
+                    type="number"
+                    min={0}
+                    max={Math.floor(chunkSize / 2)}
+                    value={chunkOverlap}
+                    onChange={(e) => setChunkOverlap(Number(e.target.value) || 0)}
+                    onBlur={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      setChunkOverlap(
+                        Number.isNaN(n) ? 100 : Math.max(0, Math.min(Math.floor(chunkSize / 2), n))
+                      );
+                    }}
+                    className="rounded-xl h-9 text-xs"
+                  />
+                </div>
+              </div>
+
+              {exceedsMaxTokens && selectedModel && (
+                <StatusBanner
+                  variant="warning"
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setChunkSize(recommendedChunkSize);
+                        setChunkOverlap(
+                          Math.min(chunkOverlap, Math.floor(recommendedChunkSize / 4))
+                        );
+                      }}
+                      className="h-7 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                    >
+                      Set to {recommendedChunkSize} tok
+                    </Button>
+                  }
                 >
-                  Set to {recommendedChunkSize} tok
-                </Button>
-              </div>
-            )}
+                  <strong>Chunk size ({chunkSize} tokens)</strong> exceeds{" "}
+                  <span className="font-mono">{selectedModel.display_name}</span>&apos;s{" "}
+                  <strong>{selectedModel.max_tokens}-token</strong> limit and will be truncated
+                  during embedding.
+                </StatusBanner>
+              )}
 
-            {createError && (
-              <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {createError}
-              </div>
-            )}
+              {createError && <StatusBanner variant="error">{createError}</StatusBanner>}
+            </DialogBody>
 
-            <DialogFooter>
+            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
               <Button
                 type="button"
                 variant="outline"
@@ -680,13 +692,13 @@ export default function KnowledgeBasesPage() {
                 disabled={creating || name.trim().length < 2}
                 className="rounded-xl cursor-pointer"
               >
-                {creating && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+                {creating && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
                 Create Knowledge Base
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }

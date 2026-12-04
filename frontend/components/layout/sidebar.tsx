@@ -15,7 +15,6 @@ import {
 import { cn } from "@/lib/utils";
 import { useChatStatus } from "@/context/chat-context";
 import { useAuth } from "@/context/auth-context";
-import { useWorkspace } from "@/context/workspace-context";
 
 const sidebarNavItems = [
   {
@@ -50,21 +49,17 @@ const sidebarNavItems = [
   },
 ];
 
-export function SidebarNav({ className }: { className?: string }) {
+export function SidebarNav({
+  className,
+  onNavigate,
+}: {
+  className?: string;
+  onNavigate?: () => void;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const { signOut } = useAuth();
   const { isTyping } = useChatStatus();
-
-  let activeWorkspaceName: string | null = null;
-  let activeRole: string | null = null;
-  try {
-    const ws = useWorkspace();
-    activeWorkspaceName = ws.activeWorkspace?.name ?? null;
-    activeRole = ws.activeRole ?? null;
-  } catch {
-    // Gracefully fallback when rendered outside WorkspaceProvider
-  }
 
   const handleLogout = async () => {
     try {
@@ -75,9 +70,9 @@ export function SidebarNav({ className }: { className?: string }) {
   };
 
   return (
-    <div className={cn("flex flex-col h-full", className)}>
-      <div className="py-3 px-2 sm:px-2.5 xl:py-4 xl:px-3 flex flex-col flex-grow overflow-y-auto custom-scrollbar">
-        <nav className="flex flex-col gap-1">
+    <div className={cn("flex flex-col h-full min-h-0", className)}>
+      <div className="py-3 px-2 sm:px-2.5 xl:py-4 xl:px-3 flex flex-col grow overflow-y-auto custom-scrollbar">
+        <nav aria-label="Primary navigation" className="flex flex-col gap-1">
           {sidebarNavItems.map((item) => {
             const isActive =
               pathname === item.href ||
@@ -89,8 +84,10 @@ export function SidebarNav({ className }: { className?: string }) {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={onNavigate}
+                aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 2xl:py-2.5 rounded-xl transition-all duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
+                  "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl transition-colors duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
                   isActive
                     ? "bg-accent/80 text-primary font-semibold shadow-2xs"
                     : "text-muted-foreground hover:bg-accent/40 hover:text-foreground font-medium"
@@ -123,22 +120,12 @@ export function SidebarNav({ className }: { className?: string }) {
       </div>
 
       <div className="p-2 sm:p-2.5 xl:p-3 border-t border-border flex flex-col gap-0.5">
-        {activeWorkspaceName && (
-          <div className="px-3 py-2 mb-1 rounded-xl bg-muted/40 border border-border/60">
-            <p className="text-[11px] font-semibold text-foreground truncate">
-              {activeWorkspaceName}
-            </p>
-            {activeRole && (
-              <p className="text-[10px] text-muted-foreground capitalize mt-0.5">
-                Role: {activeRole}
-              </p>
-            )}
-          </div>
-        )}
         <Link
           href="/settings"
+          onClick={onNavigate}
+          aria-current={pathname === "/settings" ? "page" : undefined}
           className={cn(
-            "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl transition-all duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
+            "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl transition-colors duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
             pathname === "/settings"
               ? "bg-accent/80 text-primary font-semibold shadow-2xs"
               : "text-muted-foreground hover:bg-accent/40 hover:text-foreground font-medium"
@@ -150,7 +137,7 @@ export function SidebarNav({ className }: { className?: string }) {
         <button
           type="button"
           onClick={handleLogout}
-          className="w-full flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-all duration-200 focus-visible:ring-2 focus-visible:ring-destructive focus-visible:ring-offset-2 focus-visible:outline-none cursor-pointer text-left text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] font-medium leading-snug group"
+          className="w-full flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-destructive focus-visible:ring-offset-2 focus-visible:outline-none cursor-pointer text-left text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] font-medium leading-snug group"
         >
           <LogOut strokeWidth={1.75} className="w-4 h-4 xl:w-4.5 xl:h-4.5 2xl:w-5 2xl:h-5 text-muted-foreground group-hover:text-destructive shrink-0 transition-colors" aria-hidden="true" />
           <span className="truncate">Sign Out</span>

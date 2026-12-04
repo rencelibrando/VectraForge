@@ -37,7 +37,7 @@ export function normalizeAvatarSrc(rawSrc?: string | Blob | null | undefined): s
     if (typeof window !== "undefined" && typeof Blob !== "undefined" && rawSrc instanceof Blob) {
       try {
         return URL.createObjectURL(rawSrc);
-      } catch (_) {
+      } catch {
         return undefined;
       }
     }
@@ -70,28 +70,33 @@ export function normalizeAvatarSrc(rawSrc?: string | Blob | null | undefined): s
 
 function AvatarImage({ className, src, ...props }: AvatarPrimitive.Image.Props) {
   const normalizedSrc = React.useMemo(() => normalizeAvatarSrc(src), [src]);
-  const [currentSrc, setCurrentSrc] = React.useState<string | undefined>(normalizedSrc);
-  const didFallback = React.useRef(false);
+  const [fallbackOverride, setFallbackOverride] = React.useState<{
+    source: string;
+    fallback: string;
+  } | null>(null);
 
-  React.useEffect(() => {
-    setCurrentSrc(normalizedSrc);
-    didFallback.current = false;
-  }, [normalizedSrc]);
+  const currentSrc =
+    fallbackOverride && fallbackOverride.source === normalizedSrc
+      ? fallbackOverride.fallback
+      : normalizedSrc;
 
   // base-ui probes the image via `new window.Image()` before mounting the DOM <img>.
-  // The DOM onError never fires when the probe fails — we must use
-  // onLoadingStatusChange to detect failures and redirect to the backend proxy.
+  // The DOM onError never fires when the probe fails, so use onLoadingStatusChange
+  // to redirect failed Supabase avatar loads through the backend proxy.
   const handleLoadingStatusChange = React.useCallback(
     (status: "idle" | "loading" | "loaded" | "error") => {
-      if (status !== "error" || didFallback.current || !currentSrc) return;
+      if (status !== "error" || !normalizedSrc) return;
+      if (fallbackOverride && fallbackOverride.source === normalizedSrc) return;
       // Extract userId from Supabase storage paths like /avatars/UUID/avatar.png
-      const match = currentSrc.match(/\/avatars\/([^/?#]+)/);
-      if (match && match[1] && !currentSrc.includes("/api/profiles/avatar/")) {
-        didFallback.current = true;
-        setCurrentSrc(apiUrl(`/api/profiles/avatar/${match[1]}`));
+      const match = normalizedSrc.match(/\/avatars\/([^/?#]+)/);
+      if (match && match[1] && !normalizedSrc.includes("/api/profiles/avatar/")) {
+        setFallbackOverride({
+          source: normalizedSrc,
+          fallback: apiUrl(`/api/profiles/avatar/${match[1]}`),
+        });
       }
     },
-    [currentSrc]
+    [fallbackOverride, normalizedSrc]
   );
 
   return (

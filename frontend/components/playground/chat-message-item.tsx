@@ -45,15 +45,12 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
       )}
 
       <div
-        onClick={() => {
-          if (!isUser) onSelectTurn(msg.id);
-        }}
         className={`max-w-[85%] rounded-2xl px-4 py-3 space-y-2 transition-colors ${
           isUser
             ? "bg-primary text-primary-foreground"
             : `bg-muted/30 border ${
                 isSelected ? "border-primary/50" : "border-border/70"
-              } cursor-pointer`
+              }`
         }`}
       >
         {isUser ? (
@@ -64,8 +61,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           <>
             {msg.isStreaming && !msg.content && (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                <span>{statusMessage || "Running RAG pipeline..."}</span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" aria-hidden="true" />
+                <span>{statusMessage || "Running RAG pipeline…"}</span>
               </div>
             )}
 
@@ -90,16 +87,29 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   {citationsCount > 0 && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={() => {
+                        onSelectTurn(msg.id);
                         onOpenSources(msg.id);
                       }}
-                      className="inline-flex items-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-0.5 font-medium hover:bg-primary/20 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-0.5 font-medium hover:bg-primary/20 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <BookOpen className="w-3 h-3" />
+                      <BookOpen className="w-3 h-3" aria-hidden="true" />
                       {citationsCount} {citationsCount === 1 ? "Source" : "Sources"}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectTurn(msg.id)}
+                    className={`inline-flex items-center rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      isSelected
+                        ? "bg-primary/15 text-primary"
+                        : "hover:bg-muted text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {isSelected ? "Selected turn" : "Inspect turn"}
+                  </button>
 
                   {msg.rag_analytics?.grounding_score !== null &&
                     msg.rag_analytics?.grounding_score !== undefined && (
@@ -107,8 +117,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                         variant="outline"
                         className={
                           msg.rag_analytics.grounding_status === "grounded"
-                            ? "text-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                            : "text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                            ? "text-[10px] bg-green-soft text-green border-green/30"
+                            : "text-[10px] bg-gold-soft text-gold border-gold/30"
                         }
                       >
                         Grounding {msg.rag_analytics.grounding_score.toFixed(0)}%
@@ -118,7 +128,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   {msg.rag_analytics?.abstained && (
                     <Badge
                       variant="outline"
-                      className="text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                      className="text-[10px] bg-gold-soft text-gold border-gold/30"
                     >
                       Abstained
                     </Badge>
@@ -138,7 +148,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
 
                   {msg.rag_analytics && (
                     <span className="font-mono">
-                      {msg.rag_analytics.latency_ms}ms ·{" "}
+                      {msg.rag_analytics.latency_ms}ms &middot;{" "}
                       {msg.rag_analytics.input_tokens + msg.rag_analytics.output_tokens} tok
                     </span>
                   )}
@@ -146,24 +156,23 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
 
                 <button
                   type="button"
-                  onClick={async (e) => {
-                    e.stopPropagation();
+                  onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(msg.content);
                       setCopied(true);
                       setTimeout(() => setCopied(false), 1500);
                     } catch {}
                   }}
-                  className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer"
+                  className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {copied ? (
                     <>
-                      <Check className="w-3 h-3 text-emerald-500" />
+                      <Check className="w-3 h-3 text-green" aria-hidden="true" />
                       Copied
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3 h-3" />
+                      <Copy className="w-3 h-3" aria-hidden="true" />
                       Copy
                     </>
                   )}

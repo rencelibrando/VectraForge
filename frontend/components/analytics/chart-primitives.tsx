@@ -143,7 +143,7 @@ export function SegmentedSwitch<T extends string>({
             aria-pressed={isActive}
             onClick={() => onChange(option.value)}
             className={cn(
-              "px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition-all cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
+              "px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed",
               isActive
                 ? "bg-card text-foreground shadow-xs border border-border/70"
                 : "text-muted-foreground hover:text-foreground border border-transparent"

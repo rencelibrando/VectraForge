@@ -176,7 +176,7 @@ export function IngestionGuardrailsCard({
             <span
               className={
                 feedback.type === "success"
-                  ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                  ? "text-green font-medium"
                   : "text-destructive font-medium"
               }
             >

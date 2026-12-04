@@ -175,25 +175,52 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   // Initial load on login / user change
   useEffect(() => {
+    let cancelled = false;
     if (!authToken || !userId) {
-      setWorkspaces([]);
-      setActiveWorkspaceIdState(null);
-      setKnowledgeBases([]);
-      setActiveWorkspaceId(null);
-      setIsLoading(false);
-      return;
+      Promise.resolve().then(() => {
+        if (cancelled) return;
+        setWorkspaces([]);
+        setActiveWorkspaceIdState(null);
+        setKnowledgeBases([]);
+        setActiveWorkspaceId(null);
+        setIsLoading(false);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-    void refreshWorkspaces();
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        void refreshWorkspaces();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken, userId]);
 
   // Refresh KBs whenever active workspace changes
   useEffect(() => {
+    let cancelled = false;
     if (!authToken || !activeWorkspaceId) {
-      setKnowledgeBases([]);
-      return;
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setKnowledgeBases([]);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-    void refreshKbs(activeWorkspaceId);
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        void refreshKbs(activeWorkspaceId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [authToken, activeWorkspaceId, refreshKbs]);
 
   const switchWorkspace = useCallback(

@@ -27,10 +27,19 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
     <WorkspaceProvider key={`ws-ctx-${userKey}`}>
       <ChatProvider key={`chat-ctx-${userKey}`}>
         <div key={`dash-layout-${userKey}`} className="flex flex-col h-dvh overflow-hidden bg-background">
+          <a
+            href="#main-content"
+            className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-primary-foreground"
+          >
+            Skip to main content
+          </a>
           <Header />
           <div className="flex flex-1 min-h-0 overflow-hidden">
             <Sidebar />
-            <main className="flex-1 min-h-0 overflow-hidden p-2.5 sm:p-3.5 lg:p-4 2xl:p-6 flex flex-col min-w-0">
+            <main
+              id="main-content"
+              className="flex-1 min-h-0 overflow-hidden p-2.5 sm:p-3.5 lg:p-4 2xl:p-6 flex flex-col min-w-0"
+            >
               {children}
             </main>
           </div>

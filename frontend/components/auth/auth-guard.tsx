@@ -35,7 +35,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
               <VectraForgeLogo size={28} className="text-primary animate-pulse" />
             </div>
             <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-background border border-border flex items-center justify-center shadow-xs">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+              <ShieldCheck className="w-3.5 h-3.5 text-green" aria-hidden="true" />
             </div>
           </div>
 
@@ -44,7 +44,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
               VectraForge Security Gate
             </h2>
             <p className="text-xs text-muted-foreground">
-              Verifying workspace session credentials...
+              Verifying workspace session credentials…
             </p>
           </div>
 

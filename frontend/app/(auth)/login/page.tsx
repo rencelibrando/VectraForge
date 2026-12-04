@@ -44,7 +44,11 @@ function LoginFormContent() {
   const searchParams = useSearchParams();
   const { signIn, isAuthenticated, isLoading: isAuthLoading, logoutReason, resendVerificationOtp } = useAuth();
 
-  const [email, setEmail] = useState("");
+  const emailParam = searchParams.get("email");
+  const initialResetMode =
+    searchParams.get("mode") === "reset" || searchParams.get("forgot") === "true";
+
+  const [email, setEmail] = useState(() => emailParam || "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -62,12 +66,11 @@ function LoginFormContent() {
   const verified = searchParams.get("verified");
   const deleted = searchParams.get("deleted");
   const reset = searchParams.get("reset");
-  const emailParam = searchParams.get("email");
 
   // In-place reset password state (no pop-up)
-  const [isResetMode, setIsResetMode] = useState(false);
+  const [isResetMode, setIsResetMode] = useState(initialResetMode);
   const [resetStep, setResetStep] = useState<"email" | "otp" | "password">("email");
-  const [resetEmail, setResetEmail] = useState("");
+  const [resetEmail, setResetEmail] = useState(() => (initialResetMode && emailParam ? emailParam : ""));
   const [resetDigits, setResetDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [resetNewPassword, setResetNewPassword] = useState("");
   const [resetConfirmPassword, setResetConfirmPassword] = useState("");
@@ -84,14 +87,6 @@ function LoginFormContent() {
   const resetDigitRefs = useRef<(HTMLInputElement | null)[]>([]);
   const resetPasteTimersRef = useRef<NodeJS.Timeout[]>([]);
   const resetNewPasswordRef = useRef<HTMLInputElement>(null);
-
-  // Activate in-place reset mode if URL specifies ?mode=reset or ?forgot=true
-  useEffect(() => {
-    if (searchParams.get("mode") === "reset" || searchParams.get("forgot") === "true") {
-      setIsResetMode(true);
-      if (emailParam) setResetEmail(emailParam);
-    }
-  }, [searchParams, emailParam]);
 
   // Clean up paste animation timers on unmount
   useEffect(() => {
@@ -246,7 +241,7 @@ function LoginFormContent() {
 
       try {
         await supabase.auth.signOut();
-      } catch (_) {}
+      } catch {}
 
       setEmail(resetEmail.trim().toLowerCase());
       setPassword("");
@@ -315,12 +310,6 @@ function LoginFormContent() {
       resetPasteTimersRef.current.push(timer);
     }
   };
-
-  useEffect(() => {
-    if (emailParam && !email) {
-      setEmail(emailParam);
-    }
-  }, [emailParam, email]);
 
   // Redirect if already logged in and not just logged out
   useEffect(() => {
@@ -444,7 +433,7 @@ function LoginFormContent() {
           clearFormError();
           try {
             await resendVerificationOtp(cleanEmail);
-          } catch (_) { }
+          } catch {}
           router.push(`/verify-email?email=${encodeURIComponent(cleanEmail)}&prompt=existing`);
           return;
         } else {

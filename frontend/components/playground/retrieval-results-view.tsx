@@ -64,7 +64,7 @@ export function RetrievalResultsView({
         {abstained && (
           <Badge
             variant="outline"
-            className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[11px]"
+            className="bg-gold-soft text-gold border-gold/30 text-[11px]"
           >
             Blocked by input guardrail
           </Badge>
@@ -119,7 +119,7 @@ export function RetrievalResultsView({
                     >
                       {copiedId === chunk.chunk_id ? (
                         <>
-                          <Check className="w-3 h-3 mr-1 text-emerald-500" />
+                          <Check className="w-3 h-3 mr-1 text-green" aria-hidden="true" />
                           Copied
                         </>
                       ) : (
@@ -145,8 +145,8 @@ export function RetrievalResultsView({
                 {/* Hybrid Scoring Strip */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
                   <Badge
-                    variant="secondary"
-                    className="bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20"
+                    variant="outline"
+                    className="bg-blue-soft text-blue-text border-blue-text/30"
                   >
                     vec: {formatSimilarityPercent(chunk.vector_similarity)}
                   </Badge>
@@ -154,8 +154,8 @@ export function RetrievalResultsView({
                   <Badge variant="outline">rrf: {chunk.rrf_score.toFixed(4)}</Badge>
                   {chunk.rerank_score !== null && chunk.rerank_score !== undefined && (
                     <Badge
-                      variant="secondary"
-                      className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+                      variant="outline"
+                      className="bg-green-soft text-green border-green/30"
                     >
                       rerank: {chunk.rerank_score.toFixed(4)}
                     </Badge>

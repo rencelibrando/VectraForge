@@ -25,6 +25,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_KB_SYSTEM_PROMPT,
   INDUSTRY_PROMPT_TEMPLATES,
@@ -47,7 +50,7 @@ const PRESET_LANGUAGES = [
   { value: "Tagalog/Filipino", label: "Tagalog / Filipino" },
   { value: "Spanish", label: "Spanish" },
   { value: "Japanese", label: "Japanese" },
-  { value: "__custom__", label: "Custom Language..." },
+  { value: "__custom__", label: "Custom Language…" },
 ];
 
 interface PromptPersonaTabProps {
@@ -204,7 +207,7 @@ export function PromptPersonaTab({
                 type="button"
                 disabled={!canEdit}
                 onClick={() => applyTemplate(tpl)}
-                className="text-left rounded-xl border border-border/80 bg-muted/20 hover:border-primary/50 hover:bg-accent/40 p-2.5 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer space-y-1"
+                className="text-left rounded-xl border border-border/80 bg-muted/20 hover:border-primary/50 hover:bg-accent/40 p-2.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer space-y-1"
               >
                 <p className="text-xs font-semibold text-foreground">{tpl.name}</p>
                 <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2">
@@ -226,14 +229,15 @@ export function PromptPersonaTab({
               </div>
             </div>
 
-            <textarea
+            <Textarea
               ref={textareaRef}
               rows={5}
               value={systemPrompt}
               onChange={(e) => onSystemPromptChange(e.target.value)}
               disabled={!canEdit}
+              aria-label="System Prompt Instructions"
               placeholder={DEFAULT_KB_SYSTEM_PROMPT}
-              className="w-full rounded-xl border border-border bg-background/70 p-3 text-xs sm:text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 disabled:opacity-60"
+              className="text-xs sm:text-sm"
             />
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -292,63 +296,69 @@ export function PromptPersonaTab({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Tone</label>
-              <select
+              <Label htmlFor="prompt-tone" className="text-xs font-medium text-foreground">
+                Tone
+              </Label>
+              <SelectField
+                id="prompt-tone"
+                size="sm"
                 value={promptConfig.tone}
-                onChange={(e) =>
-                  onPromptConfigChange({ ...promptConfig, tone: e.target.value as PromptTone })
+                onValueChange={(val) =>
+                  onPromptConfigChange({ ...promptConfig, tone: val as PromptTone })
                 }
                 disabled={!canEdit}
-                className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
-              >
-                <option value="professional">Professional</option>
-                <option value="friendly">Friendly</option>
-                <option value="concise">Concise</option>
-                <option value="technical">Technical</option>
-                <option value="formal">Formal</option>
-              </select>
+                options={[
+                  { value: "professional", label: "Professional" },
+                  { value: "friendly", label: "Friendly" },
+                  { value: "concise", label: "Concise" },
+                  { value: "technical", label: "Technical" },
+                  { value: "formal", label: "Formal" },
+                ]}
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Output Format</label>
-              <select
+              <Label htmlFor="prompt-format" className="text-xs font-medium text-foreground">
+                Output Format
+              </Label>
+              <SelectField
+                id="prompt-format"
+                size="sm"
                 value={promptConfig.output_format}
-                onChange={(e) =>
+                onValueChange={(val) =>
                   onPromptConfigChange({
                     ...promptConfig,
-                    output_format: e.target.value as OutputFormat,
+                    output_format: val as OutputFormat,
                   })
                 }
                 disabled={!canEdit}
-                className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
-              >
-                <option value="markdown">Markdown</option>
-                <option value="bullet_points">Bullet Points</option>
-                <option value="plain_text">Plain Text</option>
-              </select>
+                options={[
+                  { value: "markdown", label: "Markdown" },
+                  { value: "bullet_points", label: "Bullet Points" },
+                  { value: "plain_text", label: "Plain Text" },
+                ]}
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Response Language</label>
-              <select
+              <Label htmlFor="prompt-language" className="text-xs font-medium text-foreground">
+                Response Language
+              </Label>
+              <SelectField
+                id="prompt-language"
+                size="sm"
                 value={customLangMode ? "__custom__" : promptConfig.response_language}
-                onChange={(e) => {
-                  if (e.target.value === "__custom__") {
+                onValueChange={(val) => {
+                  if (val === "__custom__") {
                     setCustomLangMode(true);
                   } else {
                     setCustomLangMode(false);
-                    onPromptConfigChange({ ...promptConfig, response_language: e.target.value });
+                    onPromptConfigChange({ ...promptConfig, response_language: val });
                   }
                 }}
                 disabled={!canEdit}
-                className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
-              >
-                {PRESET_LANGUAGES.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={PRESET_LANGUAGES}
+              />
               {customLangMode && (
                 <Input
                   value={
@@ -363,6 +373,7 @@ export function PromptPersonaTab({
                     })
                   }
                   disabled={!canEdit}
+                  aria-label="Custom response language"
                   placeholder="Enter custom language (e.g., French)"
                   className="rounded-xl h-8 text-xs mt-1.5"
                 />
@@ -370,23 +381,27 @@ export function PromptPersonaTab({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Citation Style</label>
-              <select
+              <Label htmlFor="prompt-citation-style" className="text-xs font-medium text-foreground">
+                Citation Style
+              </Label>
+              <SelectField
+                id="prompt-citation-style"
+                size="sm"
                 value={promptConfig.citation_style}
-                onChange={(e) =>
+                onValueChange={(val) =>
                   onPromptConfigChange({
                     ...promptConfig,
-                    citation_style: e.target.value as CitationStyle,
+                    citation_style: val as CitationStyle,
                   })
                 }
                 disabled={!canEdit}
-                className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs text-foreground"
-              >
-                <option value="inline_brackets">Inline [1]</option>
-                <option value="footnotes">Footnotes</option>
-                <option value="source_list_only">Source List Only</option>
-                <option value="hidden">Hidden</option>
-              </select>
+                options={[
+                  { value: "inline_brackets", label: "Inline [1]" },
+                  { value: "footnotes", label: "Footnotes" },
+                  { value: "source_list_only", label: "Source List Only" },
+                  { value: "hidden", label: "Hidden" },
+                ]}
+              />
             </div>
           </div>
 
@@ -510,19 +525,20 @@ export function PromptPersonaTab({
         </CardContent>
       </Card>
 
-      {/* Live Assembled Prompt Preview */}
+      {/* Live Assembled Prompt Preview (Collapsible) */}
       <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-2">
+        <CardHeader className="pb-3">
           <button
             type="button"
+            aria-expanded={previewOpen}
             onClick={() => setPreviewOpen((prev) => !prev)}
-            className="w-full flex items-center justify-between text-left cursor-pointer"
+            className="w-full flex items-center justify-between text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
           >
             <div className="flex items-center gap-2">
               {previewOpen ? (
-                <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
               ) : (
-                <ChevronRight className="w-4 h-4 text-muted-foreground" />
+                <ChevronRight className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
               )}
               <CardTitle className="text-sm font-semibold">Live Assembled Prompt Preview</CardTitle>
             </div>
@@ -532,20 +548,24 @@ export function PromptPersonaTab({
           </button>
         </CardHeader>
         {previewOpen && (
-          <CardContent className="pt-2">
+          <CardContent className="pt-0 pb-4">
             <pre className="rounded-xl border border-border/70 bg-muted/30 p-3.5 text-xs font-mono whitespace-pre-wrap text-foreground leading-relaxed overflow-x-auto">
               {assembledPreview}
             </pre>
           </CardContent>
         )}
+      </Card>
 
-        <CardFooter className="border-t border-border/60 py-3.5 flex flex-wrap items-center justify-between gap-2 bg-muted/15 mt-2">
+      {/* Dedicated Prompt Save Action Bar */}
+      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
+        <CardFooter className="py-3.5 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
           <div className="text-xs">
             {feedback ? (
               <span
+                role="status"
                 className={
                   feedback.type === "success"
-                    ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                    ? "text-green font-medium"
                     : "text-destructive font-medium"
                 }
               >
@@ -570,9 +590,9 @@ export function PromptPersonaTab({
                 className="rounded-xl h-9 px-3.5 text-xs cursor-pointer"
               >
                 {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Save className="w-3.5 h-3.5 mr-1.5" />
+                  <Save className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                 )}
                 Save Prompt
               </Button>
@@ -583,7 +603,7 @@ export function PromptPersonaTab({
                 onClick={() => void onSaveAndTest()}
                 className="rounded-xl h-9 px-3.5 text-xs cursor-pointer"
               >
-                <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
+                <ExternalLink className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                 Save &amp; Test in Playground
               </Button>
             </div>

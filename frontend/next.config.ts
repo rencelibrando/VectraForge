@@ -108,6 +108,10 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/profiles/:path*`,
       },
       {
+        source: "/api/admin/:path*",
+        destination: `${backendUrl}/api/admin/:path*`,
+      },
+      {
         source: "/api/system/:path*",
         destination: `${backendUrl}/api/system/:path*`,
       },

@@ -17,6 +17,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { KnowledgeBase } from "@/types/rag-contracts";
 
@@ -88,25 +90,25 @@ export function ApiQuickstartPanel({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <label htmlFor="quickstart-kb-select" className="text-xs text-muted-foreground">
+            <Label htmlFor="quickstart-kb-select" className="text-xs text-muted-foreground shrink-0">
               Target KB:
-            </label>
-            <select
-              id="quickstart-kb-select"
-              value={effectiveKbId}
-              onChange={(e) => setSelectedKbId(e.target.value)}
-              className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-w-[220px]"
-            >
-              {knowledgeBases.length === 0 ? (
-                <option value="<YOUR_KB_ID>">No KB created yet</option>
-              ) : (
-                knowledgeBases.map((kb) => (
-                  <option key={kb.id} value={kb.id}>
-                    {kb.name} ({kb.embedding_dim}d)
-                  </option>
-                ))
-              )}
-            </select>
+            </Label>
+            <div className="w-52">
+              <SelectField
+                id="quickstart-kb-select"
+                size="sm"
+                value={effectiveKbId}
+                onValueChange={setSelectedKbId}
+                options={
+                  knowledgeBases.length === 0
+                    ? [{ value: "<YOUR_KB_ID>", label: "No KB created yet" }]
+                    : knowledgeBases.map((kb) => ({
+                        value: kb.id,
+                        label: `${kb.name} (${kb.embedding_dim}d)`,
+                      }))
+                }
+              />
+            </div>
           </div>
         </div>
       </CardHeader>
@@ -171,12 +173,12 @@ export function ApiQuickstartPanel({
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <Check className="w-3.5 h-3.5 text-green" aria-hidden="true" />
                   Copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                   Copy Snippet
                 </>
               )}
@@ -185,7 +187,7 @@ export function ApiQuickstartPanel({
 
           {(["curl", "typescript", "python"] as QuickstartLanguage[]).map((lang) => (
             <TabsContent key={lang} value={lang} className="mt-3">
-              <pre className="rounded-xl border border-border bg-zinc-950 text-zinc-100 p-4 text-xs font-mono overflow-x-auto leading-relaxed">
+              <pre className="rounded-xl border border-border bg-muted/60 text-foreground p-4 text-xs font-mono overflow-x-auto leading-relaxed">
                 <code>{snippet}</code>
               </pre>
             </TabsContent>

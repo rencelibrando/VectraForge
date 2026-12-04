@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
   Ban,
   Check,
   Clock,
@@ -14,12 +13,12 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Shield,
 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
 import { getApiBaseUrl } from "@/lib/config";
 import { normalizeExternalApiBase } from "@/lib/api-quickstart-snippets";
+import { PageHeader, PageShell, ReadOnlyNotice, StatusBanner } from "@/components/layout/page-shell";
 import { ApiQuickstartPanel } from "@/components/api-keys/api-quickstart-panel";
 import { CreateApiKeyModal } from "@/components/api-keys/create-api-key-modal";
 import { Badge } from "@/components/ui/badge";
@@ -215,55 +214,51 @@ export default function ApiKeysPage() {
   };
 
   return (
-    <div className="flex-1 min-h-0 w-full overflow-y-auto overscroll-contain custom-scrollbar">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-12 space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight">Developer API Keys</h1>
-            {activeWorkspace && (
-              <Badge variant="outline" className="text-xs font-medium">
-                {activeWorkspace.name}
-              </Badge>
-            )}
-            {activeRole && !canAdmin && (
-              <Badge variant="secondary" className="text-xs gap-1">
-                <Shield className="w-3 h-3" />
-                Read-Only ({activeRole})
-              </Badge>
-            )}
-          </div>
-          <p className="text-sm text-muted-foreground mt-1">
-            Issue workspace-scoped <code className="font-mono text-xs">rag_sk_live_</code> tokens
-            with KB allowlists, granular scopes, and per-key sliding-window rate limits.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleRefresh}
-            disabled={loading}
-            className="gap-1.5"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-          {canAdmin && (
+    <PageShell width="wide">
+      <PageHeader
+        title="Developer API Keys"
+        description="Issue workspace-scoped rag_sk_live_ tokens with KB allowlists, granular scopes, and sliding-window rate limits."
+        badge={
+          activeWorkspace ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              {activeWorkspace.name}
+            </Badge>
+          ) : null
+        }
+        actions={
+          <>
             <Button
               type="button"
+              variant="outline"
               size="sm"
-              onClick={() => setCreateOpen(true)}
-              className="gap-1.5"
+              onClick={handleRefresh}
+              disabled={loading}
+              className="gap-1.5 rounded-xl cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              Create API Key
+              <RefreshCw
+                className={`w-4 h-4 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
             </Button>
-          )}
-        </div>
-      </div>
+            {canAdmin && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setCreateOpen(true)}
+                className="gap-1.5 rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                Create API Key
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {!canAdmin && (
+        <ReadOnlyNotice roleLabel={activeRole} scope="workspace API keys" />
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card className="border-border/80">
@@ -311,12 +306,12 @@ export default function ApiKeysPage() {
               >
                 {copiedBaseUrl ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-green" aria-hidden="true" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                     Copy
                   </>
                 )}
@@ -324,17 +319,12 @@ export default function ApiKeysPage() {
             </div>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            Authenticate with <code className="font-mono">Authorization: Bearer rag_sk_live_...</code>
+            Authenticate with <code className="font-mono">Authorization: Bearer rag_sk_live_…</code>
           </CardContent>
         </Card>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3.5 text-sm text-destructive flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <StatusBanner variant="error">{error}</StatusBanner>}
 
       <Card className="border-border/80">
         <CardHeader className="pb-3">
@@ -353,7 +343,8 @@ export default function ApiKeysPage() {
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter keys..."
+                  aria-label="Filter API keys"
+                  placeholder="Filter keys…"
                   className="h-8 pl-8 w-44 text-xs"
                 />
               </div>
@@ -410,7 +401,80 @@ export default function ApiKeysPage() {
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+              <div className="space-y-3 md:hidden">
+                {filteredKeys.map((key) => {
+                  const status = getKeyStatus(key);
+                  const isRevoked = status === "revoked";
+                  const isExpired = status === "expired";
+                  return (
+                    <div
+                      key={`m-${key.id}`}
+                      className={`rounded-xl border border-border/80 p-3.5 space-y-2.5 text-xs ${
+                        isRevoked || isExpired ? "opacity-65" : ""
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-foreground truncate">{key.name}</p>
+                          <code className="inline-block mt-1 rounded bg-muted px-2 py-0.5 text-[11px] font-mono">
+                            {key.key_prefix}…
+                          </code>
+                        </div>
+                        {status === "active" && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] bg-green-soft text-green border-green/30 shrink-0"
+                          >
+                            Active
+                          </Badge>
+                        )}
+                        {isRevoked && (
+                          <Badge variant="destructive" className="text-[10px] shrink-0">
+                            Revoked
+                          </Badge>
+                        )}
+                        {isExpired && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] bg-gold-soft text-gold border-gold/40 shrink-0"
+                          >
+                            Expired
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {key.scopes.map((scope) => (
+                          <Badge key={scope} variant="outline" className="text-[10px] font-mono">
+                            {scope}
+                          </Badge>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground pt-1 border-t border-border/50">
+                        <span>
+                          {key.rate_limit_rpm} RPM &middot; Used {formatRelativeTime(key.last_used_at)}
+                        </span>
+                        {canAdmin && !isRevoked && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setRevokeError(null);
+                              setRevokeTarget(key);
+                            }}
+                            className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                          >
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
@@ -439,8 +503,8 @@ export default function ApiKeysPage() {
                           <div className="mt-1 flex items-center gap-1.5">
                             {status === "active" && (
                               <Badge
-                                variant="secondary"
-                                className="text-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                                variant="outline"
+                                className="text-[10px] bg-green-soft text-green border-green/30"
                               >
                                 Active
                               </Badge>
@@ -453,7 +517,7 @@ export default function ApiKeysPage() {
                             {isExpired && (
                               <Badge
                                 variant="outline"
-                                className="text-[10px] text-amber-700 dark:text-amber-400 border-amber-500/40"
+                                className="text-[10px] bg-gold-soft text-gold border-gold/40"
                               >
                                 Expired
                               </Badge>
@@ -466,7 +530,7 @@ export default function ApiKeysPage() {
 
                         <td className="py-3 px-3 align-top">
                           <code className="rounded-md bg-muted px-2 py-0.5 text-xs font-mono">
-                            {key.key_prefix}...
+                            {key.key_prefix}…
                           </code>
                         </td>
 
@@ -483,9 +547,9 @@ export default function ApiKeysPage() {
                                   variant="secondary"
                                   className="text-[10px] gap-1 max-w-[180px]"
                                 >
-                                  <Database className="w-2.5 h-2.5 shrink-0" />
+                                  <Database className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                                   <span className="truncate">
-                                    {kbNameMap.get(kbId) || `${kbId.slice(0, 8)}...`}
+                                    {kbNameMap.get(kbId) || `${kbId.slice(0, 8)}…`}
                                   </span>
                                 </Badge>
                               ))}
@@ -546,6 +610,7 @@ export default function ApiKeysPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </CardContent>
       </Card>
@@ -585,13 +650,13 @@ export default function ApiKeysPage() {
             </DialogTitle>
             <DialogDescription>
               Revoking <strong>{revokeTarget?.name}</strong> (
-              <code className="font-mono text-xs">{revokeTarget?.key_prefix}...</code>) immediately
+              <code className="font-mono text-xs">{revokeTarget?.key_prefix}…</code>) immediately
               blocks all external requests using this key. This action cannot be undone.
             </DialogDescription>
           </DialogHeader>
 
           {revokeError && (
-            <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+            <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive-soft p-3 text-xs text-destructive">
               {revokeError}
             </div>
           )}
@@ -612,13 +677,12 @@ export default function ApiKeysPage() {
               onClick={() => void handleConfirmRevoke()}
               className="gap-1.5"
             >
-              {revoking && <Loader2 className="w-4 h-4 animate-spin" />}
+              {revoking && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
               Revoke Key Immediately
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      </div>
-    </div>
+    </PageShell>
   );
 }

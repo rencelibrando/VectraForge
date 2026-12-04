@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,9 +10,10 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  ShieldAlert,
   Sliders,
 } from "lucide-react";
+import { StatusBanner } from "@/components/layout/page-shell";
+import { RuntimeLogsPanel } from "@/components/settings/runtime-logs-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,6 +26,7 @@ import {
 } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -32,6 +34,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api-client";
 import type {
@@ -57,6 +61,13 @@ interface FormDraft {
   queue_timeout_seconds: number;
 }
 
+const DEVICE_OPTIONS: Array<{ value: EmbeddingDeviceOption; label: string }> = [
+  { value: "auto", label: "Auto (CUDA / MPS / CPU)" },
+  { value: "cpu", label: "CPU" },
+  { value: "cuda", label: "CUDA GPU" },
+  { value: "mps", label: "Apple Silicon (MPS)" },
+];
+
 function toDraft(settings: PlatformRuntimeSettings): FormDraft {
   return {
     embedding_device: settings.embedding_device,
@@ -75,22 +86,29 @@ function toDraft(settings: PlatformRuntimeSettings): FormDraft {
   };
 }
 
+function clampInt(raw: string, min: number, max: number, fallback: number): number {
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isNaN(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+/**
+ * Platform-owner Runtime & Queue control tab for live device selection,
+ * ingestion concurrency caps, GPU queue bounds, and audit logs.
+ */
 export function RuntimeQueueSettingsTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [pythonReachable, setPythonReachable] = useState(false);
   const [settings, setSettings] = useState<PlatformRuntimeSettings | null>(null);
   const [draft, setDraft] = useState<FormDraft | null>(null);
-  const [pythonReachable, setPythonReachable] = useState(false);
   const [liveTelemetry, setLiveTelemetry] = useState<Record<string, unknown> | null>(null);
   const [auditLogs, setAuditLogs] = useState<PlatformAuditLogRecord[]>([]);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(
     null
   );
-
-  // High-risk confirmation dialog for ALLOW_TRUST_REMOTE_CODE_MODELS
-  const [remoteCodeDialogOpen, setRemoteCodeDialogOpen] = useState(false);
-  const [remoteCodeConfirmed, setRemoteCodeConfirmed] = useState(false);
+  const [trustDialogOpen, setTrustDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
   const loadRuntimeSettings = useCallback(async () => {
@@ -144,11 +162,34 @@ export function RuntimeQueueSettingsTab() {
     };
   }, []);
 
-  const submitPatch = async (confirmTrustRemoteCode: boolean) => {
+  const submitPatch = async (confirmTrustRemoteCode = false) => {
     if (!draft) return;
     setSaving(true);
     setFeedback(null);
     try {
+      const normalized: FormDraft = {
+        ...draft,
+        ingestion_max_concurrent: Math.max(1, Math.min(8, draft.ingestion_max_concurrent || 1)),
+        max_chunks_per_document_ceiling: Math.max(
+          100,
+          Math.min(250000, draft.max_chunks_per_document_ceiling || 100)
+        ),
+        default_max_chunks_per_document: Math.max(
+          1,
+          Math.min(
+            Math.max(100, draft.max_chunks_per_document_ceiling || 100),
+            draft.default_max_chunks_per_document || 1
+          )
+        ),
+        max_ocr_pages_ceiling: Math.max(1, Math.min(1000, draft.max_ocr_pages_ceiling || 1)),
+        default_max_ocr_pages: Math.max(
+          0,
+          Math.min(Math.max(1, draft.max_ocr_pages_ceiling || 1), draft.default_max_ocr_pages || 0)
+        ),
+        max_local_gpu_concurrent: Math.max(1, Math.min(32, draft.max_local_gpu_concurrent || 1)),
+        max_queue_size: Math.max(1, Math.min(500, draft.max_queue_size || 1)),
+        queue_timeout_seconds: Math.max(10, Math.min(600, draft.queue_timeout_seconds || 10)),
+      };
       const res = await apiFetch<{
         settings: PlatformRuntimeSettings;
         live_applied: boolean;
@@ -156,7 +197,7 @@ export function RuntimeQueueSettingsTab() {
         method: "PATCH",
         skipWorkspace: true,
         json: {
-          ...draft,
+          ...normalized,
           ...(confirmTrustRemoteCode ? { confirm_trust_remote_code: true } : {}),
         },
       });
@@ -165,8 +206,8 @@ export function RuntimeQueueSettingsTab() {
       setFeedback({
         type: "success",
         message: res.live_applied
-          ? "Runtime settings persisted and hot-applied live to the Python RAG engine."
-          : "Runtime settings saved to PostgreSQL (Python engine offline; will apply on boot).",
+          ? "Runtime settings saved and hot-applied to the Python RAG engine."
+          : "Runtime settings saved to PostgreSQL (Python engine offline; applies on boot).",
       });
       void loadRuntimeSettings();
     } catch (err) {
@@ -181,17 +222,14 @@ export function RuntimeQueueSettingsTab() {
 
   const handleSaveClick = () => {
     if (!draft || !settings) return;
-    const enablingRemoteCode =
-      draft.allow_trust_remote_code_models && !settings.allow_trust_remote_code_models;
-    if (enablingRemoteCode) {
-      setRemoteCodeConfirmed(false);
-      setRemoteCodeDialogOpen(true);
+    if (draft.allow_trust_remote_code_models && !settings.allow_trust_remote_code_models) {
+      setTrustDialogOpen(true);
       return;
     }
     void submitPatch(false);
   };
 
-  const handleResetToDefaults = async () => {
+  const handleReset = async () => {
     setResetting(true);
     setFeedback(null);
     try {
@@ -226,8 +264,8 @@ export function RuntimeQueueSettingsTab() {
     return (
       <Card className="bg-card border border-border rounded-2xl">
         <CardContent className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          Loading live Python runtime telemetry...
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          Loading live Python runtime telemetry…
         </CardContent>
       </Card>
     );
@@ -236,12 +274,19 @@ export function RuntimeQueueSettingsTab() {
   if (!draft || !settings) {
     return (
       <Card className="bg-card border border-border rounded-2xl">
-        <CardContent className="py-8 space-y-3">
-          <p className="text-sm text-destructive">
-            {feedback?.message || "Unable to load platform runtime settings."}
+        <CardContent className="py-8 flex flex-col items-center gap-3 text-center">
+          <AlertTriangle className="w-6 h-6 text-destructive" aria-hidden="true" />
+          <p className="text-sm font-medium text-foreground">
+            {feedback?.message || "Platform runtime controls unavailable."}
           </p>
-          <Button type="button" variant="outline" size="sm" onClick={() => void loadRuntimeSettings()}>
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadRuntimeSettings()}
+            className="rounded-xl cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
             Retry
           </Button>
         </CardContent>
@@ -249,24 +294,17 @@ export function RuntimeQueueSettingsTab() {
     );
   }
 
-  const ocrEngine =
-    typeof liveTelemetry?.ocr_engine === "string" ? liveTelemetry.ocr_engine : "paddleocr_onnx";
-  const activeGpuQueries = Number(liveTelemetry?.active_queries ?? 0);
-  const queuedGpuQueries = Number(liveTelemetry?.queued_queries ?? 0);
-
   return (
-    <div className="space-y-5">
-      {/* Live Telemetry Summary Strip */}
+    <div className="space-y-6">
       <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-3 border-b border-border/60 flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardHeader className="pb-4 border-b border-border/60 flex flex-row flex-wrap items-center justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2 text-base font-semibold">
-              <Activity className="w-4 h-4 text-primary" />
-              Live Python RAG Runtime Telemetry
+              <Activity className="w-4 h-4 text-primary" aria-hidden="true" />
+              Live Python RAG Runtime Status
             </CardTitle>
-            <CardDescription className="text-xs">
-              Platform Owner controls apply immediately without restarting services and persist
-              across container reboots.
+            <CardDescription className="text-xs mt-1">
+              Changes persist to PostgreSQL and hot-apply immediately without service restarts.
             </CardDescription>
           </div>
           <Button
@@ -277,166 +315,204 @@ export function RuntimeQueueSettingsTab() {
             disabled={loading}
             className="rounded-xl h-8 text-xs cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh Telemetry
+            <RefreshCw
+              className={`w-3.5 h-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh Status
           </Button>
         </CardHeader>
-        <CardContent className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-muted-foreground">RAG Engine Link</span>
-            <div className="font-semibold flex items-center gap-1.5">
-              <Badge variant={pythonReachable ? "default" : "destructive"} className="text-[10px]">
-                {pythonReachable ? "Connected" : "Offline"}
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Python Engine Status
+            </span>
+            <div>
+              <Badge
+                variant="outline"
+                className={
+                  pythonReachable
+                    ? "border-green/30 bg-green-soft text-green"
+                    : "border-destructive/30 bg-destructive-soft text-destructive"
+                }
+              >
+                {pythonReachable ? "Connected & Hot-Apply Ready" : "Offline (DB-Only Save)"}
               </Badge>
             </div>
           </div>
+
           <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-muted-foreground">Active Device / OCR</span>
-            <div className="font-semibold font-mono text-foreground">
-              {settings.resolved_embedding_device} / {ocrEngine}
-            </div>
-            <span className="text-[11px] text-muted-foreground">
-              CUDA: {settings.cuda_available ? "Available" : "CPU-only host"}
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Resolved Compute Device
             </span>
+            <p className="text-sm font-semibold font-mono text-foreground">
+              {settings.resolved_embedding_device}
+              <span className="ml-2 text-xs font-sans font-normal text-muted-foreground">
+                ({settings.cuda_available ? "CUDA detected" : "CPU mode"})
+              </span>
+            </p>
           </div>
+
           <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-muted-foreground">Ingestion Worker</span>
-            <div className="font-semibold text-foreground">
-              {settings.ingestion_worker_running ? "Running" : "Stopped"} ({settings.active_ingestion_jobs}/
-              {settings.ingestion_max_concurrent})
-            </div>
-          </div>
-          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-muted-foreground">Shared Local GPU Queue</span>
-            <div className="font-semibold text-foreground">
-              Active {activeGpuQueries}/{settings.max_local_gpu_concurrent} · Wait {queuedGpuQueries}/
-              {settings.max_queue_size}
-            </div>
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Ingestion Worker Queue
+            </span>
+            <p className="text-sm font-semibold text-foreground">
+              {settings.ingestion_worker_running ? "Running" : "Stopped"}{" "}
+              <span className="text-xs font-normal text-muted-foreground">
+                ({settings.active_ingestion_jobs} active jobs)
+              </span>
+            </p>
           </div>
         </CardContent>
       </Card>
 
-      {/* Section 1: Embeddings & Offline Mode */}
       <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-3 border-b border-border/60">
+        <CardHeader className="pb-4 border-b border-border/60">
           <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Cpu className="w-4 h-4 text-primary" />
-            Embeddings Hardware &amp; Offline Mode
+            <Cpu className="w-4 h-4 text-primary" aria-hidden="true" />
+            Embeddings Hardware &amp; Offline Execution
           </CardTitle>
           <CardDescription className="text-xs">
-            Switching device evicts cached local models automatically. Enabling offline flags passes{" "}
-            <code>local_files_only=True</code> on subsequent model loads without restart.
+            Switching devices evicts cached local models cleanly. Offline flags enforce local model
+            loading (<code className="font-mono">local_files_only=True</code>).
           </CardDescription>
         </CardHeader>
-        <CardContent className="pt-4 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <CardContent className="pt-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">
-                EMBEDDING_DEVICE
-              </label>
-              <select
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="rt-embedding-device" className="text-xs font-medium">
+                  Embedding Execution Device
+                </Label>
+                <code className="text-[10px] font-mono text-muted-foreground">
+                  EMBEDDING_DEVICE
+                </code>
+              </div>
+              <SelectField
+                id="rt-embedding-device"
                 value={draft.embedding_device}
-                onChange={(e) =>
-                  setDraft({ ...draft, embedding_device: e.target.value as EmbeddingDeviceOption })
+                onValueChange={(v) =>
+                  setDraft({ ...draft, embedding_device: v as EmbeddingDeviceOption })
                 }
-                className="w-full h-9 rounded-xl border border-border bg-background px-3 text-xs text-foreground"
-              >
-                <option value="cpu">cpu (Default, preserves GPU VRAM)</option>
-                <option value="auto">auto (Use CUDA if present, else CPU)</option>
-                <option value="cuda" disabled={!settings.cuda_available}>
-                  cuda {!settings.cuda_available ? "(Unavailable on this host)" : "(Dedicated GPU)"}
-                </option>
-                <option value="mps">mps (Apple Silicon)</option>
-              </select>
+                options={DEVICE_OPTIONS}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
+              <div className="space-y-0.5 min-w-0">
+                <Label
+                  htmlFor="rt-trust-remote-code"
+                  className="text-xs font-medium text-foreground cursor-pointer"
+                >
+                  Allow Remote Model Code
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Executes custom Hugging Face modeling scripts (
+                  <code className="font-mono">ALLOW_TRUST_REMOTE_CODE_MODELS</code>).
+                </p>
+              </div>
+              <Switch
+                id="rt-trust-remote-code"
+                checked={draft.allow_trust_remote_code_models}
+                onCheckedChange={(checked) =>
+                  setDraft({ ...draft, allow_trust_remote_code_models: Boolean(checked) })
+                }
+              />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3 cursor-pointer">
-              <div className="space-y-0.5">
-                <div className="text-xs font-medium text-foreground">HF_HUB_OFFLINE</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Restrict HuggingFace Hub to locally cached weights only.
-                </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
+              <div className="space-y-0.5 min-w-0">
+                <Label
+                  htmlFor="rt-hf-offline"
+                  className="text-xs font-medium text-foreground cursor-pointer"
+                >
+                  Hugging Face Hub Offline Mode
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Restrict Hub downloads to local cache (<code className="font-mono">HF_HUB_OFFLINE</code>).
+                </p>
               </div>
               <Switch
+                id="rt-hf-offline"
                 checked={draft.hf_hub_offline}
-                onCheckedChange={(checked) => setDraft({ ...draft, hf_hub_offline: checked })}
+                onCheckedChange={(checked) =>
+                  setDraft({ ...draft, hf_hub_offline: Boolean(checked) })
+                }
               />
-            </label>
+            </div>
 
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3 cursor-pointer">
-              <div className="space-y-0.5">
-                <div className="text-xs font-medium text-foreground">TRANSFORMERS_OFFLINE</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Enforce air-gapped local loading for transformers and cross-encoders.
-                </div>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
+              <div className="space-y-0.5 min-w-0">
+                <Label
+                  htmlFor="rt-transformers-offline"
+                  className="text-xs font-medium text-foreground cursor-pointer"
+                >
+                  Transformers Offline Mode
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Prevent remote weights lookup (<code className="font-mono">TRANSFORMERS_OFFLINE</code>).
+                </p>
               </div>
               <Switch
+                id="rt-transformers-offline"
                 checked={draft.transformers_offline}
-                onCheckedChange={(checked) => setDraft({ ...draft, transformers_offline: checked })}
+                onCheckedChange={(checked) =>
+                  setDraft({ ...draft, transformers_offline: Boolean(checked) })
+                }
               />
-            </label>
-          </div>
-
-          <label className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 cursor-pointer">
-            <div className="space-y-0.5">
-              <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                ALLOW_TRUST_REMOTE_CODE_MODELS
-                <Badge variant="outline" className="text-[10px] border-amber-500/50 text-amber-700 dark:text-amber-300">
-                  High Risk
-                </Badge>
-              </div>
-              <div className="text-[11px] text-muted-foreground">
-                Allows executing custom Python code from HuggingFace repos (required by nomic/gte
-                local models). Enabling triggers an explicit security confirmation and audit log.
-              </div>
             </div>
-            <Switch
-              checked={draft.allow_trust_remote_code_models}
-              onCheckedChange={(checked) =>
-                setDraft({ ...draft, allow_trust_remote_code_models: checked })
-              }
-            />
-          </label>
+          </div>
         </CardContent>
       </Card>
 
-      {/* Section 2: Ingestion Worker & Default Guardrails */}
       <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-3 border-b border-border/60">
+        <CardHeader className="pb-4 border-b border-border/60">
           <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Sliders className="w-4 h-4 text-primary" />
-            Ingestion Worker &amp; Platform Guardrail Ceilings
+            <Sliders className="w-4 h-4 text-primary" aria-hidden="true" />
+            Ingestion Worker &amp; Guardrail Ceilings
           </CardTitle>
           <CardDescription className="text-xs">
-            Start/stop the bounded in-process asyncio ingestion worker live and configure default
-            chunk/OCR caps plus hard ceilings enforced on workspace KBs.
+            Control background ingestion worker execution, concurrency, and hard per-document caps.
           </CardDescription>
         </CardHeader>
-        <CardContent className="pt-4 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3 cursor-pointer">
-              <div className="space-y-0.5">
-                <div className="text-xs font-medium text-foreground">ENABLE_INGESTION_WORKER</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Toggle background PostgreSQL job polling live.
-                </div>
+        <CardContent className="pt-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
+              <div className="space-y-0.5 min-w-0">
+                <Label
+                  htmlFor="rt-enable-worker"
+                  className="text-xs font-medium text-foreground cursor-pointer"
+                >
+                  Background Ingestion Worker
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Poll PostgreSQL ingestion jobs automatically (
+                  <code className="font-mono">ENABLE_INGESTION_WORKER</code>).
+                </p>
               </div>
               <Switch
+                id="rt-enable-worker"
                 checked={draft.enable_ingestion_worker}
                 onCheckedChange={(checked) =>
-                  setDraft({ ...draft, enable_ingestion_worker: checked })
+                  setDraft({ ...draft, enable_ingestion_worker: Boolean(checked) })
                 }
               />
-            </label>
+            </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">
-                INGESTION_MAX_CONCURRENT (1 to 8)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="rt-ingestion-concurrency" className="text-xs font-medium">
+                  Concurrent Ingestion Jobs (1 to 8)
+                </Label>
+                <code className="text-[10px] font-mono text-muted-foreground">
+                  INGESTION_MAX_CONCURRENT
+                </code>
+              </div>
               <Input
+                id="rt-ingestion-concurrency"
                 type="number"
                 min={1}
                 max={8}
@@ -444,7 +520,13 @@ export function RuntimeQueueSettingsTab() {
                 onChange={(e) =>
                   setDraft({
                     ...draft,
-                    ingestion_max_concurrent: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                    ingestion_max_concurrent: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    ingestion_max_concurrent: clampInt(e.target.value, 1, 8, 2),
                   })
                 }
                 className="rounded-xl h-9 text-xs"
@@ -453,11 +535,12 @@ export function RuntimeQueueSettingsTab() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">
+            <div className="space-y-1.5">
+              <Label htmlFor="rt-default-chunks" className="text-xs font-medium">
                 Default Max Chunks / Doc
-              </label>
+              </Label>
               <Input
+                id="rt-default-chunks"
                 type="number"
                 min={1}
                 max={draft.max_chunks_per_document_ceiling}
@@ -465,17 +548,29 @@ export function RuntimeQueueSettingsTab() {
                 onChange={(e) =>
                   setDraft({
                     ...draft,
-                    default_max_chunks_per_document: Math.max(1, Number(e.target.value) || 1),
+                    default_max_chunks_per_document: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    default_max_chunks_per_document: clampInt(
+                      e.target.value,
+                      1,
+                      draft.max_chunks_per_document_ceiling,
+                      2000
+                    ),
                   })
                 }
                 className="rounded-xl h-9 text-xs"
               />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">
-                Platform Ceiling (Chunks)
-              </label>
+            <div className="space-y-1.5">
+              <Label htmlFor="rt-ceiling-chunks" className="text-xs font-medium">
+                Chunk Ceiling (Platform)
+              </Label>
               <Input
+                id="rt-ceiling-chunks"
                 type="number"
                 min={100}
                 max={250000}
@@ -483,17 +578,24 @@ export function RuntimeQueueSettingsTab() {
                 onChange={(e) =>
                   setDraft({
                     ...draft,
-                    max_chunks_per_document_ceiling: Math.max(100, Number(e.target.value) || 100),
+                    max_chunks_per_document_ceiling: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_chunks_per_document_ceiling: clampInt(e.target.value, 100, 250000, 10000),
                   })
                 }
                 className="rounded-xl h-9 text-xs"
               />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">
+            <div className="space-y-1.5">
+              <Label htmlFor="rt-default-ocr" className="text-xs font-medium">
                 Default Max OCR Pages
-              </label>
+              </Label>
               <Input
+                id="rt-default-ocr"
                 type="number"
                 min={0}
                 max={draft.max_ocr_pages_ceiling}
@@ -501,17 +603,29 @@ export function RuntimeQueueSettingsTab() {
                 onChange={(e) =>
                   setDraft({
                     ...draft,
-                    default_max_ocr_pages: Math.max(0, Number(e.target.value) || 0),
+                    default_max_ocr_pages: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    default_max_ocr_pages: clampInt(
+                      e.target.value,
+                      0,
+                      draft.max_ocr_pages_ceiling,
+                      50
+                    ),
                   })
                 }
                 className="rounded-xl h-9 text-xs"
               />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">
-                Platform Ceiling (OCR Pages)
-              </label>
+            <div className="space-y-1.5">
+              <Label htmlFor="rt-ceiling-ocr" className="text-xs font-medium">
+                OCR Page Ceiling
+              </Label>
               <Input
+                id="rt-ceiling-ocr"
                 type="number"
                 min={1}
                 max={1000}
@@ -519,7 +633,13 @@ export function RuntimeQueueSettingsTab() {
                 onChange={(e) =>
                   setDraft({
                     ...draft,
-                    max_ocr_pages_ceiling: Math.max(1, Number(e.target.value) || 1),
+                    max_ocr_pages_ceiling: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_ocr_pages_ceiling: clampInt(e.target.value, 1, 1000, 200),
                   })
                 }
                 className="rounded-xl h-9 text-xs"
@@ -529,24 +649,27 @@ export function RuntimeQueueSettingsTab() {
         </CardContent>
       </Card>
 
-      {/* Section 3: Shared Local GPU Queue */}
       <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-3 border-b border-border/60">
+        <CardHeader className="pb-4 border-b border-border/60">
           <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Gauge className="w-4 h-4 text-primary" />
+            <Gauge className="w-4 h-4 text-primary" aria-hidden="true" />
             Shared Local GPU Queue Limits
           </CardTitle>
           <CardDescription className="text-xs">
-            Applies only to the shared platform local GPU endpoint (cloud and external BYOM
-            connections run concurrently). Raising concurrency immediately promotes queued requests.
+            Applies to the shared platform GPU endpoint. Cloud and BYOM connections execute
+            independently.
           </CardDescription>
         </CardHeader>
-        <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <CardContent className="pt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              MAX_LOCAL_GPU_CONCURRENT
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="rt-gpu-concurrent" className="text-xs font-medium">
+                Local GPU Concurrency
+              </Label>
+              <code className="text-[10px] font-mono text-muted-foreground">1 to 32</code>
+            </div>
             <Input
+              id="rt-gpu-concurrent"
               type="number"
               min={1}
               max={32}
@@ -554,20 +677,28 @@ export function RuntimeQueueSettingsTab() {
               onChange={(e) =>
                 setDraft({
                   ...draft,
-                  max_local_gpu_concurrent: Math.max(1, Math.min(32, Number(e.target.value) || 1)),
+                  max_local_gpu_concurrent: Number(e.target.value) || 0,
+                })
+              }
+              onBlur={(e) =>
+                setDraft({
+                  ...draft,
+                  max_local_gpu_concurrent: clampInt(e.target.value, 1, 32, 4),
                 })
               }
               className="rounded-xl h-9 text-xs"
             />
-            <p className="text-[11px] text-muted-foreground">
-              Unified with legacy alias MAX_CONCURRENT_QUERIES.
-            </p>
           </div>
+
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              MAX_QUEUE_SIZE (1 to 500)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="rt-queue-size" className="text-xs font-medium">
+                Maximum Queue Size
+              </Label>
+              <code className="text-[10px] font-mono text-muted-foreground">1 to 500</code>
+            </div>
             <Input
+              id="rt-queue-size"
               type="number"
               min={1}
               max={500}
@@ -575,17 +706,28 @@ export function RuntimeQueueSettingsTab() {
               onChange={(e) =>
                 setDraft({
                   ...draft,
-                  max_queue_size: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
+                  max_queue_size: Number(e.target.value) || 0,
+                })
+              }
+              onBlur={(e) =>
+                setDraft({
+                  ...draft,
+                  max_queue_size: clampInt(e.target.value, 1, 500, 100),
                 })
               }
               className="rounded-xl h-9 text-xs"
             />
           </div>
+
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              QUEUE_TIMEOUT_SECONDS (10 to 600)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="rt-queue-timeout" className="text-xs font-medium">
+                Queue Timeout (Seconds)
+              </Label>
+              <code className="text-[10px] font-mono text-muted-foreground">10 to 600</code>
+            </div>
             <Input
+              id="rt-queue-timeout"
               type="number"
               min={10}
               max={600}
@@ -593,156 +735,122 @@ export function RuntimeQueueSettingsTab() {
               onChange={(e) =>
                 setDraft({
                   ...draft,
-                  queue_timeout_seconds: Math.max(10, Math.min(600, Number(e.target.value) || 10)),
+                  queue_timeout_seconds: Number(e.target.value) || 0,
+                })
+              }
+              onBlur={(e) =>
+                setDraft({
+                  ...draft,
+                  queue_timeout_seconds: clampInt(e.target.value, 10, 600, 60),
                 })
               }
               className="rounded-xl h-9 text-xs"
             />
           </div>
         </CardContent>
-
-        <CardFooter className="border-t border-border/60 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-muted/15">
-          <div className="text-xs">
-            {feedback ? (
-              <span
-                className={
-                  feedback.type === "success"
-                    ? "text-emerald-600 dark:text-emerald-400 font-medium"
-                    : "text-destructive font-medium"
-                }
-              >
-                {feedback.message}
-              </span>
-            ) : (
-              <span className="text-muted-foreground">
-                Changes are validated, persisted to PostgreSQL, and applied live.
-              </span>
+        <CardFooter className="border-t border-border/60 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted/15">
+          <div className="min-w-0 flex-1">
+            {feedback && (
+              <StatusBanner variant={feedback.type}>{feedback.message}</StatusBanner>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={saving || resetting}
               onClick={() => setResetDialogOpen(true)}
-              className="rounded-xl h-9 text-xs cursor-pointer"
+              className="rounded-xl text-xs cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-              Reset to Env Defaults
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              Restore .env Defaults
             </Button>
             <Button
               type="button"
               size="sm"
               disabled={saving || resetting}
               onClick={handleSaveClick}
-              className="rounded-xl h-9 px-4 text-xs cursor-pointer"
+              className="rounded-xl text-xs cursor-pointer"
             >
               {saving ? (
-                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                <>
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  Applying…
+                </>
               ) : (
-                <Save className="w-3.5 h-3.5 mr-1.5" />
+                <>
+                  <Save className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                  Save &amp; Apply
+                </>
               )}
-              Save &amp; Apply Live
             </Button>
           </div>
         </CardFooter>
       </Card>
 
-      {/* Recent Runtime Audit Trail */}
-      {auditLogs.length > 0 && (
-        <Card className="bg-card border border-border rounded-2xl shadow-sm">
-          <CardHeader className="pb-2 border-b border-border/60">
-            <CardTitle className="text-sm font-semibold">Recent Runtime Change Audit Log</CardTitle>
-          </CardHeader>
-          <CardContent className="pt-3 space-y-2">
-            {auditLogs.slice(0, 6).map((entry) => (
-              <div
-                key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-border/40 last:border-0 pb-2 last:pb-0"
-              >
-                <div className="flex items-center gap-2">
-                  <Badge variant="outline" className="text-[10px] font-mono">
-                    {entry.action}
-                  </Badge>
-                  <span className="text-muted-foreground">{entry.actor_email || "Platform Owner"}</span>
-                </div>
-                <span className="text-[11px] text-muted-foreground font-mono">
-                  {new Date(entry.created_at).toLocaleString()}
-                </span>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      )}
+      <RuntimeLogsPanel liveTelemetry={liveTelemetry} auditLogs={auditLogs} />
 
-      {/* Security Confirmation Dialog for ALLOW_TRUST_REMOTE_CODE_MODELS */}
-      <Dialog open={remoteCodeDialogOpen} onOpenChange={setRemoteCodeDialogOpen}>
-        <DialogContent className="sm:max-w-md rounded-2xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
-              <AlertTriangle className="w-5 h-5" />
-              Confirm Remote Code Execution Policy
+      <Dialog open={trustDialogOpen} onOpenChange={setTrustDialogOpen}>
+        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+          <DialogHeader className="p-5 pb-4 border-b border-border/60">
+            <DialogTitle className="text-base font-semibold flex items-center gap-2 text-gold">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              Confirm Remote Model Code Execution
             </DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed">
-              Enabling <code>ALLOW_TRUST_REMOTE_CODE_MODELS</code> permits SentenceTransformers to
-              execute arbitrary Python modules shipped inside third-party HuggingFace repositories
-              (such as nomic or gte embedding models). Only enable this if you trust the configured
-              model catalog repositories.
+            <DialogDescription className="text-xs mt-1">
+              Enabling <code className="font-mono">trust_remote_code=True</code> allows third-party
+              Python modeling files fetched from Hugging Face repositories to execute inside the
+              worker container.
             </DialogDescription>
           </DialogHeader>
-          <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer py-2">
-            <input
-              type="checkbox"
-              checked={remoteCodeConfirmed}
-              onChange={(e) => setRemoteCodeConfirmed(e.target.checked)}
-              className="mt-0.5"
-            />
-            <span>
-              I understand the security impact and want to enable remote-code model loading on this
-              host.
-            </span>
-          </label>
-          <DialogFooter>
+          <DialogBody className="p-5 text-xs text-muted-foreground">
+            Only enable this when every custom embedding repository configured in this platform is
+            explicitly audited and trusted.
+          </DialogBody>
+          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
             <Button
               type="button"
-              variant="outline"
-              onClick={() => setRemoteCodeDialogOpen(false)}
+              variant="ghost"
+              size="sm"
+              onClick={() => setTrustDialogOpen(false)}
               className="rounded-xl cursor-pointer"
             >
               Cancel
             </Button>
             <Button
               type="button"
-              variant="destructive"
-              disabled={!remoteCodeConfirmed || saving}
+              size="sm"
               onClick={() => {
-                setRemoteCodeDialogOpen(false);
+                setTrustDialogOpen(false);
                 void submitPatch(true);
               }}
               className="rounded-xl cursor-pointer"
             >
-              Confirm &amp; Apply Live
+              Enable &amp; Save
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Reset to Env Defaults Confirmation Dialog */}
       <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
-        <DialogContent className="sm:max-w-md rounded-2xl">
-          <DialogHeader>
-            <DialogTitle>Reset Runtime Settings to Env Defaults?</DialogTitle>
-            <DialogDescription className="text-xs">
-              Clears all persisted runtime overrides in PostgreSQL and restores the Python RAG
-              service to its startup environment defaults immediately.
+        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+          <DialogHeader className="p-5 pb-4 border-b border-border/60">
+            <DialogTitle className="text-base font-semibold">
+              Restore Environment Defaults
+            </DialogTitle>
+            <DialogDescription className="text-xs mt-1">
+              Clear all PostgreSQL runtime overrides and revert the live Python service to process{" "}
+              <code className="font-mono">.env</code> defaults.
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
+              size="sm"
               onClick={() => setResetDialogOpen(false)}
+              disabled={resetting}
               className="rounded-xl cursor-pointer"
             >
               Cancel
@@ -750,12 +858,19 @@ export function RuntimeQueueSettingsTab() {
             <Button
               type="button"
               variant="destructive"
+              size="sm"
               disabled={resetting}
-              onClick={() => void handleResetToDefaults()}
+              onClick={() => void handleReset()}
               className="rounded-xl cursor-pointer"
             >
-              {resetting && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
-              Reset Now
+              {resetting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  Restoring…
+                </>
+              ) : (
+                "Restore Defaults"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

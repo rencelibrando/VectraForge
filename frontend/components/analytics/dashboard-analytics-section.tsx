@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select";
 import type { KnowledgeBase } from "@/types/rag-contracts";
 import type {
   AnalyticsDays,
@@ -175,19 +176,18 @@ export function DashboardAnalyticsSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={kbId}
-            onChange={(e) => onKbChange(e.target.value)}
-            aria-label="Filter analytics by Knowledge Base"
-            className="h-8 rounded-xl border border-border/80 bg-card px-2.5 text-xs text-foreground max-w-[200px]"
-          >
-            <option value="all">All Knowledge Bases</option>
-            {knowledgeBases.map((kb) => (
-              <option key={kb.id} value={kb.id}>
-                {kb.name}
-              </option>
-            ))}
-          </select>
+          <div className="w-44 sm:w-52">
+            <SelectField
+              ariaLabel="Filter analytics by Knowledge Base"
+              size="sm"
+              value={kbId}
+              onValueChange={onKbChange}
+              options={[
+                { value: "all", label: "All Knowledge Bases" },
+                ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
+              ]}
+            />
+          </div>
 
           <SegmentedSwitch
             value={source}
@@ -358,8 +358,8 @@ export function DashboardAnalyticsSection({
               headerRight={
                 data.ingestion_health.success_rate_percent !== null ? (
                   <Badge
-                    variant="secondary"
-                    className="text-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    variant="outline"
+                    className="text-[10px] border-green/30 bg-green-soft text-green"
                   >
                     {data.ingestion_health.success_rate_percent}% success
                   </Badge>
@@ -433,7 +433,7 @@ export function DashboardAnalyticsSection({
                         </div>
                         <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
                           <div
-                            className="h-full rounded-full transition-all"
+                            className="h-full rounded-full transition-[width]"
                             style={{
                               width: `${stage.share_percent}%`,
                               backgroundColor: INGESTION_COLORS[stage.key],
@@ -628,7 +628,7 @@ export function DashboardAnalyticsSection({
                                     value:
                                       item.avg_latency_ms !== null
                                         ? `${item.avg_latency_ms} ms`
-                                        : "—",
+                                        : "-",
                                   },
                                 ]}
                               />
@@ -662,7 +662,7 @@ export function DashboardAnalyticsSection({
                       <p className="text-lg font-bold text-foreground tabular-nums">
                         {data.grounding_distribution.avg_score !== null
                           ? `${data.grounding_distribution.avg_score}%`
-                          : "—"}
+                          : "-"}
                       </p>
                     </div>
                     <Badge variant="secondary" className="text-[11px]">
@@ -687,7 +687,7 @@ export function DashboardAnalyticsSection({
                         </div>
                         <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
                           <div
-                            className="h-full rounded-full transition-all"
+                            className="h-full rounded-full transition-[width]"
                             style={{
                               width: `${band.share_percent}%`,
                               backgroundColor: GROUNDING_COLORS[band.key],

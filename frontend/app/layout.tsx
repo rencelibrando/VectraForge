@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "VectraForge — Managed RAG & Knowledge Base Platform",
+  title: "VectraForge | Managed RAG & Knowledge Base Platform",
   description:
     "Multi-tenant managed RAG platform with automated document-to-vector ingestion, full embedding model catalog, and universal LLM / Custom Model API integration.",
 };

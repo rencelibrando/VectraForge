@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   ShieldCheck,
-  Mail,
   ArrowRight,
   Loader2,
   RefreshCw,
@@ -15,7 +14,6 @@ import {
   KeyRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useAuth } from "@/context/auth-context";
 
 function VerifyEmailContent() {
@@ -25,8 +23,7 @@ function VerifyEmailContent() {
   const promptType = searchParams.get("prompt");
 
   const { verifyOtp, resendVerificationOtp, isAuthenticated, isLoading: isAuthLoading } = useAuth();
-  const [email, setEmail] = useState(initialEmail);
-  const [isEditingEmail, setIsEditingEmail] = useState(!initialEmail);
+  const [email] = useState(initialEmail);
   const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -51,11 +48,9 @@ function VerifyEmailContent() {
     }
   }, [isAuthLoading, isAuthenticated, router]);
 
-  // Focus the first empty digit input on mount
+  // Focus the first digit input on mount
   useEffect(() => {
-    const firstEmptyIndex = digits.findIndex((d) => !d);
-    const targetIdx = firstEmptyIndex === -1 ? 0 : firstEmptyIndex;
-    inputRefs.current[targetIdx]?.focus();
+    inputRefs.current[0]?.focus();
   }, []);
 
   // Cooldown countdown timer
@@ -132,7 +127,6 @@ function VerifyEmailContent() {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
       setErrorMsg("Please provide your registered email address.");
-      setIsEditingEmail(true);
       return;
     }
 
@@ -160,7 +154,6 @@ function VerifyEmailContent() {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
       setErrorMsg("Please enter your email address to receive a verification code.");
-      setIsEditingEmail(true);
       return;
     }
 
@@ -269,7 +262,7 @@ function VerifyEmailContent() {
 
         {/* Resend actions */}
         <div className="flex items-center justify-between text-xs pt-3 border-t border-border">
-          <span className="text-muted-foreground">Didn't receive the email?</span>
+          <span className="text-muted-foreground">Didn&apos;t receive the email?</span>
           <button
             type="button"
             onClick={handleResend}

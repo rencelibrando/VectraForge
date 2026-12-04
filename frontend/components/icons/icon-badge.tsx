@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const iconBadgeVariants = cva(
-  "inline-flex items-center justify-center shrink-0 transition-all duration-200 select-none",
+  "inline-flex items-center justify-center shrink-0 transition-colors duration-200 select-none",
   {
     variants: {
       variant: {

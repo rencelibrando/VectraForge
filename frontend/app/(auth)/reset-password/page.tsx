@@ -276,7 +276,7 @@ function ResetPasswordContent() {
       // Purge active recovery session to require fresh sign in
       try {
         await supabase.auth.signOut();
-      } catch (_) {}
+      } catch {}
 
       setStep("success");
       setTimeout(() => {

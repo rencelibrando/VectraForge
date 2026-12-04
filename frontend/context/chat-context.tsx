@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch, getActiveAccessToken } from "@/lib/api-client";
@@ -102,6 +103,11 @@ function makeTempId(prefix: string): string {
 }
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const isPlaygroundRoute =
+    pathname === "/playground" ||
+    pathname.startsWith("/playground/") ||
+    pathname === "/chat";
   const { user } = useAuth();
   const { activeWorkspaceId, knowledgeBases } = useWorkspace();
 
@@ -215,9 +221,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     prevWorkspaceRef.current = activeWorkspaceId;
   }, [activeWorkspaceId]);
 
-  // Load workspace chat LLM connections
+  // Load workspace chat LLM connections lazily when Playground is active
   useEffect(() => {
-    if (!activeWorkspaceId || !user) {
+    if (!activeWorkspaceId || !user || !isPlaygroundRoute) {
       return;
     }
     let cancelled = false;
@@ -241,7 +247,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [activeWorkspaceId, user]);
+  }, [activeWorkspaceId, isPlaygroundRoute, user]);
 
   const visibleLlmConnections = useMemo(
     () => (activeWorkspaceId && user ? llmConnections : []),

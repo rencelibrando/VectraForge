@@ -22,15 +22,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import type {
   LLMConnection,
   LLMConnectionPurpose,
@@ -378,7 +382,8 @@ function LLMConnectionForm({
     provider === "lmstudio" || provider === "ollama" || provider === "vllm";
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <DialogBody className="p-5 space-y-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <Label htmlFor="conn-name">Connection Name</Label>
@@ -393,34 +398,31 @@ function LLMConnectionForm({
 
         <div className="space-y-1.5">
           <Label htmlFor="conn-purpose">Purpose</Label>
-          <select
+          <SelectField
             id="conn-purpose"
             value={purpose}
-            onChange={(e) => handlePurposeChange(e.target.value as LLMConnectionPurpose)}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <option value="chat">Chat LLM</option>
-            <option value="embedding">Custom Embedding API</option>
-            <option value="rerank">Reranker API</option>
-          </select>
+            onValueChange={(val) => handlePurposeChange(val as LLMConnectionPurpose)}
+            options={[
+              { value: "chat", label: "Chat LLM" },
+              { value: "embedding", label: "Custom Embedding API" },
+              { value: "rerank", label: "Reranker API" },
+            ]}
+          />
         </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <Label htmlFor="conn-provider">Provider</Label>
-          <select
+          <SelectField
             id="conn-provider"
             value={provider}
-            onChange={(e) => handleProviderChange(e.target.value as LLMProviderType)}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {availableProviders.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label} ({item.category})
-              </option>
-            ))}
-          </select>
+            onValueChange={(val) => handleProviderChange(val as LLMProviderType)}
+            options={availableProviders.map((item) => ({
+              value: item.id,
+              label: `${item.label} (${item.category})`,
+            }))}
+          />
           <p className="text-[11px] text-muted-foreground">{preset.description}</p>
         </div>
 
@@ -488,17 +490,19 @@ function LLMConnectionForm({
             </button>
           </div>
           {isEditing && editingConnection?.api_key_hint && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="inline-flex items-center gap-2 text-[11px] text-muted-foreground pt-0.5">
+              <Checkbox
+                id="conn-clear-key"
                 checked={clearApiKey}
-                onChange={(e) => {
-                  setClearApiKey(e.target.checked);
-                  if (e.target.checked) setApiKey("");
+                onCheckedChange={(checked) => {
+                  setClearApiKey(checked);
+                  if (checked) setApiKey("");
                 }}
               />
-              Remove stored API key
-            </label>
+              <Label htmlFor="conn-clear-key" className="text-[11px] font-normal cursor-pointer">
+                Remove stored API key
+              </Label>
+            </div>
           )}
         </div>
       </div>
@@ -545,19 +549,18 @@ function LLMConnectionForm({
       {purpose === "embedding" && (
         <div className="space-y-1.5">
           <Label htmlFor="conn-dim">Vector Dimensions</Label>
-          <select
+          <SelectField
             id="conn-dim"
             value={embeddingDim}
-            onChange={(e) => setEmbeddingDim(e.target.value)}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <option value="">Auto-discover via Test Connection</option>
-            {SUPPORTED_DIMS.map((dim) => (
-              <option key={dim} value={String(dim)}>
-                {dim} dimensions
-              </option>
-            ))}
-          </select>
+            onValueChange={setEmbeddingDim}
+            options={[
+              { value: "", label: "Auto-discover via Test Connection" },
+              ...SUPPORTED_DIMS.map((dim) => ({
+                value: String(dim),
+                label: `${dim} dimensions`,
+              })),
+            ]}
+          />
         </div>
       )}
 
@@ -674,106 +677,117 @@ function LLMConnectionForm({
       )}
 
       {provider === "custom_http" && (
-        <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <p className="text-xs font-semibold text-foreground">
-              Typed JSON AST Request Adapter
-            </p>
-            <div className="flex items-center gap-2">
-              <select
-                value={httpMethod}
-                onChange={(e) => setHttpMethod(e.target.value as "POST" | "PUT")}
-                className="h-7 rounded-md border border-input bg-card px-2 text-xs"
-                aria-label="HTTP method"
-              >
-                <option value="POST">POST</option>
-                <option value="PUT">PUT</option>
-              </select>
-              <select
-                value={streamMode}
-                onChange={(e) => setStreamMode(e.target.value as "json" | "sse")}
-                className="h-7 rounded-md border border-input bg-card px-2 text-xs"
-                aria-label="Stream mode"
-              >
-                <option value="json">JSON response</option>
-                <option value="sse">SSE stream</option>
-              </select>
+        <details open className="rounded-xl border border-border bg-muted/20 p-3 group">
+          <summary className="flex items-center justify-between flex-wrap gap-2 cursor-pointer text-xs font-semibold text-foreground select-none">
+            <span>Typed JSON AST Request Adapter</span>
+            <span className="text-[11px] font-normal text-muted-foreground">
+              {httpMethod} &middot; {streamMode.toUpperCase()}
+            </span>
+          </summary>
+
+          <div className="space-y-3 pt-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <Label htmlFor="conn-http-method" className="text-xs">HTTP Method</Label>
+                <SelectField
+                  id="conn-http-method"
+                  size="sm"
+                  value={httpMethod}
+                  onValueChange={(v) => setHttpMethod(v as "POST" | "PUT")}
+                  options={[
+                    { value: "POST", label: "POST" },
+                    { value: "PUT", label: "PUT" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="conn-stream-mode" className="text-xs">Response Mode</Label>
+                <SelectField
+                  id="conn-stream-mode"
+                  size="sm"
+                  value={streamMode}
+                  onValueChange={(v) => setStreamMode(v as "json" | "sse")}
+                  options={[
+                    { value: "json", label: "JSON response" },
+                    { value: "sse", label: "SSE stream" },
+                  ]}
+                />
+              </div>
             </div>
-          </div>
 
-          <div className="space-y-1">
-            <Label htmlFor="conn-body-template">Body Template (JSON)</Label>
-            <textarea
-              id="conn-body-template"
-              rows={6}
-              value={bodyTemplateText}
-              onChange={(e) => setBodyTemplateText(e.target.value)}
-              className="w-full rounded-md border border-input bg-card px-3 py-2 text-xs font-mono focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
-            <p className="text-[11px] text-muted-foreground">
-              Placeholders:{" "}
-              {`{{model_id}}, {{system_prompt}}, {{user_query}}, {{messages}}, {{temperature}}, {{max_tokens}}`}
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <Label htmlFor="conn-resp-path">
-                {streamMode === "sse" ? "Stream Chunk Path" : "Response Text Path"}
-              </Label>
-              <Input
-                id="conn-resp-path"
-                value={streamMode === "sse" ? streamTextPath : responseTextPath}
-                onChange={(e) =>
-                  streamMode === "sse"
-                    ? setStreamTextPath(e.target.value)
-                    : setResponseTextPath(e.target.value)
-                }
-                placeholder={
-                  streamMode === "sse" ? "delta.text" : "data.generated_text"
-                }
-                className="h-8 text-xs font-mono"
+              <Label htmlFor="conn-body-template">Body Template (JSON)</Label>
+              <Textarea
+                id="conn-body-template"
+                rows={5}
+                value={bodyTemplateText}
+                onChange={(e) => setBodyTemplateText(e.target.value)}
+                spellCheck={false}
+                className="font-mono text-xs"
               />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label htmlFor="conn-in-path">Input Tokens Path</Label>
-                <Input
-                  id="conn-in-path"
-                  value={usageInputPath}
-                  onChange={(e) => setUsageInputPath(e.target.value)}
-                  placeholder="meta.prompt_tokens"
-                  className="h-8 text-xs font-mono"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="conn-out-path">Output Tokens Path</Label>
-                <Input
-                  id="conn-out-path"
-                  value={usageOutputPath}
-                  onChange={(e) => setUsageOutputPath(e.target.value)}
-                  placeholder="meta.completion_tokens"
-                  className="h-8 text-xs font-mono"
-                />
-              </div>
-            </div>
-          </div>
-
-          {templatePreview && (
-            <div className="space-y-1">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Live Typed AST Preview
+              <p className="text-[11px] text-muted-foreground">
+                Placeholders:{" "}
+                {`{{model_id}}, {{system_prompt}}, {{user_query}}, {{messages}}, {{temperature}}, {{max_tokens}}`}
               </p>
-              {templatePreview.ok ? (
-                <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-background p-2.5 text-[11px] font-mono text-foreground">
-                  {templatePreview.formatted}
-                </pre>
-              ) : (
-                <p className="text-xs text-destructive">{templatePreview.error}</p>
-              )}
             </div>
-          )}
-        </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <Label htmlFor="conn-resp-path">
+                  {streamMode === "sse" ? "Stream Chunk Path" : "Response Text Path"}
+                </Label>
+                <Input
+                  id="conn-resp-path"
+                  value={streamMode === "sse" ? streamTextPath : responseTextPath}
+                  onChange={(e) =>
+                    streamMode === "sse"
+                      ? setStreamTextPath(e.target.value)
+                      : setResponseTextPath(e.target.value)
+                  }
+                  placeholder={streamMode === "sse" ? "delta.text" : "data.generated_text"}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label htmlFor="conn-in-path">Input Tokens Path</Label>
+                  <Input
+                    id="conn-in-path"
+                    value={usageInputPath}
+                    onChange={(e) => setUsageInputPath(e.target.value)}
+                    placeholder="meta.prompt_tokens"
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="conn-out-path">Output Tokens Path</Label>
+                  <Input
+                    id="conn-out-path"
+                    value={usageOutputPath}
+                    onChange={(e) => setUsageOutputPath(e.target.value)}
+                    placeholder="meta.completion_tokens"
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {templatePreview && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Live Typed AST Preview
+                </p>
+                {templatePreview.ok ? (
+                  <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-background p-2.5 text-[11px] font-mono text-foreground">
+                    {templatePreview.formatted}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-destructive">{templatePreview.error}</p>
+                )}
+              </div>
+            )}
+          </div>
+        </details>
       )}
 
       <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 p-3">
@@ -790,18 +804,19 @@ function LLMConnectionForm({
 
       {testResult && (
         <div
+          role={testResult.ok ? "status" : "alert"}
           className={
             testResult.ok
-              ? "rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1"
-              : "rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs space-y-1"
+              ? "rounded-xl border border-green/30 bg-green-soft p-3 text-xs space-y-1"
+              : "rounded-xl border border-destructive/40 bg-destructive-soft p-3 text-xs space-y-1"
           }
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold">
               {testResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <CheckCircle2 className="w-4 h-4 text-green" aria-hidden="true" />
               ) : (
-                <AlertTriangle className="w-4 h-4 text-destructive" />
+                <AlertTriangle className="w-4 h-4 text-destructive" aria-hidden="true" />
               )}
               {testResult.ok
                 ? `Connection verified (${testResult.latency_ms}ms)`
@@ -825,12 +840,13 @@ function LLMConnectionForm({
       )}
 
       {formError && (
-        <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive">
           {formError}
         </p>
       )}
+      </DialogBody>
 
-      <DialogFooter className="gap-2 sm:justify-between">
+      <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border gap-2 sm:justify-between">
         <Button
           type="button"
           variant="outline"
@@ -838,9 +854,9 @@ function LLMConnectionForm({
           disabled={testing || saving}
         >
           {testing ? (
-            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Play className="w-4 h-4 mr-1.5" />
+            <Play className="w-4 h-4 mr-1.5" aria-hidden="true" />
           )}
           Test Connection
         </Button>
@@ -855,7 +871,7 @@ function LLMConnectionForm({
             Cancel
           </Button>
           <Button type="submit" disabled={saving}>
-            {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+            {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
             {isEditing ? "Save Changes" : "Save Connection"}
           </Button>
         </div>
@@ -878,8 +894,8 @@ export function LLMConnectionModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
+      <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+        <DialogHeader className="p-5 pb-4 border-b border-border/60">
           <DialogTitle>
             {isEditing ? "Edit Model Connection" : "Add Model Connection"}
           </DialogTitle>

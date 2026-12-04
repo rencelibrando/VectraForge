@@ -378,7 +378,7 @@ export function clearCachedProfile(userId?: string): void {
     }
     // Also remove any un-namespaced profile key
     localStorage.removeItem(AUTH_STORAGE_KEYS.PROFILE);
-  } catch (_) { }
+  } catch {}
 }
 
 /**

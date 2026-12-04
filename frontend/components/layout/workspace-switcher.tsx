@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Building2,
   Check,
@@ -14,6 +14,7 @@ import { useWorkspace } from "@/context/workspace-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,8 +25,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -39,6 +42,7 @@ const PLAN_LABELS: Record<PlanTier, string> = {
 };
 
 export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
+  const router = useRouter();
   const {
     workspaces,
     activeWorkspace,
@@ -100,7 +104,7 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-xs sm:text-sm font-medium text-foreground truncate">
                 {isLoading
-                  ? "Loading..."
+                  ? "Loading…"
                   : activeWorkspace?.name || "Select Workspace"}
               </span>
               {activeWorkspace && !compact && (
@@ -171,17 +175,18 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
             Create Workspace
           </DropdownMenuItem>
 
-          <Link href="/settings?tab=workspace" className="block w-full">
-            <DropdownMenuItem className="cursor-pointer px-2 py-2 rounded-lg">
-              <Settings2 className="h-4 w-4 mr-1.5" />
-              Workspace &amp; Team Settings
-            </DropdownMenuItem>
-          </Link>
+          <DropdownMenuItem
+            onClick={() => router.push("/settings?tab=workspace")}
+            className="cursor-pointer px-2 py-2 rounded-lg"
+          >
+            <Settings2 className="h-4 w-4 mr-1.5" />
+            Workspace &amp; Team Settings
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-md p-0 overflow-hidden bg-card border-border rounded-2xl">
+        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
           <DialogHeader className="p-5 pb-4 border-b border-border/60">
             <div className="flex items-center gap-2.5">
               <div className="h-8 w-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
@@ -198,15 +203,15 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
             </div>
           </DialogHeader>
 
-          <form onSubmit={handleCreateSubmit}>
-            <div className="p-5 space-y-4">
+          <form onSubmit={handleCreateSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DialogBody className="p-5 space-y-4">
               <div className="space-y-1.5">
-                <label
+                <Label
                   htmlFor="create-ws-name"
                   className="text-xs font-medium text-foreground"
                 >
                   Workspace Name
-                </label>
+                </Label>
                 <Input
                   id="create-ws-name"
                   value={newName}
@@ -221,13 +226,13 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
               </div>
 
               <div className="space-y-1.5">
-                <label
+                <Label
                   htmlFor="create-ws-company"
                   className="text-xs font-medium text-foreground"
                 >
                   Company / Brand Name{" "}
                   <span className="text-muted-foreground font-normal">(optional)</span>
-                </label>
+                </Label>
                 <Input
                   id="create-ws-company"
                   value={newCompany}
@@ -240,13 +245,13 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
               </div>
 
               <div className="space-y-1.5">
-                <label
+                <Label
                   htmlFor="create-ws-slug"
                   className="text-xs font-medium text-foreground"
                 >
                   URL Slug{" "}
                   <span className="text-muted-foreground font-normal">(optional)</span>
-                </label>
+                </Label>
                 <Input
                   id="create-ws-slug"
                   value={newSlug}
@@ -259,11 +264,13 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
               </div>
 
               {createError && (
-                <p className="text-xs font-medium text-destructive">{createError}</p>
+                <p role="alert" className="text-xs font-medium text-destructive">
+                  {createError}
+                </p>
               )}
-            </div>
+            </DialogBody>
 
-            <div className="p-4 bg-muted/30 border-t border-border flex items-center justify-end gap-2.5">
+            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
               <Button
                 type="button"
                 variant="ghost"
@@ -283,7 +290,7 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
                 {isSubmitting ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                    Creating...
+                    Creating…
                   </>
                 ) : (
                   <>
@@ -292,7 +299,7 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
                   </>
                 )}
               </Button>
-            </div>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

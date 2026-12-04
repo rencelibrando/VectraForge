@@ -56,7 +56,7 @@ const disableTransitions = () => {
           if (document.head.contains(css)) {
             document.head.removeChild(css);
           }
-        } catch (_) {}
+        } catch {}
       });
     });
   };
@@ -74,14 +74,12 @@ export function ThemeProvider({
       try {
         const stored = localStorage.getItem(storageKey);
         if (stored === "dark" || stored === "light") return stored;
-      } catch (_) {}
+      } catch {}
     }
     return defaultTheme;
   });
 
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
-
-  const [mounted, setMounted] = useState(false);
 
 
   // Apply theme class and style to documentElement with instant snap
@@ -124,24 +122,21 @@ export function ThemeProvider({
   );
 
   // Fetch actual OS system theme from host API
-  const syncHostSystemTheme = useCallback(async () => {
+  const detectHostSystemTheme = useCallback(async (): Promise<ResolvedTheme> => {
     try {
       const res = await fetch("/api/system-theme").catch(() => null);
       if (res && res.ok) {
         const data = await res.json();
         if (data.systemTheme === "dark" || data.systemTheme === "light") {
-          setSystemTheme(data.systemTheme);
           return data.systemTheme as ResolvedTheme;
         }
       }
-    } catch (_) {}
+    } catch {}
 
     // Fallback to matchMedia
     if (typeof window !== "undefined") {
       const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      const detected = isDark ? "dark" : "light";
-      setSystemTheme(detected);
-      return detected;
+      return isDark ? "dark" : "light";
     }
     return "dark";
   }, []);
@@ -152,18 +147,19 @@ export function ThemeProvider({
       setThemeState(newTheme);
       try {
         localStorage.setItem(storageKey, newTheme);
-      } catch (_) {}
+      } catch {}
 
       if (newTheme === "system") {
         // When user explicitly selects system, immediately sync and apply the actual host theme
-        syncHostSystemTheme().then((activeSysTheme) => {
+        void detectHostSystemTheme().then((activeSysTheme) => {
+          setSystemTheme(activeSysTheme);
           applyThemeToDOM(activeSysTheme);
         });
       } else if (newTheme === "dark" || newTheme === "light") {
         applyThemeToDOM(newTheme as ResolvedTheme);
       }
     },
-    [storageKey, syncHostSystemTheme, applyThemeToDOM]
+    [storageKey, detectHostSystemTheme, applyThemeToDOM]
   );
 
   const resolvedTheme: ResolvedTheme = useMemo(() => {
@@ -175,15 +171,14 @@ export function ThemeProvider({
 
   // Initial sync & change listeners
   useEffect(() => {
-    setMounted(true);
-
     const currentStored = (localStorage.getItem(storageKey) as Theme) || theme;
     if (currentStored === "dark") {
       applyThemeToDOM("dark");
     } else if (currentStored === "light") {
       applyThemeToDOM("light");
     } else if (enableSystem) {
-      syncHostSystemTheme().then((activeSysTheme) => {
+      void detectHostSystemTheme().then((activeSysTheme) => {
+        setSystemTheme(activeSysTheme);
         applyThemeToDOM(activeSysTheme);
       });
     } else {
@@ -210,7 +205,8 @@ export function ThemeProvider({
 
       // Sync when window regains focus in case OS theme switched while in another window
       const handleFocus = () => {
-        syncHostSystemTheme().then((activeSysTheme) => {
+        void detectHostSystemTheme().then((activeSysTheme) => {
+          setSystemTheme(activeSysTheme);
           const current = localStorage.getItem(storageKey) || "light";
           if (current === "system") {
             applyThemeToDOM(activeSysTheme);
@@ -228,14 +224,12 @@ export function ThemeProvider({
         window.removeEventListener("focus", handleFocus);
       };
     }
-  }, [storageKey, theme, enableSystem, applyThemeToDOM, syncHostSystemTheme]);
+  }, [storageKey, theme, enableSystem, applyThemeToDOM, detectHostSystemTheme]);
 
   // Keep DOM in sync whenever resolvedTheme changes
   useEffect(() => {
-    if (mounted) {
-      applyThemeToDOM(resolvedTheme);
-    }
-  }, [mounted, resolvedTheme, applyThemeToDOM]);
+    applyThemeToDOM(resolvedTheme);
+  }, [resolvedTheme, applyThemeToDOM]);
 
   const value = useMemo(
     () => ({

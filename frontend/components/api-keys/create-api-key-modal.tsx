@@ -14,8 +14,10 @@ import {
 import { apiFetch } from "@/lib/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -24,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SelectField } from "@/components/ui/select";
 import type {
   ApiKeyCreateResponse,
   ApiKeyRecord,
@@ -200,12 +203,12 @@ export function CreateApiKeyModal({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
         {revealedKey ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="p-5 pb-4 border-b border-border/60">
               <DialogTitle className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                <ShieldCheck className="w-5 h-5 text-green" aria-hidden="true" />
                 Save Your New API Key
               </DialogTitle>
               <DialogDescription>
@@ -213,15 +216,17 @@ export function CreateApiKeyModal({
               </DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-4 py-2">
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <DialogBody className="p-5 space-y-4">
+              <div className="rounded-xl border border-gold/30 bg-gold-soft p-3.5 text-xs text-foreground flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-gold" aria-hidden="true" />
                 <div>
                   <p className="font-semibold">Copy and store this key now.</p>
-                  <p className="mt-0.5">
+                  <p className="mt-0.5 text-muted-foreground">
                     After you close this dialog, you will only see the prefix{" "}
-                    <code className="font-mono">{revealedKey.api_key.key_prefix}...</code>. If lost,
-                    revoke the key and generate a replacement.
+                    <code className="font-mono text-foreground">
+                      {revealedKey.api_key.key_prefix}…
+                    </code>
+                    . If lost, revoke the key and generate a replacement.
                   </p>
                 </div>
               </div>
@@ -244,12 +249,12 @@ export function CreateApiKeyModal({
                   >
                     {copiedSecret ? (
                       <>
-                        <Check className="w-4 h-4 text-emerald-600" />
+                        <Check className="w-4 h-4 text-green" aria-hidden="true" />
                         Copied
                       </>
                     ) : (
                       <>
-                        <Copy className="w-4 h-4" />
+                        <Copy className="w-4 h-4" aria-hidden="true" />
                         Copy
                       </>
                     )}
@@ -272,18 +277,19 @@ export function CreateApiKeyModal({
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 text-sm cursor-pointer select-none pt-1">
-                <input
-                  type="checkbox"
+              <div className="flex items-center gap-2.5 text-sm pt-1">
+                <Checkbox
+                  id="api-key-acknowledged"
                   checked={acknowledgedSaved}
-                  onChange={(e) => setAcknowledgedSaved(e.target.checked)}
-                  className="h-4 w-4 rounded border-border accent-primary"
+                  onCheckedChange={setAcknowledgedSaved}
                 />
-                <span>I have copied and stored this secret key in a secure location.</span>
-              </label>
-            </div>
+                <Label htmlFor="api-key-acknowledged" className="text-sm font-normal cursor-pointer">
+                  I have copied and stored this secret key in a secure location.
+                </Label>
+              </div>
+            </DialogBody>
 
-            <DialogFooter>
+            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
               <Button
                 type="button"
                 disabled={!acknowledgedSaved}
@@ -294,10 +300,10 @@ export function CreateApiKeyModal({
             </DialogFooter>
           </>
         ) : (
-          <form onSubmit={handleSubmit}>
-            <DialogHeader>
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DialogHeader className="p-5 pb-4 border-b border-border/60">
               <DialogTitle className="flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-primary" />
+                <KeyRound className="w-5 h-5 text-primary" aria-hidden="true" />
                 Create Scoped Developer API Key
               </DialogTitle>
               <DialogDescription>
@@ -306,10 +312,10 @@ export function CreateApiKeyModal({
               </DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-4 py-4">
+            <DialogBody className="p-5 space-y-4">
               {error && (
-                <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive-soft p-3 text-xs text-destructive flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{error}</span>
                 </div>
               )}
@@ -370,24 +376,28 @@ export function CreateApiKeyModal({
                       knowledgeBases.map((kb) => {
                         const checked = selectedKbIds.includes(kb.id);
                         return (
-                          <label
+                          <div
                             key={kb.id}
-                            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/50 cursor-pointer text-sm"
+                            className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/50 text-sm"
                           >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <input
-                                type="checkbox"
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <Checkbox
+                                id={`api-key-kb-${kb.id}`}
                                 checked={checked}
-                                onChange={() => toggleKb(kb.id)}
-                                className="h-4 w-4 rounded border-border accent-primary shrink-0"
+                                onCheckedChange={() => toggleKb(kb.id)}
                               />
-                              <Database className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                              <span className="truncate font-medium">{kb.name}</span>
-                            </span>
+                              <Label
+                                htmlFor={`api-key-kb-${kb.id}`}
+                                className="flex items-center gap-2 min-w-0 font-medium cursor-pointer"
+                              >
+                                <Database className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                                <span className="truncate">{kb.name}</span>
+                              </Label>
+                            </div>
                             <Badge variant="outline" className="text-[10px] font-mono shrink-0">
                               {kb.embedding_dim}d
                             </Badge>
-                          </label>
+                          </div>
                         );
                       })
                     )}
@@ -401,27 +411,27 @@ export function CreateApiKeyModal({
                   {SCOPE_OPTIONS.map((item) => {
                     const checked = scopes.includes(item.id);
                     return (
-                      <label
+                      <div
                         key={item.id}
-                        className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors ${
+                        className={`flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
                           checked
                             ? "border-primary/60 bg-primary/5"
                             : "border-border hover:bg-muted/40"
                         }`}
                       >
-                        <input
-                          type="checkbox"
+                        <Checkbox
+                          id={`api-key-scope-${item.id}`}
                           checked={checked}
-                          onChange={() => toggleScope(item.id)}
-                          className="h-4 w-4 rounded border-border accent-primary mt-0.5 shrink-0"
+                          onCheckedChange={() => toggleScope(item.id)}
+                          className="mt-0.5 shrink-0"
                         />
-                        <div className="min-w-0">
+                        <Label htmlFor={`api-key-scope-${item.id}`} className="min-w-0 block cursor-pointer font-normal">
                           <code className="text-xs font-semibold font-mono">{item.label}</code>
                           <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
                             {item.description}
                           </p>
-                        </div>
-                      </label>
+                        </Label>
+                      </div>
                     );
                   })}
                 </div>
@@ -442,23 +452,17 @@ export function CreateApiKeyModal({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="api-key-expiry">Expiration</Label>
-                  <select
+                  <SelectField
                     id="api-key-expiry"
                     value={expiryPreset}
-                    onChange={(e) => setExpiryPreset(e.target.value as ExpiryPreset)}
-                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {EXPIRY_PRESETS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(v) => setExpiryPreset(v as ExpiryPreset)}
+                    options={EXPIRY_PRESETS}
+                  />
                 </div>
               </div>
-            </div>
+            </DialogBody>
 
-            <DialogFooter>
+            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
               <Button
                 type="button"
                 variant="outline"

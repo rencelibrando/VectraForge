@@ -74,9 +74,9 @@ export function SourcesGroundingDrawer({
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 {analytics?.grounding_status === "grounded" ? (
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-green" aria-hidden="true" />
                 ) : (
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <ShieldAlert className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
                 )}
                 Faithfulness Audit
               </span>
@@ -85,8 +85,8 @@ export function SourcesGroundingDrawer({
                   variant="outline"
                   className={
                     analytics?.grounding_status === "grounded"
-                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 font-mono text-[11px]"
-                      : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 font-mono text-[11px]"
+                      ? "bg-green-soft text-green border-green/30 font-mono text-[11px]"
+                      : "bg-gold-soft text-gold border-gold/30 font-mono text-[11px]"
                   }
                 >
                   {Number(analytics?.grounding_score).toFixed(1)}%
@@ -95,7 +95,7 @@ export function SourcesGroundingDrawer({
             </div>
 
             {analytics?.abstained && (
-              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+              <div className="rounded-lg bg-gold-soft border border-gold/30 px-2.5 py-2 text-[11px] text-foreground">
                 Guardrail abstained ({analytics.abstention_reason || "policy_fallback"}).
               </div>
             )}
@@ -103,12 +103,12 @@ export function SourcesGroundingDrawer({
             {verdicts.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground">
-                  <span className="text-emerald-600 dark:text-emerald-400">
+                  <span className="text-green">
                     {entailedCount} entailed
                   </span>
-                  <span>·</span>
+                  <span>&middot;</span>
                   <span>{neutralCount} neutral</span>
-                  <span>·</span>
+                  <span>&middot;</span>
                   <span className="text-destructive">{contradictedCount} contradicted</span>
                 </div>
                 <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
@@ -123,9 +123,9 @@ export function SourcesGroundingDrawer({
                           variant="outline"
                           className={
                             item.verdict === "entailed"
-                              ? "text-[9px] shrink-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                              ? "text-[9px] shrink-0 bg-green-soft text-green border-green/30"
                               : item.verdict === "contradicted"
-                                ? "text-[9px] shrink-0 bg-destructive/10 text-destructive border-destructive/30"
+                                ? "text-[9px] shrink-0 bg-destructive-soft text-destructive border-destructive/30"
                                 : "text-[9px] shrink-0 bg-muted text-muted-foreground"
                           }
                         >
@@ -181,8 +181,8 @@ export function SourcesGroundingDrawer({
                       )}
                     </div>
                     <Badge
-                      variant="secondary"
-                      className="font-mono text-[10px] shrink-0 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+                      variant="outline"
+                      className="font-mono text-[10px] shrink-0 bg-green-soft text-green border-green/30"
                     >
                       {formatSimilarityPercent(cit.similarity)}
                     </Badge>
@@ -220,9 +220,9 @@ export function SourcesGroundingDrawer({
           <div className="rounded-xl border border-border/60 bg-muted/15 p-3 text-[11px] space-y-1.5 text-muted-foreground">
             <p className="font-semibold text-foreground text-[11px] flex items-center gap-1.5">
               {analytics.abstained ? (
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                <AlertTriangle className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
               ) : (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-green" aria-hidden="true" />
               )}
               Run Telemetry
             </p>

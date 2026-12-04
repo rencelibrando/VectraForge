@@ -97,7 +97,7 @@ export default function SignupPage() {
       }
 
       if (res.sessionCreated) {
-        window.location.href = "/dashboard";
+        router.replace("/dashboard");
       } else {
         router.push(`/verify-email?email=${encodeURIComponent(cleanEmail)}`);
       }

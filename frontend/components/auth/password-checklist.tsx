@@ -9,9 +9,9 @@ import {
 const STRENGTH_COLORS = [
   "bg-border",
   "bg-destructive",
-  "bg-amber-500",
-  "bg-lime-500",
-  "bg-emerald-500",
+  "bg-gold",
+  "bg-green/80",
+  "bg-green",
 ];
 
 interface PasswordChecklistProps {
@@ -32,7 +32,7 @@ export function PasswordChecklist({
     <div
       id={id}
       aria-live="polite"
-      className={`grid transition-all duration-200 ease-in-out ${
+      className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-in-out ${
         visible
           ? "grid-rows-[1fr] opacity-100 mt-2"
           : "grid-rows-[0fr] opacity-0 pointer-events-none mt-0"
@@ -62,7 +62,7 @@ export function PasswordChecklist({
                 <li
                   key={rule.id}
                   className={`flex items-center gap-1.5 text-[10px] transition-colors ${
-                    met ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                    met ? "text-green" : "text-muted-foreground"
                   }`}
                 >
                   {met ? (

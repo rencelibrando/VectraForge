@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Menu, Settings, LogOut } from "lucide-react";
 import { VectraForgeLogo } from "@/components/icons";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -22,20 +23,22 @@ import { apiUrl } from "@/lib/config";
 import { getCachedProfile, saveCachedProfile } from "@/lib/auth-storage";
 
 export function Header() {
+  const router = useRouter();
   const { session, token, signOut } = useAuth();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [userName, setUserName] = useState<string>("User");
   const [userEmail, setUserEmail] = useState<string>("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
-  const fetchProfile = async (silent = false) => {
+  const fetchProfile = useCallback(async () => {
     try {
       if (!session) return;
+      await Promise.resolve();
       const userId = session.user.id;
 
-      // Always guarantee current session email is reflected
       setUserEmail(session.user.email || "");
 
-      // Step 1: Instant 0ms Hydration from client device cache
+      // Instant hydration from client device cache
       const cached = getCachedProfile(userId);
       const metaAvatar =
         session.user.user_metadata?.avatar_url ||
@@ -59,7 +62,7 @@ export function Header() {
       const authToken = token || session.access_token;
       if (!authToken) return;
 
-      // Step 2: Background SWR revalidation with fast direct route (no-store to eliminate cross-user cache hits)
+      // Background SWR revalidation with fast direct route
       const primaryUrl = apiUrl("/api/profiles/me");
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3500);
@@ -73,7 +76,6 @@ export function Header() {
       }).catch(() => null);
       clearTimeout(timeoutId);
 
-      // Fallback to relative /api/profiles/me only if primaryUrl was external and failed
       if (!res?.ok && primaryUrl !== "/api/profiles/me") {
         res = await fetch("/api/profiles/me", {
           headers: {
@@ -85,9 +87,8 @@ export function Header() {
 
       if (res && res.ok) {
         const data = await res.json();
-        // Strict guard: ensure response matches currently authenticated user ID
         if (data && data.id && data.id !== userId) {
-          console.warn("[Header] Cross-user profile response detected and rejected:", data.id, "expected:", userId);
+          console.warn("[Header] Cross-user profile response rejected:", data.id, "expected:", userId);
           return;
         }
 
@@ -95,7 +96,6 @@ export function Header() {
         const resolvedAvatar = data.avatar_url || metaAvatar;
         setAvatarUrl(resolvedAvatar);
 
-        // Update local persistent device cache strictly for this user
         saveCachedProfile(userId, {
           id: userId,
           full_name: data.full_name || session.user.user_metadata?.full_name || "User",
@@ -106,10 +106,15 @@ export function Header() {
     } catch (err) {
       console.error("Failed to fetch header user profile", err);
     }
-  };
+  }, [session, token]);
 
   useEffect(() => {
-    fetchProfile();
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        void fetchProfile();
+      }
+    });
 
     const handleProfileUpdated = () => {
       if (session?.user?.id) {
@@ -119,21 +124,22 @@ export function Header() {
           if (cached.avatar_url !== undefined) setAvatarUrl(cached.avatar_url);
         }
       }
-      fetchProfile(true);
+      void fetchProfile();
     };
 
     window.addEventListener("profile-updated", handleProfileUpdated);
 
     return () => {
+      cancelled = true;
       window.removeEventListener("profile-updated", handleProfileUpdated);
     };
-  }, [session, token]);
+  }, [fetchProfile, session]);
 
   const handleLogout = async () => {
     try {
       await signOut();
     } finally {
-      window.location.href = "/login";
+      router.replace("/login");
     }
   };
 
@@ -150,22 +156,22 @@ export function Header() {
   return (
     <header className="h-14 2xl:h-16 border-b border-border bg-background text-foreground flex items-center justify-between px-3.5 sm:px-4 2xl:px-6 z-10 sticky top-0 backdrop-blur-md shrink-0">
       <div className="flex items-center gap-2.5 sm:gap-3">
-        <Sheet>
+        <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
           <SheetTrigger render={
             <Button variant="ghost" size="icon" className="lg:hidden h-9 w-9 text-muted-foreground hover:text-foreground" />
           }>
             <Menu className="h-5 w-5" />
             <span className="sr-only">Toggle navigation menu</span>
           </SheetTrigger>
-          <SheetContent side="left" className="w-[85vw] sm:w-72 max-w-xs p-0">
-            <div className="flex items-center gap-2.5 p-5 border-b border-border">
+          <SheetContent side="left" className="w-[85vw] sm:w-72 max-w-xs p-0 flex flex-col gap-0 overflow-hidden">
+            <div className="flex items-center gap-2.5 p-5 border-b border-border shrink-0">
               <VectraForgeLogo size={22} className="text-primary shrink-0" />
               <span className="font-bold text-lg tracking-wide">VectraForge</span>
             </div>
-            <div className="px-3 pt-3 pb-2 border-b border-border/60">
+            <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0">
               <WorkspaceSwitcher compact />
             </div>
-            <SidebarNav className="h-[calc(100dvh-8.25rem)]" />
+            <SidebarNav className="flex-1 min-h-0" onNavigate={() => setMobileNavOpen(false)} />
           </SheetContent>
         </Sheet>
         <Link href="/dashboard" className="font-bold text-base sm:text-lg tracking-wide flex items-center gap-2 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none rounded-md shrink-0">
@@ -200,12 +206,13 @@ export function Header() {
               )}
             </div>
             <DropdownMenuSeparator className="my-1" />
-            <Link href="/settings" className="w-full">
-              <DropdownMenuItem className="cursor-pointer">
-                <Settings className="w-4 h-4 mr-2" />
-                Profile & Settings
-              </DropdownMenuItem>
-            </Link>
+            <DropdownMenuItem
+              onClick={() => router.push("/settings")}
+              className="cursor-pointer"
+            >
+              <Settings className="w-4 h-4 mr-2" />
+              Profile &amp; Settings
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive focus:bg-destructive/10 cursor-pointer">
               <LogOut className="w-4 h-4 mr-2" />
               Log out

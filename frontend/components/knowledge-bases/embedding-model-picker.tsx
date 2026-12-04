@@ -93,7 +93,8 @@ export function EmbeddingModelPicker({
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by model, provider, or language..."
+            aria-label="Filter embedding models"
+            placeholder="Search by model, provider, or language…"
             className="pl-8 h-9 rounded-xl text-xs"
           />
         </div>
@@ -120,7 +121,7 @@ export function EmbeddingModelPicker({
       <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
         {loading ? (
           <div className="py-8 text-center text-xs text-muted-foreground">
-            Loading embedding models catalog...
+            Loading embedding models catalog…
           </div>
         ) : filtered.length === 0 ? (
           <div className="py-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
@@ -152,7 +153,7 @@ export function EmbeddingModelPicker({
                   })
                 }
                 className={cn(
-                  "w-full text-left p-3 rounded-xl border transition-all cursor-pointer",
+                  "w-full text-left p-3 rounded-xl border transition-colors cursor-pointer",
                   isSelected
                     ? "border-primary bg-primary/5 ring-1 ring-primary/30"
                     : "border-border/80 bg-card hover:border-primary/40 hover:bg-muted/30"
@@ -180,26 +181,26 @@ export function EmbeddingModelPicker({
                   <div className="flex items-center gap-1.5 shrink-0">
                     {model.is_ready ? (
                       <Badge
-                        variant="secondary"
-                        className="text-[10px] h-5 px-1.5 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+                        variant="outline"
+                        className="text-[10px] h-5 px-1.5 bg-green-soft text-green border-green/30"
                       >
-                        <CheckCircle2 className="w-3 h-3 mr-1" />
+                        <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
                         Ready
                       </Badge>
                     ) : model.requires_remote_code ? (
                       <Badge
                         variant="outline"
-                        className="text-[10px] h-5 px-1.5 text-amber-700 dark:text-amber-300 border-amber-500/40"
+                        className="text-[10px] h-5 px-1.5 bg-gold-soft text-gold border-gold/40"
                       >
-                        <ShieldAlert className="w-3 h-3 mr-1" />
+                        <ShieldAlert className="w-3 h-3 mr-1" aria-hidden="true" />
                         Remote Code
                       </Badge>
                     ) : (
                       <Badge
                         variant="outline"
-                        className="text-[10px] h-5 px-1.5 text-amber-700 dark:text-amber-300 border-amber-500/40"
+                        className="text-[10px] h-5 px-1.5 bg-gold-soft text-gold border-gold/40"
                       >
-                        <AlertTriangle className="w-3 h-3 mr-1" />
+                        <AlertTriangle className="w-3 h-3 mr-1" aria-hidden="true" />
                         Key Required
                       </Badge>
                     )}
@@ -221,14 +222,14 @@ export function EmbeddingModelPicker({
                     <span className="text-primary font-medium">Matryoshka</span>
                   )}
                   {model.connected_key_hint && (
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                    <span className="font-mono text-green">
                       Key: {model.connected_key_hint}
                     </span>
                   )}
                 </div>
 
                 {!model.is_ready && model.readiness_reason && isSelected && (
-                  <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                  <p className="mt-2 text-[11px] text-gold bg-gold-soft border border-gold/30 rounded-lg px-2.5 py-1.5">
                     {model.readiness_reason}
                   </p>
                 )}

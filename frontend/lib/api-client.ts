@@ -161,16 +161,13 @@ export async function apiFetchRaw(
   path: string,
   options: ApiFetchOptions = {}
 ): Promise<Response> {
-  const {
-    json,
-    body,
-    token: _token,
-    workspaceId: _workspaceId,
-    skipAuth: _skipAuth,
-    skipWorkspace: _skipWorkspace,
-    headers: _headers,
-    ...rest
-  } = options;
+  const { json, body } = options;
+  const rest: RequestInit = { ...options };
+  delete (rest as Partial<ApiFetchOptions>).json;
+  delete (rest as Partial<ApiFetchOptions>).token;
+  delete (rest as Partial<ApiFetchOptions>).workspaceId;
+  delete (rest as Partial<ApiFetchOptions>).skipAuth;
+  delete (rest as Partial<ApiFetchOptions>).skipWorkspace;
 
   const headers = await buildRequestHeaders(options);
   const resolvedUrl = path.startsWith("http://") || path.startsWith("https://") ? path : apiUrl(path);

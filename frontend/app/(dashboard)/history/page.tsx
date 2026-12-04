@@ -19,11 +19,13 @@ import {
 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
+import { PageHeader, PageShell } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -31,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ChatSessionRecord, LLMConnection } from "@/types/rag-contracts";
 
@@ -232,83 +235,73 @@ export default function HistoryPage() {
   const hasActiveFilters = Boolean(searchQuery.trim()) || kbFilter !== "all" || llmFilter !== "all";
 
   return (
-    <div className="h-full overflow-y-auto custom-scrollbar">
-      <div className="w-full max-w-5xl 2xl:max-w-6xl mx-auto space-y-5 animate-fade-in pb-12 px-1 sm:px-2">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <div className="space-y-1">
-            <h1 className="text-lg sm:text-xl 2xl:text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-              <HistoryIcon className="w-5 h-5 2xl:w-6 2xl:h-6 text-primary" />
-              Query History
-            </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground">
-              Review, filter, and resume Playground conversations across your workspace Knowledge
-              Bases and connected models.
-            </p>
-          </div>
-
+    <PageShell width="standard">
+      <PageHeader
+        title="Query History"
+        description="Review, filter, and resume Playground conversations across your workspace Knowledge Bases and connected models."
+        actions={
           <Link href="/playground">
             <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
-              <Plus className="w-3.5 h-3.5 mr-1.5" />
+              <Plus className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
               New Playground Chat
             </Button>
           </Link>
-        </div>
+        }
+      />
 
         {/* Search & Filter Controls */}
         <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
           <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Search
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none"
+              aria-hidden="true"
+            />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search session title, Knowledge Base, or model..."
+              aria-label="Filter query history"
+              placeholder="Search session title, Knowledge Base, or model…"
               className="pl-10 pr-9 bg-card border-border/80 rounded-xl h-9 text-xs sm:text-sm"
             />
             {searchQuery && (
               <button
                 type="button"
+                aria-label="Clear history search"
                 onClick={() => setSearchQuery("")}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer p-0.5 rounded-full hover:bg-muted"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-card border border-border/80 rounded-xl px-2.5 h-9">
-              <Database className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-              <select
-                aria-label="Filter by Knowledge Base"
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 w-48">
+              <Database className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <SelectField
+                ariaLabel="Filter by Knowledge Base"
+                size="sm"
                 value={kbFilter}
-                onChange={(e) => setKbFilter(e.target.value)}
-                className="bg-transparent text-xs text-foreground focus:outline-none"
-              >
-                <option value="all">All Knowledge Bases</option>
-                {knowledgeBases.map((kb) => (
-                  <option key={kb.id} value={kb.id}>
-                    {kb.name}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setKbFilter}
+                options={[
+                  { value: "all", label: "All Knowledge Bases" },
+                  ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
+                ]}
+              />
             </div>
 
-            <div className="flex items-center gap-1.5 bg-card border border-border/80 rounded-xl px-2.5 h-9">
-              <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-              <select
-                aria-label="Filter by LLM Connection"
+            <div className="flex items-center gap-1.5 w-48">
+              <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <SelectField
+                ariaLabel="Filter by LLM Connection"
+                size="sm"
                 value={llmFilter}
-                onChange={(e) => setLlmFilter(e.target.value)}
-                className="bg-transparent text-xs text-foreground focus:outline-none"
-              >
-                <option value="all">All LLM Models</option>
-                {llmConnections.map((conn) => (
-                  <option key={conn.id} value={conn.id}>
-                    {conn.name}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setLlmFilter}
+                options={[
+                  { value: "all", label: "All LLM Models" },
+                  ...llmConnections.map((conn) => ({ value: conn.id, label: conn.name })),
+                ]}
+              />
             </div>
           </div>
         </div>
@@ -396,7 +389,7 @@ export default function HistoryPage() {
                       return (
                         <Card
                           key={item.id}
-                          className="rounded-xl border-border/80 bg-card hover:border-primary/40 hover:shadow-xs transition-all group overflow-hidden"
+                          className="rounded-xl border-border/80 bg-card hover:border-primary/40 hover:shadow-xs transition-colors group overflow-hidden"
                         >
                           <CardContent className="p-3 flex items-center justify-between gap-3">
                             <Link
@@ -404,7 +397,7 @@ export default function HistoryPage() {
                               className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
                             >
                               <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                                <MessageSquare className="w-4 h-4" />
+                                <MessageSquare className="w-4 h-4" aria-hidden="true" />
                               </div>
 
                               <div className="min-w-0 space-y-1">
@@ -416,9 +409,9 @@ export default function HistoryPage() {
                                   {item.kb_name && (
                                     <Badge
                                       variant="outline"
-                                      className="text-[10px] py-0 px-2 rounded-md bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25"
+                                      className="text-[10px] py-0 px-2 rounded-md bg-blue-soft text-blue-text border-blue-text/30"
                                     >
-                                      <Database className="w-2.5 h-2.5 mr-1" />
+                                      <Database className="w-2.5 h-2.5 mr-1" aria-hidden="true" />
                                       {item.kb_name}
                                     </Badge>
                                   )}
@@ -427,7 +420,7 @@ export default function HistoryPage() {
                                       variant="outline"
                                       className="text-[10px] py-0 px-2 rounded-md font-mono"
                                     >
-                                      <Cpu className="w-2.5 h-2.5 mr-1" />
+                                      <Cpu className="w-2.5 h-2.5 mr-1" aria-hidden="true" />
                                       {item.llm_connection_name || item.llm_model_id}
                                     </Badge>
                                   )}
@@ -438,6 +431,7 @@ export default function HistoryPage() {
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
+                                aria-label={`Rename session ${item.title}`}
                                 onClick={() => {
                                   setRenamingSession(item);
                                   setNewTitle(item.title);
@@ -445,25 +439,26 @@ export default function HistoryPage() {
                                 className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer"
                                 title="Rename session"
                               >
-                                <Pencil className="w-3.5 h-3.5" />
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
 
                               <button
                                 type="button"
+                                aria-label={`Delete session ${item.title}`}
                                 onClick={() => setDeletingSession(item)}
                                 className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors cursor-pointer"
                                 title="Delete session"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
 
                               <Link
                                 href={linkHref}
-                                className="inline-flex items-center gap-1 text-xs font-semibold transition-all rounded-lg px-2.5 py-1 ml-0.5 border text-primary bg-primary/5 hover:bg-primary hover:text-primary-foreground border-primary/20"
+                                className="inline-flex items-center gap-1 text-xs font-semibold transition-colors rounded-lg px-2.5 py-1 ml-0.5 border text-primary bg-primary/5 hover:bg-primary hover:text-primary-foreground border-primary/20"
                                 title="Resume in Playground"
                               >
                                 <span className="hidden sm:inline">Resume</span>
-                                <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+                                <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                               </Link>
                             </div>
                           </CardContent>
@@ -482,21 +477,24 @@ export default function HistoryPage() {
           open={Boolean(renamingSession)}
           onOpenChange={(open) => !open && setRenamingSession(null)}
         >
-          <DialogContent className="w-[94vw] sm:w-[480px] sm:max-w-md bg-card border-border/80 rounded-2xl p-5 sm:p-6">
-            <DialogHeader>
+          <DialogContent className="sm:max-w-md bg-card border-border rounded-2xl p-0 flex flex-col overflow-hidden">
+            <DialogHeader className="p-5 pb-4 border-b border-border/60">
               <DialogTitle className="text-base font-semibold flex items-center gap-2">
-                <Pencil className="w-4 h-4 text-primary" />
+                <Pencil className="w-4 h-4 text-primary" aria-hidden="true" />
                 Rename Playground Session
               </DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground">
+              <DialogDescription className="text-xs text-muted-foreground mt-1">
                 Give this session a clear label so your team can locate it quickly.
               </DialogDescription>
             </DialogHeader>
 
-            <form onSubmit={handleRenameSubmit} className="space-y-4 pt-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-foreground">Session Title</label>
+            <form onSubmit={handleRenameSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <DialogBody className="p-5 space-y-1.5">
+                <label htmlFor="history-rename-title" className="text-xs font-medium text-foreground">
+                  Session Title
+                </label>
                 <Input
+                  id="history-rename-title"
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="e.g., Q4 Onboarding Policy Verification"
@@ -504,9 +502,9 @@ export default function HistoryPage() {
                   autoFocus
                   required
                 />
-              </div>
+              </DialogBody>
 
-              <DialogFooter className="flex items-center justify-end gap-2 pt-2">
+              <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
                 <Button
                   type="button"
                   variant="outline"
@@ -524,8 +522,8 @@ export default function HistoryPage() {
                 >
                   {isSubmittingRename ? (
                     <>
-                      <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
-                      Saving...
+                      <Loader2 className="w-3 h-3 mr-1.5 animate-spin" aria-hidden="true" />
+                      Saving…
                     </>
                   ) : (
                     "Save Changes"
@@ -541,10 +539,10 @@ export default function HistoryPage() {
           open={Boolean(deletingSession)}
           onOpenChange={(open) => !open && setDeletingSession(null)}
         >
-          <DialogContent className="w-[94vw] sm:w-[480px] sm:max-w-md bg-card border-border/80 rounded-2xl p-5 sm:p-6">
-            <DialogHeader>
+          <DialogContent className="sm:max-w-md bg-card border-border rounded-2xl p-0 flex flex-col overflow-hidden">
+            <DialogHeader className="p-5 pb-4 border-b border-border/60">
               <div className="w-10 h-10 rounded-xl bg-destructive/10 text-destructive flex items-center justify-center mb-2">
-                <AlertTriangle className="w-5 h-5" />
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
               </div>
               <DialogTitle className="text-base font-semibold text-foreground">
                 Delete Playground Session?
@@ -559,7 +557,7 @@ export default function HistoryPage() {
               </DialogDescription>
             </DialogHeader>
 
-            <DialogFooter className="flex items-center justify-end gap-2 pt-4">
+            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
               <Button
                 type="button"
                 variant="outline"
@@ -579,8 +577,8 @@ export default function HistoryPage() {
               >
                 {isSubmittingDelete ? (
                   <>
-                    <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
-                    Deleting...
+                    <Loader2 className="w-3 h-3 mr-1.5 animate-spin" aria-hidden="true" />
+                    Deleting…
                   </>
                 ) : (
                   "Delete Permanently"
@@ -589,7 +587,6 @@ export default function HistoryPage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      </div>
-    </div>
+    </PageShell>
   );
 }

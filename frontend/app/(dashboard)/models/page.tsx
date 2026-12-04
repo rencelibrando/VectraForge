@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Search,
   Server,
-  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -26,6 +25,7 @@ import { apiFetch } from "@/lib/api-client";
 import { getProviderLabel } from "@/lib/llm-provider-presets";
 import { EmbeddingCatalogTab } from "@/components/models/embedding-catalog-tab";
 import { LLMConnectionModal } from "@/components/models/llm-connection-modal";
+import { PageHeader, PageShell, ReadOnlyNotice } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -95,7 +96,8 @@ function formatRelativeTime(iso: string | null): string {
 }
 
 export default function ModelsPage() {
-  const { activeWorkspace, activeWorkspaceId, canAdmin, canEdit } = useWorkspace();
+  const { activeWorkspace, activeWorkspaceId, activeRole, canAdmin, canEdit } =
+    useWorkspace();
 
   const [activeTab, setActiveTab] = useState<"connections" | "catalog">("connections");
   const [connections, setConnections] = useState<LLMConnection[]>([]);
@@ -255,54 +257,44 @@ export default function ModelsPage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto pr-1 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-              Models &amp; APIs
-            </h1>
-            {activeWorkspace && (
-              <Badge variant="secondary" className="text-xs">
-                {activeWorkspace.name}
-              </Badge>
-            )}
-          </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-            Connect encrypted cloud LLMs, self-hosted inference runtimes, and custom BYOM
-            endpoints, or browse the searchable embedding catalog.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void loadData()}
-            disabled={loadingConnections}
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 mr-1.5 ${loadingConnections ? "animate-spin" : ""}`}
-            />
-            Refresh
-          </Button>
-          {canAdmin && (
-            <Button size="sm" onClick={handleOpenCreate}>
-              <Plus className="w-4 h-4 mr-1.5" />
-              Add Model Connection
+    <PageShell width="standard">
+      <PageHeader
+        title="Models & APIs"
+        description="Connect encrypted cloud LLMs, self-hosted inference runtimes, and custom BYOM endpoints, or browse the searchable embedding catalog."
+        badge={
+          activeWorkspace ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              {activeWorkspace.name}
+            </Badge>
+          ) : null
+        }
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadData()}
+              disabled={loadingConnections}
+              className="rounded-xl cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 mr-1.5 ${loadingConnections ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              Refresh
             </Button>
-          )}
-        </div>
-      </div>
+            {canAdmin && (
+              <Button size="sm" onClick={handleOpenCreate} className="rounded-xl cursor-pointer">
+                <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+                Add Model Connection
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {!canAdmin && (
-        <div className="rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
-          <span>
-            You have read-only access to model connections. Workspace owners and admins can
-            add, test, edit, or remove encrypted provider credentials.
-          </span>
-        </div>
+        <ReadOnlyNotice roleLabel={activeRole} scope="encrypted model connections" />
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -386,7 +378,8 @@ export default function ModelsPage() {
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search connections by name, provider, model ID, or URL..."
+                aria-label="Filter model connections"
+                placeholder="Search connections by name, provider, model ID, or URL…"
                 className="pl-9 h-9"
               />
             </div>
@@ -549,10 +542,10 @@ export default function ModelsPage() {
                               <div className="flex items-center justify-between gap-2 pt-0.5">
                                 {status === "ok" ? (
                                   <Badge
-                                    variant="secondary"
-                                    className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20 text-[10px]"
+                                    variant="outline"
+                                    className="bg-green-soft text-green border-green/30 text-[10px]"
                                   >
-                                    <CheckCircle2 className="w-3 h-3 mr-1" />
+                                    <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
                                     {liveProbe
                                       ? `OK (${liveProbe.latency_ms}ms)`
                                       : "Last test: OK"}
@@ -618,13 +611,14 @@ export default function ModelsPage() {
                                   <Button
                                     size="sm"
                                     variant="ghost"
+                                    aria-label={`Delete ${conn.name}`}
                                     className="h-7 text-xs text-muted-foreground hover:text-destructive"
                                     onClick={() => {
                                       setDeleteError(null);
                                       setDeleteTarget(conn);
                                     }}
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                   </Button>
                                 </div>
                               </CardFooter>
@@ -669,10 +663,10 @@ export default function ModelsPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
+        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
+          <DialogHeader className="p-5 pb-4 border-b border-border/60">
             <DialogTitle>Delete Model Connection</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="text-xs mt-1">
               Permanently remove <strong>{deleteTarget?.name}</strong> and its encrypted
               API key from this workspace. Embedding connections actively used by a
               Knowledge Base cannot be deleted until that Knowledge Base is re-indexed or
@@ -681,16 +675,19 @@ export default function ModelsPage() {
           </DialogHeader>
 
           {deleteError && (
-            <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {deleteError}
-            </p>
+            <DialogBody className="p-5">
+              <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive">
+                {deleteError}
+              </p>
+            </DialogBody>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
             <Button
               variant="ghost"
               onClick={() => setDeleteTarget(null)}
               disabled={deleting}
+              className="rounded-xl cursor-pointer"
             >
               Cancel
             </Button>
@@ -698,13 +695,14 @@ export default function ModelsPage() {
               variant="destructive"
               onClick={() => void handleConfirmDelete()}
               disabled={deleting}
+              className="rounded-xl cursor-pointer"
             >
-              {deleting && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+              {deleting && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
               Delete Connection
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }
