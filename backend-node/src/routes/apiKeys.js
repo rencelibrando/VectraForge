@@ -15,6 +15,7 @@ import {
   API_KEY_PREFIX,
   VALID_API_KEY_SCOPES,
   hashApiKey,
+  invalidateApiKeyCache,
   isValidApiKeyScope,
 } from '../middleware/apiKeyAuth.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -326,6 +327,8 @@ router.delete(
       if (rows.length === 0) {
         throw createHttpError(404, 'API key not found in this workspace.', 'API_KEY_NOT_FOUND');
       }
+
+      invalidateApiKeyCache({ id });
 
       return res.json({
         revoked: true,

@@ -77,15 +77,24 @@ class PgVectorStore(BaseVectorStore):
         if not chunks:
             return 0
 
-        # Deduplicate by chunk_id (last write wins) to keep batch ON CONFLICT atomic
+        # Deduplicate by chunk_id (last write wins) and validate shape cheaply on the event loop;
+        # full finite check and pgvector literal serialization run once off-loop in _upsert_chunks_sync.
         deduped: Dict[str, DocumentChunk] = {}
         for chunk in chunks:
             if chunk.embedding is None:
                 raise ValueError(
                     f"Chunk '{chunk.chunk_id}' is missing an embedding vector."
                 )
-            # Validate early before touching the DB
-            format_pgvector_literal(chunk.embedding, chunk.embedding_dim)
+            if chunk.embedding_dim not in SUPPORTED_EMBEDDING_DIMS:
+                raise ValueError(
+                    f"Unsupported embedding_dim {chunk.embedding_dim}; "
+                    f"expected one of {sorted(SUPPORTED_EMBEDDING_DIMS)}"
+                )
+            if len(chunk.embedding) != chunk.embedding_dim:
+                raise ValueError(
+                    f"Vector dimension mismatch: got {len(chunk.embedding)}, "
+                    f"expected {chunk.embedding_dim}"
+                )
             deduped[chunk.chunk_id] = chunk
 
         ordered_chunks = list(deduped.values())

@@ -3,24 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+from collections import OrderedDict
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from core.config import resolve_embedding_device
+from core.config import MAX_LOADED_LOCAL_RERANKERS, resolve_embedding_device
+from core.runtime_executors import local_cpu_inference_gate, run_cpu
 from schemas.contracts import RetrievedChunk
 from services.ports.reranker import BaseReranker
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
 def _default_model_loader(model_name: str, device: str) -> Any:
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     from sentence_transformers import CrossEncoder
 
     return CrossEncoder(model_name, device=device)
 
 
 class CrossEncoderReranker(BaseReranker):
-    """Lazy-loaded local CrossEncoder reranker respecting EMBEDDING_DEVICE."""
+    """Lazy-loaded local CrossEncoder reranker with bounded LRU cache and CPU gating."""
 
     provider_name = "cross-encoder"
 
@@ -29,32 +38,72 @@ class CrossEncoderReranker(BaseReranker):
         *,
         default_model: Optional[str] = None,
         device: Optional[str] = None,
+        max_loaded_models: Optional[int] = None,
+        batch_size: int = 16,
         model_loader: Optional[Callable[[str, str], Any]] = None,
     ) -> None:
         self._default_model = (
             default_model or os.getenv("CROSS_ENCODER_MODEL") or DEFAULT_CROSS_ENCODER_MODEL
         ).strip()
         self._device = device
+        self._max_loaded_models = max(
+            1,
+            max_loaded_models
+            if max_loaded_models is not None
+            else int(os.getenv("MAX_LOADED_LOCAL_RERANKERS", str(MAX_LOADED_LOCAL_RERANKERS))),
+        )
+        self._batch_size = max(1, int(batch_size))
         self._model_loader = model_loader or _default_model_loader
-        self._models: Dict[str, Any] = {}
+        self._models: OrderedDict[str, Any] = OrderedDict()
+        self._cache_lock = asyncio.Lock()
         self._locks: Dict[str, asyncio.Lock] = {}
 
     async def _get_model(self, model_name: str) -> Any:
-        if model_name in self._models:
-            return self._models[model_name]
-
-        lock = self._locks.setdefault(model_name, asyncio.Lock())
-        async with lock:
+        async with self._cache_lock:
             if model_name in self._models:
+                self._models.move_to_end(model_name)
                 return self._models[model_name]
+            lock = self._locks.setdefault(model_name, asyncio.Lock())
+
+        async with lock:
+            async with self._cache_lock:
+                if model_name in self._models:
+                    self._models.move_to_end(model_name)
+                    return self._models[model_name]
+
             target_device = self._device or resolve_embedding_device()
-            loaded = await asyncio.to_thread(self._model_loader, model_name, target_device)
-            self._models[model_name] = loaded
-            return loaded
+            loaded = await run_cpu(self._model_loader, model_name, target_device)
+
+            async with self._cache_lock:
+                while len(self._models) >= self._max_loaded_models:
+                    evicted_name, evicted = self._models.popitem(last=False)
+                    logger.info("Evicted local CrossEncoder model '%s' from LRU cache", evicted_name)
+                    del evicted
+                self._models[model_name] = loaded
+                return loaded
 
     @staticmethod
-    def _predict_sync(model: Any, pairs: Sequence[Tuple[str, str]]) -> List[float]:
-        raw_scores = model.predict(list(pairs))
+    def _predict_sync(
+        model: Any,
+        pairs: Sequence[Tuple[str, str]],
+        batch_size: int = 16,
+    ) -> List[float]:
+        try:
+            import torch
+
+            ctx = torch.inference_mode()
+        except Exception:
+            ctx = nullcontext()
+
+        with ctx:
+            try:
+                raw_scores = model.predict(
+                    list(pairs),
+                    batch_size=batch_size,
+                    show_progress_bar=False,
+                )
+            except TypeError:
+                raw_scores = model.predict(list(pairs))
         return [float(score) for score in raw_scores]
 
     async def rerank(
@@ -73,10 +122,15 @@ class CrossEncoderReranker(BaseReranker):
         effective_model = (model_id or self._default_model).strip()
         model = await self._get_model(effective_model)
         pairs = [(query, chunk.content) for chunk in chunks]
-        scores = await asyncio.to_thread(self._predict_sync, model, pairs)
+        target_device = self._device or resolve_embedding_device()
+        if target_device == "cpu":
+            async with local_cpu_inference_gate.acquire(priority="high"):
+                scores = await run_cpu(self._predict_sync, model, pairs, self._batch_size)
+        else:
+            scores = await run_cpu(self._predict_sync, model, pairs, self._batch_size)
 
         scored = [
-            chunk.model_copy(deep=True, update={"rerank_score": float(score)})
+            chunk.model_copy(update={"rerank_score": float(score)})
             for chunk, score in zip(chunks, scores)
         ]
         scored.sort(key=lambda item: float(item.rerank_score or 0.0), reverse=True)

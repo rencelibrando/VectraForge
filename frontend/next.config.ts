@@ -14,6 +14,9 @@ const hasWorkspaceParent =
   fs.existsSync(path.join(parentDir, "package.json"));
 
 const nextConfig: NextConfig = {
+  experimental: {
+    optimizePackageImports: ["lucide-react", "recharts", "@base-ui/react"],
+  },
   turbopack: {
     root: hasWorkspaceParent ? parentDir : process.cwd(),
   },

@@ -12,10 +12,16 @@ import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { encryptSecret, maskApiKey } from '../utils/crypto.js';
 import { ragFetch } from '../utils/ragClient.js';
 
 const router = express.Router();
+
+const connectionTestRateLimiter = createInternalRateLimiter({
+  routeKey: 'llm-connection-test',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_TEST_RPM || '20', 10) || 20,
+});
 
 export const ALLOWED_PURPOSES = new Set(['chat', 'embedding', 'rerank']);
 export const ALLOWED_PROVIDERS = new Set([
@@ -488,7 +494,8 @@ async function handleTestConnection(req, res, next) {
           'x-workspace-id': workspaceId,
         },
         body: JSON.stringify(forwardPayload),
-        signal: AbortSignal.timeout(15000),
+        timeoutMs: 25000,
+        requestId: req.requestId,
       });
     } catch (fetchErr) {
       return res.status(503).json({
@@ -548,7 +555,13 @@ async function handleTestConnection(req, res, next) {
   }
 }
 
-router.post('/test', requireAuth, requireWorkspaceRole(['owner', 'admin']), handleTestConnection);
+router.post(
+  '/test',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin']),
+  connectionTestRateLimiter,
+  handleTestConnection
+);
 
 // GET /api/llm-connections/:id
 router.get(
@@ -870,7 +883,13 @@ router.patch(
   }
 );
 
-router.post('/:id/test', requireAuth, requireWorkspaceRole(['owner', 'admin']), handleTestConnection);
+router.post(
+  '/:id/test',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin']),
+  connectionTestRateLimiter,
+  handleTestConnection
+);
 
 // DELETE /api/llm-connections/:id
 router.delete(

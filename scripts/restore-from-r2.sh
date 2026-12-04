@@ -4,14 +4,12 @@ set -eo pipefail
 # VectraForge Automated Disaster Recovery Restore from Cloudflare R2
 # Restores compressed database schema, vector records, and storage files.
 
-# Disable AWS CLI v2 flexible/CRC64 checksums to maintain compatibility with Cloudflare R2
-export AWS_REQUEST_CHECKSUM_CALCULATION="WHEN_REQUIRED"
-export AWS_RESPONSE_CHECKSUM_VALIDATION="WHEN_REQUIRED"
-
-BUCKET_NAME="${R2_BACKUP_BUCKET:-vectraforge-db-backups}"
-SUPABASE_PROJECT_ID="${SUPABASE_PROJECT_ID:-vectraforge}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+# shellcheck source=lib/r2-common.sh
+source "$SCRIPT_DIR/lib/r2-common.sh"
+load_r2_config
+
 RESTORE_BASE_DIR="$PROJECT_ROOT/backups/restore_staging"
 
 # Verify command dependencies
@@ -21,6 +19,8 @@ for cmd in aws docker gzip tar gunzip sed awk; do
     exit 1
   fi
 done
+
+verify_r2_bucket
 
 # Verify Supabase Docker containers
 DB_CID=$(docker ps -qf "name=supabase_db_${SUPABASE_PROJECT_ID}" | head -n 1)
@@ -87,7 +87,7 @@ done
 # Determine target backup timestamp
 if [ -z "$REQUESTED_BACKUP" ]; then
   echo "Querying available backups from Cloudflare R2 (s3://$BUCKET_NAME/)..."
-  AVAILABLE_BACKUPS=($(aws s3 ls "s3://$BUCKET_NAME/" --profile r2 | awk '{print $2}' | grep '/' | tr -d '/' | sort -r))
+  mapfile -t AVAILABLE_BACKUPS < <(list_snapshots | sort -r)
   if [ ${#AVAILABLE_BACKUPS[@]} -eq 0 ]; then
     echo "Error: No backups found in Cloudflare R2 bucket '$BUCKET_NAME'."
     exit 1
@@ -102,7 +102,7 @@ fi
 # Confirmation prompt unless skipped via -y or --yes
 if [ "$FORCE_RESTORE" = false ]; then
   echo ""
-  echo "Restore Target: PostgreSQL container 'supabase_db_civilex-thesis'"
+  echo "Restore Target: PostgreSQL container 'supabase_db_${SUPABASE_PROJECT_ID}'"
   if [ "$CORPUS_ONLY" = true ]; then
     echo "Restore Scope: Legal Corpus Only (articles, jurisprudence, relations, vector chunks)"
     echo "Note: Local user accounts, uploaded documents, and chat sessions will be preserved."
@@ -158,9 +158,7 @@ START_TIME=$(date +%s)
 
 # Step 1: Download backup archive from Cloudflare R2
 echo "[1/5] Downloading backup snapshot from Cloudflare R2 (s3://$BUCKET_NAME/$TARGET_BACKUP)..."
-aws s3 cp "s3://$BUCKET_NAME/$TARGET_BACKUP" "$STAGING_DIR" \
-  --profile r2 \
-  --recursive
+r2_aws s3 cp "s3://$BUCKET_NAME/$TARGET_BACKUP" "$STAGING_DIR" --recursive
 
 # Step 2: Restore physical storage volume
 if [ "$CORPUS_ONLY" = true ]; then

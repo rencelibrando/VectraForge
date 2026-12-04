@@ -44,7 +44,8 @@ export class BaseRateLimitStore {
 }
 
 /**
- * Single-node in-memory sliding-window rate limiter.
+ * Single-node in-memory sliding-window rate limiter using O(1)-memory sub-buckets
+ * (at most 60 1-second buckets per 60s window) and true LRU key eviction.
  */
 export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
   /**
@@ -57,17 +58,25 @@ export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
       Number.isInteger(options.maxKeys) && options.maxKeys > 0
         ? options.maxKeys
         : DEFAULT_MAX_KEYS;
-    /** @type {Map<string, number[]>} */
+    /** @type {Map<string, Array<{ idx: number, count: number, firstTs: number, lastTs: number }>>} */
     this._buckets = new Map();
+  }
+
+  _pruneEntry(subBuckets, cutoff) {
+    let firstValidIdx = 0;
+    while (firstValidIdx < subBuckets.length && subBuckets[firstValidIdx].lastTs <= cutoff) {
+      firstValidIdx += 1;
+    }
+    return firstValidIdx > 0 ? subBuckets.slice(firstValidIdx) : subBuckets;
   }
 
   _evictExpiredBuckets(now, windowMs) {
     const cutoff = now - windowMs;
-    for (const [bucketKey, timestamps] of this._buckets.entries()) {
-      const active = timestamps.filter((ts) => ts > cutoff);
+    for (const [bucketKey, subBuckets] of this._buckets.entries()) {
+      const active = this._pruneEntry(subBuckets, cutoff);
       if (active.length === 0) {
         this._buckets.delete(bucketKey);
-      } else if (active.length !== timestamps.length) {
+      } else if (active.length !== subBuckets.length) {
         this._buckets.set(bucketKey, active);
       }
     }
@@ -83,6 +92,13 @@ export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
       if (oldestKey === undefined) break;
       this._buckets.delete(oldestKey);
     }
+  }
+
+  _touchLru(bucketKey, active) {
+    if (this._buckets.has(bucketKey)) {
+      this._buckets.delete(bucketKey);
+    }
+    this._buckets.set(bucketKey, active);
   }
 
   async checkAndIncrement(key, limitRpm, windowMs = DEFAULT_WINDOW_MS) {
@@ -105,16 +121,20 @@ export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
     }
 
     const cutoff = now - effectiveWindowMs;
-    const existing = this._buckets.get(bucketKey) || [];
-    let firstValidIdx = 0;
-    while (firstValidIdx < existing.length && existing[firstValidIdx] <= cutoff) {
-      firstValidIdx += 1;
-    }
-    const active = firstValidIdx > 0 ? existing.slice(firstValidIdx) : existing;
+    const subBucketWidthMs = Math.max(1, Math.floor(effectiveWindowMs / 60));
+    const currentBucketIdx = Math.floor(now / subBucketWidthMs);
 
-    if (active.length >= limit) {
-      this._buckets.set(bucketKey, active);
-      const resetAtMs = active[0] + effectiveWindowMs;
+    const existing = this._buckets.get(bucketKey) || [];
+    const active = this._pruneEntry(existing, cutoff);
+
+    let totalCount = 0;
+    for (const sb of active) {
+      totalCount += sb.count;
+    }
+
+    if (totalCount >= limit) {
+      this._touchLru(bucketKey, active);
+      const resetAtMs = active[0].firstTs + effectiveWindowMs;
       const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - now) / 1000));
       return {
         allowed: false,
@@ -129,15 +149,22 @@ export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
       this._enforceCapacity(now, effectiveWindowMs);
     }
 
-    active.push(now);
-    this._buckets.set(bucketKey, active);
+    const lastBucket = active[active.length - 1];
+    if (lastBucket && lastBucket.idx === currentBucketIdx) {
+      lastBucket.count += 1;
+      lastBucket.lastTs = now;
+    } else {
+      active.push({ idx: currentBucketIdx, count: 1, firstTs: now, lastTs: now });
+    }
+    totalCount += 1;
+    this._touchLru(bucketKey, active);
 
     return {
       allowed: true,
       limit,
-      remaining: Math.max(0, limit - active.length),
+      remaining: Math.max(0, limit - totalCount),
       retryAfterSec: 0,
-      resetAtMs: active[0] + effectiveWindowMs,
+      resetAtMs: active[0].firstTs + effectiveWindowMs,
     };
   }
 
@@ -153,6 +180,50 @@ export class InMemorySlidingWindowRateLimitStore extends BaseRateLimitStore {
   get size() {
     return this._buckets.size;
   }
+}
+
+/**
+ * Create a lightweight Express rate-limiting middleware backed by BaseRateLimitStore
+ * for protecting expensive internal `/api/*` endpoints per workspace/user.
+ *
+ * @param {{
+ *   routeKey: string,
+ *   limitRpm: number,
+ *   windowMs?: number,
+ *   store?: BaseRateLimitStore,
+ * }} options
+ */
+export function createInternalRateLimiter({
+  routeKey,
+  limitRpm,
+  windowMs = DEFAULT_WINDOW_MS,
+  store = rateLimitStore,
+}) {
+  return async function internalRateLimitMiddleware(req, res, next) {
+    try {
+      const limit = Number(limitRpm);
+      if (!Number.isFinite(limit) || limit <= 0) {
+        return next();
+      }
+      const actorKey = req.workspaceId || req.user?.id || req.ip || 'anonymous';
+      const bucketKey = `api:${routeKey}:${actorKey}`;
+      const state = await store.checkAndIncrement(bucketKey, limit, windowMs);
+      res.setHeader('X-RateLimit-Limit', String(state.limit));
+      res.setHeader('X-RateLimit-Remaining', String(state.remaining));
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(state.resetAtMs / 1000)));
+      if (!state.allowed) {
+        res.setHeader('Retry-After', String(state.retryAfterSec));
+        return res.status(429).json({
+          error: 'Too many requests for this endpoint. Please retry shortly.',
+          code: 'RATE_LIMIT_EXCEEDED',
+          retry_after_seconds: state.retryAfterSec,
+        });
+      }
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  };
 }
 
 /**

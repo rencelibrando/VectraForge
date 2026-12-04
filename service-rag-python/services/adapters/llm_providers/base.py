@@ -2,15 +2,46 @@
 
 from __future__ import annotations
 
+import asyncio
+import random
 import re
 import time
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import httpx
 
+from core.config import LLM_CONNECT_TIMEOUT_SECONDS, LLM_PROVIDER_TIMEOUT_SECONDS
 from services.ports.llm import BaseLLMProvider, LLMConnectionConfig, LLMProviderError
-from services.ssrf import SSRFError, create_ssrf_safe_async_client, validate_outbound_url
+from services.ssrf import (
+    DEFAULT_HTTP_LIMITS,
+    SSRFError,
+    SSRFSafeTransport,
+    create_ssrf_safe_async_client,
+    validate_outbound_url,
+    validate_url_syntax_and_scheme,
+)
+
+TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+DEFAULT_LLM_RETRY_DELAYS: Tuple[float, ...] = (0.25, 0.65)
+MAX_RETRY_AFTER_SECS = 1.5
+RETRYABLE_TRANSPORT_EXCEPTIONS = (httpx.ConnectError, httpx.RemoteProtocolError)
+
+
+def compute_retry_backoff(default_delay: float, headers: Optional[httpx.Headers] = None) -> float:
+    """Compute bounded backoff with Retry-After support and jitter."""
+    if headers is not None:
+        retry_after = headers.get("retry-after")
+        if retry_after:
+            try:
+                parsed = float(retry_after.strip())
+                if parsed >= 0:
+                    return min(MAX_RETRY_AFTER_SECS, parsed)
+            except ValueError:
+                pass
+    if default_delay <= 0:
+        return 0.0
+    return min(MAX_RETRY_AFTER_SECS, default_delay + random.uniform(0.0, 0.15))
 
 _VALID_ROLES = frozenset({"system", "user", "assistant"})
 _CONTEXT_LIMIT_HINTS = (
@@ -288,14 +319,90 @@ class BaseHttpLLMProvider(BaseLLMProvider):
         )
         self._validate_ssrf = validate_ssrf
         self._owns_client = http_client is None
+        self._default_timeout = timeout or httpx.Timeout(
+            connect=LLM_CONNECT_TIMEOUT_SECONDS,
+            read=LLM_PROVIDER_TIMEOUT_SECONDS,
+            write=30.0,
+            pool=10.0,
+        )
         self._client = http_client or create_ssrf_safe_async_client(
-            timeout=timeout or httpx.Timeout(120.0, connect=10.0),
+            timeout=self._default_timeout,
+            limits=DEFAULT_HTTP_LIMITS,
             allow_private=allow_private_urls,
             allowed_hosts=self._allowed_internal_hosts,
             transport=transport,
             validate_url_before_send=validate_ssrf,
             block_redirects=True,
         )
+        self._uses_ssrf_transport = isinstance(
+            getattr(self._client, "_transport", None), SSRFSafeTransport
+        )
+
+    def _retry_delays(self) -> Tuple[float, ...]:
+        raw = self.config.request_adapter.get("retry_delays")
+        if isinstance(raw, (list, tuple)):
+            return tuple(max(0.0, float(x)) for x in raw[:3])
+        return DEFAULT_LLM_RETRY_DELAYS
+
+    async def _post_with_retry(
+        self,
+        url: str,
+        *,
+        json_body: Any,
+        headers: Dict[str, str],
+        timeout: Optional[httpx.Timeout] = None,
+        method: str = "POST",
+    ) -> httpx.Response:
+        delays = self._retry_delays()
+        max_attempts = 1 + len(delays)
+        req_timeout = timeout or self._default_timeout
+        response: Optional[httpx.Response] = None
+
+        for attempt in range(max_attempts):
+            try:
+                response = await self._client.request(
+                    method,
+                    url,
+                    json=json_body,
+                    headers=headers,
+                    timeout=req_timeout,
+                )
+            except RETRYABLE_TRANSPORT_EXCEPTIONS as exc:
+                if attempt < len(delays):
+                    delay = compute_retry_backoff(delays[attempt])
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
+            except Exception as exc:
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
+
+            if response.status_code < 300:
+                return response
+
+            if response.status_code in TRANSIENT_HTTP_STATUSES and attempt < len(delays):
+                delay = compute_retry_backoff(delays[attempt], response.headers)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continue
+
+            raise map_http_status_error(
+                response.status_code,
+                response.text,
+                provider=self.config.provider,
+                api_key=self.config.api_key,
+            )
+
+        assert response is not None
+        return response
 
     async def aclose(self) -> None:
         if self._owns_client and not self._client.is_closed:
@@ -305,6 +412,13 @@ class BaseHttpLLMProvider(BaseLLMProvider):
         if not self._validate_ssrf:
             return url.strip()
         try:
+            if self._uses_ssrf_transport:
+                cleaned, _, _, _, _ = validate_url_syntax_and_scheme(
+                    url,
+                    allow_private=self._allow_private_urls,
+                    allowed_hosts=self._allowed_internal_hosts,
+                )
+                return cleaned
             return validate_outbound_url(
                 url,
                 allow_private=self._allow_private_urls,

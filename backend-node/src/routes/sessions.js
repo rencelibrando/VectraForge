@@ -12,29 +12,27 @@ async function enrichSessions(supabase, workspaceId, sessions) {
   const kbIds = [...new Set(sessions.map((s) => s.kb_id).filter(Boolean))];
   const llmIds = [...new Set(sessions.map((s) => s.llm_connection_id).filter(Boolean))];
 
-  const kbMap = new Map();
-  if (kbIds.length > 0) {
-    const { data: kbRows } = await supabase
-      .from('knowledge_bases')
-      .select('id, name, embedding_model_id, embedding_dim')
-      .eq('workspace_id', workspaceId)
-      .in('id', kbIds);
-    for (const row of kbRows || []) {
-      kbMap.set(row.id, row);
-    }
-  }
+  const [kbRows, llmRows] = await Promise.all([
+    kbIds.length > 0
+      ? supabase
+          .from('knowledge_bases')
+          .select('id, name, embedding_model_id, embedding_dim')
+          .eq('workspace_id', workspaceId)
+          .in('id', kbIds)
+          .then((res) => res.data || [])
+      : Promise.resolve([]),
+    llmIds.length > 0
+      ? supabase
+          .from('llm_connections')
+          .select('id, name, provider, model_id')
+          .eq('workspace_id', workspaceId)
+          .in('id', llmIds)
+          .then((res) => res.data || [])
+      : Promise.resolve([]),
+  ]);
 
-  const llmMap = new Map();
-  if (llmIds.length > 0) {
-    const { data: llmRows } = await supabase
-      .from('llm_connections')
-      .select('id, name, provider, model_id')
-      .eq('workspace_id', workspaceId)
-      .in('id', llmIds);
-    for (const row of llmRows || []) {
-      llmMap.set(row.id, row);
-    }
-  }
+  const kbMap = new Map(kbRows.map((row) => [row.id, row]));
+  const llmMap = new Map(llmRows.map((row) => [row.id, row]));
 
   return sessions.map((session) => {
     const kb = session.kb_id ? kbMap.get(session.kb_id) : null;
@@ -77,7 +75,15 @@ router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res) => {
       query = query.eq('llm_connection_id', llmId);
     }
 
-    const { data, error } = await query.order('created_at', { ascending: false });
+    const parsedLimit = Number.parseInt(String(req.query.limit ?? '100'), 10);
+    const safeLimit =
+      Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(200, parsedLimit) : 100;
+    const parsedOffset = Number.parseInt(String(req.query.offset ?? '0'), 10);
+    const safeOffset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+
+    const { data, error } = await query
+      .order('created_at', { ascending: false })
+      .range(safeOffset, safeOffset + safeLimit - 1);
     if (error) throw error;
 
     const enriched = await enrichSessions(req.supabase, req.workspaceId, data || []);
@@ -213,11 +219,18 @@ router.get('/:id/messages', requireAuth, requireWorkspaceRole(null), async (req,
         .json({ error: 'Unauthorized or session not found', code: 'FORBIDDEN' });
     }
 
+    const parsedLimit = Number.parseInt(String(req.query.limit ?? '500'), 10);
+    const safeLimit =
+      Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(1000, parsedLimit) : 500;
+    const parsedOffset = Number.parseInt(String(req.query.offset ?? '0'), 10);
+    const safeOffset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+
     const { data, error } = await req.supabase
       .from('chat_messages')
       .select('id, session_id, role, content, citations, rag_analytics, created_at')
       .eq('session_id', sessionId)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: true })
+      .range(safeOffset, safeOffset + safeLimit - 1);
 
     if (error) throw error;
     return res.json(data || []);

@@ -6,6 +6,7 @@
  */
 
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 
@@ -132,10 +133,20 @@ export async function pipeSseResponse(upstream, req, res) {
   };
   res.on('close', cleanup);
 
-  nodeStream.on('error', () => {
+  try {
+    await pipeline(nodeStream, res);
+  } catch (err) {
+    if (
+      err?.code !== 'ERR_STREAM_PREMATURE_CLOSE' &&
+      err?.code !== 'ECONNRESET' &&
+      err?.name !== 'AbortError'
+    ) {
+      console.warn('[SSE Pipe] Stream ended with error:', err?.message || err);
+    }
     if (!res.writableEnded) {
       res.end();
     }
-  });
-  nodeStream.pipe(res);
+  } finally {
+    res.off('close', cleanup);
+  }
 }

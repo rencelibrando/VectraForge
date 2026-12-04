@@ -71,46 +71,26 @@ async function ensureScopedApiSession({
     throw createHttpError(400, 'session_id must be a valid UUID.', 'INVALID_SESSION_ID');
   }
 
-  const existing = await dbPool.query(
-    `SELECT id, workspace_id, kb_id
-       FROM public.chat_sessions
-      WHERE id = $1::uuid
-      LIMIT 1`,
-    [cleanId]
-  );
-
-  if (existing.rows.length > 0) {
-    const row = existing.rows[0];
-    if (String(row.workspace_id) !== String(workspaceId) || String(row.kb_id) !== String(kbId)) {
-      throw createHttpError(
-        403,
-        'This session_id does not belong to the authorized workspace and Knowledge Base.',
-        'SESSION_ACCESS_DENIED'
-      );
-    }
-    return cleanId;
-  }
-
   const title = (queryPreview || 'API Chat Session').trim().slice(0, 80) || 'API Chat Session';
-  await dbPool.query(
-    `INSERT INTO public.chat_sessions (id, workspace_id, kb_id, llm_connection_id, user_id, title)
-     VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL, $5)
-     ON CONFLICT (id) DO NOTHING`,
+  // Single atomic round-trip: insert if absent (no dead tuple on existing row) and return owner scope
+  const res = await dbPool.query(
+    `WITH ins AS (
+       INSERT INTO public.chat_sessions (id, workspace_id, kb_id, llm_connection_id, user_id, title)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL, $5)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING workspace_id, kb_id
+     )
+     SELECT workspace_id, kb_id FROM ins
+     UNION ALL
+     SELECT workspace_id, kb_id FROM public.chat_sessions WHERE id = $1::uuid
+     LIMIT 1`,
     [cleanId, workspaceId, kbId, llmConnectionId || null, title]
   );
 
-  // Re-verify ownership in case of concurrent insert race
-  const verify = await dbPool.query(
-    `SELECT workspace_id, kb_id
-       FROM public.chat_sessions
-      WHERE id = $1::uuid
-      LIMIT 1`,
-    [cleanId]
-  );
   if (
-    verify.rows.length === 0 ||
-    String(verify.rows[0].workspace_id) !== String(workspaceId) ||
-    String(verify.rows[0].kb_id) !== String(kbId)
+    res.rows.length === 0 ||
+    String(res.rows[0].workspace_id) !== String(workspaceId) ||
+    String(res.rows[0].kb_id) !== String(kbId)
   ) {
     throw createHttpError(
       403,
@@ -146,6 +126,8 @@ router.get(
         kbId: req.params.kbId,
         statusFilter,
         search,
+        limit: req.query.limit,
+        offset: req.query.offset,
         includeInternalFileUrl: false,
       });
       return res.json(payload);
@@ -265,6 +247,12 @@ router.post(
   requireApiKeyScope('retrieve'),
   requireApiKeyKbAccess('kbId'),
   async (req, res, next) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+
     try {
       const body = isPlainObject(req.body) ? req.body : {};
       const kbId = String(req.params.kbId || '').trim();
@@ -304,6 +292,9 @@ router.post(
           'x-api-key-id': req.apiKey.id,
         },
         body: JSON.stringify(forwardBody),
+        signal: controller.signal,
+        timeoutMs: 30000,
+        requestId: req.requestId,
       });
 
       if (!upstream.ok) {
@@ -313,12 +304,17 @@ router.post(
       const data = await upstream.json();
       return res.json(data);
     } catch (err) {
+      if (err?.name === 'AbortError' || res.writableEnded) {
+        return;
+      }
       if (err?.status) return next(err);
       console.error('[v1 Retrieve Error]:', err.message);
       return res.status(503).json({
         error: 'The VectraForge RAG engine is currently unavailable. Please try again shortly.',
         code: 'RAG_SERVICE_UNAVAILABLE',
       });
+    } finally {
+      res.off('close', onClose);
     }
   }
 );
@@ -330,11 +326,12 @@ router.post(
   requireApiKeyKbAccess('kbId'),
   async (req, res, next) => {
     const controller = new AbortController();
-    res.on('close', () => {
+    const onClose = () => {
       if (!res.writableEnded) {
         controller.abort();
       }
-    });
+    };
+    res.on('close', onClose);
 
     try {
       const body = isPlainObject(req.body) ? req.body : {};
@@ -361,8 +358,10 @@ router.post(
         });
       }
 
-      await assertKbInWorkspace(req.workspaceId, kbId);
-      await assertOptionalChatConnection(req.workspaceId, llmConnectionId);
+      await Promise.all([
+        assertKbInWorkspace(req.workspaceId, kbId),
+        assertOptionalChatConnection(req.workspaceId, llmConnectionId),
+      ]);
 
       const scopedSessionId = await ensureScopedApiSession({
         workspaceId: req.workspaceId,
@@ -380,6 +379,7 @@ router.post(
         'x-workspace-id': req.workspaceId,
         'x-kb-id': kbId,
         'x-api-key-id': req.apiKey.id,
+        'x-cancel-on-disconnect': 'true',
       };
       if (llmConnectionId) {
         forwardHeaders['x-llm-connection-id'] = llmConnectionId;
@@ -403,6 +403,8 @@ router.post(
         headers: forwardHeaders,
         body: JSON.stringify(forwardBody),
         signal: controller.signal,
+        timeoutMs: 300000,
+        requestId: req.requestId,
       });
 
       if (!upstream.ok) {
@@ -432,6 +434,8 @@ router.post(
       if (!res.writableEnded) {
         res.end();
       }
+    } finally {
+      res.off('close', onClose);
     }
   }
 );

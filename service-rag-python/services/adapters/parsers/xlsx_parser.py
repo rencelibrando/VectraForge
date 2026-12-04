@@ -51,50 +51,65 @@ class XlsxParser(BaseDocumentParser):
         try:
             for sheet_name in wb.sheetnames:
                 ws = wb[sheet_name]
-                rows: List[List[str]] = []
-                for raw_row in ws.iter_rows(values_only=True):
-                    formatted = [_fmt_cell(c) for c in raw_row]
-                    if any(formatted):
-                        # Trim trailing empty cells for compact tables
-                        while formatted and not formatted[-1]:
-                            formatted.pop()
-                        rows.append(formatted)
+                header: Optional[List[str]] = None
+                batch: List[List[str]] = []
+                data_row_count = 0
 
-                if not rows:
-                    warnings.append(f"Sheet '{sheet_name}' is empty and was skipped.")
-                    continue
-
-                header = rows[0]
-                col_count = max(len(r) for r in rows)
-                header_padded = (header + [""] * col_count)[:col_count]
-                header_line = "| " + " | ".join(header_padded) + " |"
-                sep_line = "| " + " | ".join(["---"] * col_count) + " |"
-
-                data_rows = rows[1:]
-                if not data_rows:
-                    segments.append(
-                        ExtractedSegment(
-                            text=f"## Sheet: {sheet_name}\n\n{header_line}",
-                            metadata={"sheet_name": sheet_name, "row_range": "header"},
-                        )
-                    )
-                    continue
-
-                for start_idx in range(0, len(data_rows), self._rows_per_segment):
-                    batch = data_rows[start_idx : start_idx + self._rows_per_segment]
-                    lines = [f"## Sheet: {sheet_name}", "", header_line, sep_line]
-                    for r in batch:
+                def flush_batch(
+                    sheet: str,
+                    hdr: List[str],
+                    rows_batch: List[List[str]],
+                    start_num: int,
+                ) -> None:
+                    col_count = max(len(hdr), max((len(r) for r in rows_batch), default=0))
+                    header_padded = (hdr + [""] * col_count)[:col_count]
+                    header_line = "| " + " | ".join(header_padded) + " |"
+                    sep_line = "| " + " | ".join(["---"] * col_count) + " |"
+                    lines = [f"## Sheet: {sheet}", "", header_line, sep_line]
+                    for r in rows_batch:
                         padded = (r + [""] * col_count)[:col_count]
                         lines.append("| " + " | ".join(padded) + " |")
-                    row_start = start_idx + 1
-                    row_end = start_idx + len(batch)
+                    row_end = start_num + len(rows_batch) - 1
                     segments.append(
                         ExtractedSegment(
                             text="\n".join(lines),
                             metadata={
-                                "sheet_name": sheet_name,
-                                "row_range": f"{row_start}-{row_end}",
+                                "sheet_name": sheet,
+                                "row_range": f"{start_num}-{row_end}",
                             },
+                        )
+                    )
+
+                for raw_row in ws.iter_rows(values_only=True):
+                    formatted = [_fmt_cell(c) for c in raw_row]
+                    if not any(formatted):
+                        continue
+                    while formatted and not formatted[-1]:
+                        formatted.pop()
+
+                    if header is None:
+                        header = formatted
+                        continue
+
+                    batch.append(formatted)
+                    if len(batch) >= self._rows_per_segment:
+                        flush_batch(sheet_name, header, batch, data_row_count + 1)
+                        data_row_count += len(batch)
+                        batch = []
+
+                if header is None:
+                    warnings.append(f"Sheet '{sheet_name}' is empty and was skipped.")
+                    continue
+
+                if batch:
+                    flush_batch(sheet_name, header, batch, data_row_count + 1)
+                    data_row_count += len(batch)
+                elif data_row_count == 0:
+                    header_line = "| " + " | ".join(header) + " |"
+                    segments.append(
+                        ExtractedSegment(
+                            text=f"## Sheet: {sheet_name}\n\n{header_line}",
+                            metadata={"sheet_name": sheet_name, "row_range": "header"},
                         )
                     )
         finally:

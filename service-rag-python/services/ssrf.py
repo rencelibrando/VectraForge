@@ -2,7 +2,7 @@
 
 Enforces:
 - HTTPS-only scheme in production when ALLOW_PRIVATE_MODEL_URLS=false
-- Full DNS resolution across all A and AAAA records
+- Full DNS resolution across all A and AAAA records (async off-loop in async transports)
 - IPv6-mapped IPv4, 6to4, Teredo, and NAT64 unwrapping
 - Permanent blocking of cloud metadata (169.254.0.0/16, 100.64.0.0/10),
   unspecified, link-local, multicast, and reserved ranges
@@ -14,11 +14,12 @@ Enforces:
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import os
 import socket
 import ssl
-from typing import Iterable, List, Optional, Tuple, Union
+from typing import Any, Iterable, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlparse
 
 import httpcore
@@ -45,6 +46,12 @@ _PRIVATE_OR_LOOPBACK_NETWORKS = (
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fc00::/7"),
+)
+
+DEFAULT_HTTP_LIMITS = httpx.Limits(
+    max_connections=100,
+    max_keepalive_connections=20,
+    keepalive_expiry=30.0,
 )
 
 
@@ -165,14 +172,12 @@ def _check_ip_allowed(
             )
 
 
-def resolve_and_validate_host(
+def _validate_literal_or_prepare_host(
     hostname: str,
-    port: int,
     *,
     allow_private: Optional[bool] = None,
     allowed_hosts: Optional[Iterable[str]] = None,
-) -> List[str]:
-    """Resolve hostname and validate every returned A/AAAA IP against SSRF policy."""
+) -> Tuple[str, bool, set[str], Optional[List[str]]]:
     normalized_host = (hostname or "").strip().lower()
     if not normalized_host or any(ch.isspace() or ord(ch) < 32 for ch in normalized_host):
         raise SSRFError("Outbound hostname is missing or contains invalid characters.")
@@ -187,18 +192,22 @@ def resolve_and_validate_host(
             allow_private=effective_allow,
             allowed_hosts=effective_hosts,
         )
-        return [str(literal_ip)]
+        return normalized_host, effective_allow, effective_hosts, [str(literal_ip)]
     except ValueError as exc:
         if isinstance(exc, SSRFError):
             raise
+        return normalized_host, effective_allow, effective_hosts, None
 
-    try:
-        addr_infos = socket.getaddrinfo(normalized_host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise SSRFError(f"DNS resolution failed for host '{normalized_host}': {exc}") from exc
 
+def _validate_addr_infos(
+    addr_infos: Sequence[Tuple[Any, ...]],
+    *,
+    hostname: str,
+    allow_private: bool,
+    allowed_hosts: set[str],
+) -> List[str]:
     if not addr_infos:
-        raise SSRFError(f"DNS resolution returned no addresses for host '{normalized_host}'.")
+        raise SSRFError(f"DNS resolution returned no addresses for host '{hostname}'.")
 
     resolved_ips: List[str] = []
     seen: set[str] = set()
@@ -207,25 +216,87 @@ def resolve_and_validate_host(
         unwrapped = unwrap_ip(raw_ip)
         _check_ip_allowed(
             unwrapped,
-            hostname=normalized_host,
-            allow_private=effective_allow,
-            allowed_hosts=effective_hosts,
+            hostname=hostname,
+            allow_private=allow_private,
+            allowed_hosts=allowed_hosts,
         )
         ip_str = str(unwrapped)
         if ip_str not in seen:
             seen.add(ip_str)
             resolved_ips.append(ip_str)
-
     return resolved_ips
 
 
-def resolve_and_validate_url(
+def resolve_and_validate_host(
+    hostname: str,
+    port: int,
+    *,
+    allow_private: Optional[bool] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+) -> List[str]:
+    """Resolve hostname synchronously and validate every returned A/AAAA IP."""
+    normalized_host, effective_allow, effective_hosts, literal_ips = (
+        _validate_literal_or_prepare_host(
+            hostname, allow_private=allow_private, allowed_hosts=allowed_hosts
+        )
+    )
+    if literal_ips is not None:
+        return literal_ips
+
+    try:
+        addr_infos = socket.getaddrinfo(normalized_host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise SSRFError(f"DNS resolution failed for host '{normalized_host}': {exc}") from exc
+
+    return _validate_addr_infos(
+        addr_infos,
+        hostname=normalized_host,
+        allow_private=effective_allow,
+        allowed_hosts=effective_hosts,
+    )
+
+
+async def resolve_and_validate_host_async(
+    hostname: str,
+    port: int,
+    *,
+    allow_private: Optional[bool] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+) -> List[str]:
+    """Resolve hostname off the asyncio event loop and validate every returned A/AAAA IP."""
+    normalized_host, effective_allow, effective_hosts, literal_ips = (
+        _validate_literal_or_prepare_host(
+            hostname, allow_private=allow_private, allowed_hosts=allowed_hosts
+        )
+    )
+    if literal_ips is not None:
+        return literal_ips
+
+    try:
+        addr_infos = await asyncio.to_thread(
+            socket.getaddrinfo,
+            normalized_host,
+            port,
+            type=socket.SOCK_STREAM,
+        )
+    except socket.gaierror as exc:
+        raise SSRFError(f"DNS resolution failed for host '{normalized_host}': {exc}") from exc
+
+    return _validate_addr_infos(
+        addr_infos,
+        hostname=normalized_host,
+        allow_private=effective_allow,
+        allowed_hosts=effective_hosts,
+    )
+
+
+def validate_url_syntax_and_scheme(
     url: str,
     *,
     allow_private: Optional[bool] = None,
     allowed_hosts: Optional[Iterable[str]] = None,
-) -> Tuple[str, List[str]]:
-    """Validate an outbound URL and return (normalized_url, resolved_ips)."""
+) -> Tuple[str, str, int, bool, set[str]]:
+    """Validate URL syntax, scheme, credentials, and literal IP rules without blocking DNS."""
     if not isinstance(url, str) or not url.strip():
         raise SSRFError("Outbound URL must be a non-empty string.")
 
@@ -238,7 +309,9 @@ def resolve_and_validate_url(
 
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
-        raise SSRFError(f"Unsupported URL scheme '{scheme or '<none>'}'; only HTTPS/HTTP allowed.")
+        raise SSRFError(
+            f"Unsupported URL scheme '{scheme or '<none>'}'; only HTTPS/HTTP allowed."
+        )
 
     if parsed.username or parsed.password:
         raise SSRFError("Embedded credentials in outbound URLs are not permitted.")
@@ -253,8 +326,44 @@ def resolve_and_validate_url(
                 f"Plaintext HTTP is not permitted for '{hostname}'; use HTTPS."
             )
 
+    # Validate literal IPs immediately (zero network cost)
+    _validate_literal_or_prepare_host(
+        hostname, allow_private=effective_allow, allowed_hosts=effective_hosts
+    )
     port = parsed.port or (443 if scheme == "https" else 80)
+    return cleaned, hostname, port, effective_allow, effective_hosts
+
+
+def resolve_and_validate_url(
+    url: str,
+    *,
+    allow_private: Optional[bool] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+) -> Tuple[str, List[str]]:
+    """Validate an outbound URL synchronously and return (normalized_url, resolved_ips)."""
+    cleaned, hostname, port, effective_allow, effective_hosts = validate_url_syntax_and_scheme(
+        url, allow_private=allow_private, allowed_hosts=allowed_hosts
+    )
     resolved_ips = resolve_and_validate_host(
+        hostname,
+        port,
+        allow_private=effective_allow,
+        allowed_hosts=effective_hosts,
+    )
+    return cleaned, resolved_ips
+
+
+async def resolve_and_validate_url_async(
+    url: str,
+    *,
+    allow_private: Optional[bool] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+) -> Tuple[str, List[str]]:
+    """Validate an outbound URL asynchronously off the event loop."""
+    cleaned, hostname, port, effective_allow, effective_hosts = validate_url_syntax_and_scheme(
+        url, allow_private=allow_private, allowed_hosts=allowed_hosts
+    )
+    resolved_ips = await resolve_and_validate_host_async(
         hostname,
         port,
         allow_private=effective_allow,
@@ -279,12 +388,7 @@ def validate_outbound_url(
 
 
 class SSRFPinnedNetworkBackend(httpcore.AsyncNetworkBackend):
-    """httpcore AsyncNetworkBackend that validates DNS and pins TCP connects to the resolved IP.
-
-    Because httpcore invokes ``connect_tcp(host, port)`` and subsequently invokes
-    ``stream.start_tls(ssl_context, server_hostname=host)``, pinning the TCP dial to
-    the validated IP defeats DNS rebinding without breaking TLS SNI or Host headers.
-    """
+    """httpcore AsyncNetworkBackend that validates DNS off-loop and pins TCP dials to the IP."""
 
     def __init__(
         self,
@@ -305,7 +409,7 @@ class SSRFPinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: Optional[str] = None,
         socket_options: Optional[Iterable[object]] = None,
     ) -> httpcore.AsyncNetworkStream:
-        resolved_ips = resolve_and_validate_host(
+        resolved_ips = await resolve_and_validate_host_async(
             host,
             port,
             allow_private=self._allow_private,
@@ -351,6 +455,7 @@ class SSRFSafeTransport(httpx.AsyncBaseTransport):
         block_redirects: bool = True,
         verify: Union[ssl.SSLContext, str, bool] = True,
         validate_url_before_send: bool = True,
+        limits: Optional[httpx.Limits] = None,
     ) -> None:
         self._allow_private = allow_private
         self._allowed_hosts = list(allowed_hosts) if allowed_hosts is not None else None
@@ -360,24 +465,41 @@ class SSRFSafeTransport(httpx.AsyncBaseTransport):
         if inner_transport is not None:
             self._inner = inner_transport
             self._owns_inner = False
+            self._has_pinned_backend = False
         else:
-            transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False)
+            transport = httpx.AsyncHTTPTransport(
+                verify=verify,
+                trust_env=False,
+                limits=limits or DEFAULT_HTTP_LIMITS,
+            )
             pinned_backend = SSRFPinnedNetworkBackend(
                 allow_private=allow_private,
                 allowed_hosts=self._allowed_hosts,
             )
             if hasattr(transport, "_pool") and hasattr(transport._pool, "_network_backend"):
                 transport._pool._network_backend = pinned_backend
+                self._has_pinned_backend = True
+            else:
+                self._has_pinned_backend = False
             self._inner = transport
             self._owns_inner = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._validate_url_before_send:
-            resolve_and_validate_url(
-                str(request.url),
-                allow_private=self._allow_private,
-                allowed_hosts=self._allowed_hosts,
-            )
+            if self._has_pinned_backend:
+                # Syntax, scheme, credentials, and literal IPs checked here; DNS resolved
+                # once asynchronously inside SSRFPinnedNetworkBackend.connect_tcp on dial.
+                validate_url_syntax_and_scheme(
+                    str(request.url),
+                    allow_private=self._allow_private,
+                    allowed_hosts=self._allowed_hosts,
+                )
+            else:
+                await resolve_and_validate_url_async(
+                    str(request.url),
+                    allow_private=self._allow_private,
+                    allowed_hosts=self._allowed_hosts,
+                )
 
         response = await self._inner.handle_async_request(request)
         if self._block_redirects and 300 <= response.status_code < 400:
@@ -395,6 +517,7 @@ class SSRFSafeTransport(httpx.AsyncBaseTransport):
 def create_ssrf_safe_async_client(
     *,
     timeout: Optional[httpx.Timeout] = None,
+    limits: Optional[httpx.Limits] = None,
     allow_private: Optional[bool] = None,
     allowed_hosts: Optional[Iterable[str]] = None,
     transport: Optional[httpx.AsyncBaseTransport] = None,
@@ -402,16 +525,20 @@ def create_ssrf_safe_async_client(
     block_redirects: bool = True,
 ) -> httpx.AsyncClient:
     """Create an httpx.AsyncClient locked to follow_redirects=False with SSRFSafeTransport."""
+    effective_limits = limits or DEFAULT_HTTP_LIMITS
     safe_transport = SSRFSafeTransport(
         inner_transport=transport,
         allow_private=allow_private,
         allowed_hosts=allowed_hosts,
         block_redirects=block_redirects,
         validate_url_before_send=validate_url_before_send,
+        limits=effective_limits,
     )
     return httpx.AsyncClient(
         transport=safe_transport,
-        timeout=timeout or httpx.Timeout(60.0, connect=10.0),
+        timeout=timeout
+        or httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+        limits=effective_limits,
         follow_redirects=False,
         trust_env=False,
     )

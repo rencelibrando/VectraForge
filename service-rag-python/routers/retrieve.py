@@ -73,12 +73,15 @@ async def retrieve_chunks(
             detail={"code": "MISSING_SCOPE", "error": "workspace_id and kb_id are required."},
         )
 
+    embedding_registry = getattr(request.app.state, "embedding_catalog", None)
+
     try:
         ctx = await load_rag_context(
             workspace_id=workspace_id,
             kb_id=kb_id,
             reranker_override=payload.reranker,
             require_chat_llm=False,
+            embedding_registry=embedding_registry,
         )
     except PipelineInputError as exc:
         raise HTTPException(

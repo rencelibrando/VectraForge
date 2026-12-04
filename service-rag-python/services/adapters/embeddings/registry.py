@@ -1,7 +1,8 @@
-"""Embedding catalog registry loading model specs from PostgreSQL & env config.
+"""Embedding catalog registry loading model specs from PostgreSQL and env config.
 
 Provides:
-- Lookup of ``EmbeddingModelSpec`` entries from ``public.embedding_models``
+- TTL-cached lookup of ``EmbeddingModelSpec`` entries from ``public.embedding_models``
+- Optional caller cursor reuse so callers never check out a nested DB connection
 - Custom embedding ``llm_connections`` spec resolution
 - Offline HuggingFace cache readiness checks (when ``HF_HUB_OFFLINE=1``)
 - Platform-level fallback API key resolution (12-Factor env config)
@@ -10,12 +11,15 @@ Provides:
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from psycopg2 import pool as pg_pool
 from psycopg2.extras import RealDictCursor
 
+from core.config import EMBEDDING_CATALOG_TTL_SECONDS
 from core.db import get_db_connection, run_db
 from schemas.contracts import SUPPORTED_EMBEDDING_DIMS, EmbeddingModelSpec
 
@@ -27,6 +31,22 @@ PLATFORM_API_KEY_ENV_MAP: Dict[str, str] = {
     "jina": "PLATFORM_JINA_API_KEY",
     "mistral": "PLATFORM_MISTRAL_API_KEY",
 }
+
+_SELECT_SPEC_COLUMNS = """
+    SELECT
+        id,
+        provider,
+        model_name,
+        dimensions,
+        max_tokens,
+        deployment_type,
+        query_prefix,
+        passage_prefix,
+        supports_matryoshka,
+        matryoshka_dims,
+        requires_remote_code
+    FROM public.embedding_models
+"""
 
 
 def is_remote_code_allowed() -> bool:
@@ -122,16 +142,33 @@ def _row_to_spec(row: Dict[str, Any]) -> EmbeddingModelSpec:
 
 
 class EmbeddingCatalogRegistry:
-    """Registry backed by ``public.embedding_models`` plus optional in-memory overrides."""
+    """TTL-cached registry backed by ``public.embedding_models`` plus in-memory overrides."""
 
     def __init__(
         self,
         *,
         connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
         initial_specs: Optional[List[EmbeddingModelSpec]] = None,
+        cache_ttl_seconds: Optional[float] = None,
     ) -> None:
         self._pool = connection_pool
         self._overrides: Dict[str, EmbeddingModelSpec] = {}
+        self._cache_ttl = (
+            max(0.0, float(cache_ttl_seconds))
+            if cache_ttl_seconds is not None
+            else max(
+                0.0,
+                float(
+                    os.getenv(
+                        "EMBEDDING_CATALOG_TTL_SECONDS",
+                        str(EMBEDDING_CATALOG_TTL_SECONDS),
+                    )
+                ),
+            )
+        )
+        self._cache_lock = threading.Lock()
+        self._cached_catalog: Optional[Dict[str, EmbeddingModelSpec]] = None
+        self._cache_expires_at: float = 0.0
         if initial_specs:
             for spec in initial_specs:
                 self._overrides[spec.id] = spec
@@ -140,74 +177,83 @@ class EmbeddingCatalogRegistry:
         """Register an in-memory spec override (useful for tests or dynamic extensions)."""
         self._overrides[spec.id] = spec
 
-    def get_spec_sync(self, model_id: str) -> EmbeddingModelSpec:
+    def invalidate_cache(self) -> None:
+        """Clear the in-memory embedding catalog TTL cache."""
+        with self._cache_lock:
+            self._cached_catalog = None
+            self._cache_expires_at = 0.0
+
+    def _get_cached_catalog(self) -> Optional[Dict[str, EmbeddingModelSpec]]:
+        if self._cache_ttl <= 0.0:
+            return None
+        with self._cache_lock:
+            if self._cached_catalog is not None and time.monotonic() < self._cache_expires_at:
+                return self._cached_catalog
+        return None
+
+    def _load_catalog_sync(self, *, cursor: Optional[Any] = None) -> Dict[str, EmbeddingModelSpec]:
+        cached = self._get_cached_catalog()
+        if cached is not None:
+            return cached
+
+        sql = f"{_SELECT_SPEC_COLUMNS} WHERE is_enabled = TRUE ORDER BY deployment_type ASC, display_name ASC"
+        if cursor is not None:
+            cursor.execute(sql)
+            rows = cursor.fetchall()
+        else:
+            with get_db_connection(self._pool) as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(sql)
+                    rows = cur.fetchall()
+                conn.commit()
+
+        catalog = {str(r["id"]): _row_to_spec(dict(r)) for r in rows}
+        if self._cache_ttl > 0.0:
+            with self._cache_lock:
+                self._cached_catalog = catalog
+                self._cache_expires_at = time.monotonic() + self._cache_ttl
+        return catalog
+
+    def get_spec_sync(
+        self, model_id: str, *, cursor: Optional[Any] = None
+    ) -> EmbeddingModelSpec:
+        """Resolve an embedding model spec, reusing TTL cache or an existing DB cursor."""
         key = (model_id or "").strip()
         if not key:
             raise KeyError("Embedding model_id must be non-empty.")
         if key in self._overrides:
             return self._overrides[key]
 
-        sql = """
-            SELECT
-                id,
-                provider,
-                model_name,
-                dimensions,
-                max_tokens,
-                deployment_type,
-                query_prefix,
-                passage_prefix,
-                supports_matryoshka,
-                matryoshka_dims,
-                requires_remote_code
-            FROM public.embedding_models
-            WHERE id = %s
-              AND is_enabled = TRUE
-            LIMIT 1
-        """
-        with get_db_connection(self._pool) as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(sql, (key,))
-                row = cur.fetchone()
-            conn.commit()
-
-        if row is None:
+        catalog = self._load_catalog_sync(cursor=cursor)
+        spec = catalog.get(key)
+        if spec is None:
             raise KeyError(f"Unknown or disabled embedding model '{key}'.")
-        return _row_to_spec(dict(row))
+        return spec
 
     async def get_spec(self, model_id: str) -> EmbeddingModelSpec:
         key = (model_id or "").strip()
         if key in self._overrides:
             return self._overrides[key]
+        cached = self._get_cached_catalog()
+        if cached is not None:
+            spec = cached.get(key)
+            if spec is not None:
+                return spec
+            raise KeyError(f"Unknown or disabled embedding model '{key}'.")
         return await run_db(self.get_spec_sync, key)
 
-    def list_specs_sync(self) -> List[EmbeddingModelSpec]:
-        sql = """
-            SELECT
-                id,
-                provider,
-                model_name,
-                dimensions,
-                max_tokens,
-                deployment_type,
-                query_prefix,
-                passage_prefix,
-                supports_matryoshka,
-                matryoshka_dims,
-                requires_remote_code
-            FROM public.embedding_models
-            WHERE is_enabled = TRUE
-            ORDER BY deployment_type ASC, display_name ASC
-        """
-        with get_db_connection(self._pool) as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(sql)
-                rows = cur.fetchall()
-            conn.commit()
-
-        specs = {str(r["id"]): _row_to_spec(dict(r)) for r in rows}
-        specs.update(self._overrides)
-        return list(specs.values())
+    def list_specs_sync(self, *, cursor: Optional[Any] = None) -> List[EmbeddingModelSpec]:
+        catalog = dict(self._load_catalog_sync(cursor=cursor))
+        catalog.update(self._overrides)
+        return list(catalog.values())
 
     async def list_specs(self) -> List[EmbeddingModelSpec]:
+        cached = self._get_cached_catalog()
+        if cached is not None:
+            merged = dict(cached)
+            merged.update(self._overrides)
+            return list(merged.values())
         return await run_db(self.list_specs_sync)
+
+
+default_embedding_catalog_registry = EmbeddingCatalogRegistry()

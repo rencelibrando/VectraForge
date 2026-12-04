@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 JOB_TTL_SECONDS = 300
 MAX_RETAINED_JOBS = 300
+MAX_EVENTS_PER_JOB = 20000
 PING_INTERVAL_SECONDS = 12.0
 
 
@@ -23,7 +24,9 @@ class StreamJob:
     session_key: str
     user_id: str
     workspace_id: str = ""
+    cancel_on_disconnect: bool = False
     events: List[str] = field(default_factory=list)
+    base_seq: int = 0
     finished_at: Optional[float] = None
     task: Optional[asyncio.Task[Any]] = None
     _cond: asyncio.Condition = field(default_factory=asyncio.Condition)
@@ -32,11 +35,19 @@ class StreamJob:
     def finished(self) -> bool:
         return self.finished_at is not None
 
+    @property
+    def total_published(self) -> int:
+        return self.base_seq + len(self.events)
+
     async def publish(self, chunk: str) -> None:
         if chunk.startswith(":"):
             return
         async with self._cond:
             self.events.append(chunk)
+            if len(self.events) > MAX_EVENTS_PER_JOB:
+                drop = len(self.events) - MAX_EVENTS_PER_JOB
+                del self.events[:drop]
+                self.base_seq += drop
             self._cond.notify_all()
 
     async def publish_event(self, payload: Dict[str, Any]) -> None:
@@ -49,23 +60,38 @@ class StreamJob:
             self._cond.notify_all()
 
     async def subscribe(self, after: int = -1) -> AsyncIterator[str]:
-        cursor = max(after + 1, 0)
-        while True:
-            async with self._cond:
-                if cursor >= len(self.events) and not self.finished:
-                    try:
-                        await asyncio.wait_for(self._cond.wait(), PING_INTERVAL_SECONDS)
-                    except asyncio.TimeoutError:
-                        pass
-                batch, done = self.events[cursor:], self.finished
-            if not batch and not done:
-                yield ": ping\n\n"
-                continue
-            for seq, chunk in enumerate(batch, start=cursor):
-                yield f"id: {seq}\n{chunk}"
-            cursor += len(batch)
-            if done and cursor >= len(self.events):
-                return
+        cursor = max(after + 1, self.base_seq)
+        try:
+            while True:
+                async with self._cond:
+                    if cursor < self.base_seq:
+                        cursor = self.base_seq
+                    rel_idx = cursor - self.base_seq
+                    if rel_idx >= len(self.events) and not self.finished:
+                        try:
+                            await asyncio.wait_for(self._cond.wait(), PING_INTERVAL_SECONDS)
+                        except asyncio.TimeoutError:
+                            pass
+                    if cursor < self.base_seq:
+                        cursor = self.base_seq
+                    rel_idx = cursor - self.base_seq
+                    batch, done = self.events[rel_idx:], self.finished
+                if not batch and not done:
+                    yield ": ping\n\n"
+                    continue
+                for seq, chunk in enumerate(batch, start=cursor):
+                    yield f"id: {seq}\n{chunk}"
+                cursor += len(batch)
+                if done and cursor >= self.total_published:
+                    return
+        finally:
+            if (
+                self.cancel_on_disconnect
+                and not self.finished
+                and self.task is not None
+                and not self.task.done()
+            ):
+                self.task.cancel()
 
 
 class BaseStreamJobStore(ABC):
@@ -78,6 +104,7 @@ class BaseStreamJobStore(ABC):
         user_id: str,
         *,
         workspace_id: str = "",
+        cancel_on_disconnect: bool = False,
     ) -> StreamJob:
         ...
 
@@ -131,10 +158,25 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
     def __init__(self) -> None:
         self._jobs: Dict[str, StreamJob] = {}
         self._by_session: Dict[str, str] = {}
+        self._last_prune: float = 0.0
 
     @staticmethod
     def _scoped_session_key(session_key: str, workspace_id: str) -> str:
         return f"{workspace_id}:{session_key}" if workspace_id else session_key
+
+    def _maybe_prune(self) -> None:
+        now = time.monotonic()
+        if now - self._last_prune >= 30.0 or len(self._jobs) > MAX_RETAINED_JOBS:
+            self._prune()
+
+    def stats(self) -> Dict[str, int]:
+        """Return active and retained stream job counts for saturation telemetry."""
+        self._maybe_prune()
+        active = sum(1 for j in self._jobs.values() if not j.finished)
+        return {
+            "active_jobs": active,
+            "retained_jobs": len(self._jobs),
+        }
 
     def create(
         self,
@@ -142,6 +184,7 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
         user_id: str,
         *,
         workspace_id: str = "",
+        cancel_on_disconnect: bool = False,
     ) -> StreamJob:
         self._prune()
         scoped_key = self._scoped_session_key(session_key, workspace_id)
@@ -150,6 +193,7 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
             session_key=scoped_key,
             user_id=user_id,
             workspace_id=workspace_id,
+            cancel_on_disconnect=cancel_on_disconnect,
         )
         self._jobs[job.job_id] = job
         self._by_session[scoped_key] = job.job_id
@@ -162,6 +206,7 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
         *,
         workspace_id: str = "",
     ) -> Optional[StreamJob]:
+        self._maybe_prune()
         job = self._jobs.get(job_id)
         if not job:
             return None
@@ -176,6 +221,7 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
         *,
         workspace_id: str = "",
     ) -> Optional[StreamJob]:
+        self._maybe_prune()
         scoped_key = self._scoped_session_key(session_key, workspace_id)
         job = self._jobs.get(self._by_session.get(scoped_key, ""))
         if not job or job.finished:
@@ -186,6 +232,7 @@ class InMemoryStreamJobStore(BaseStreamJobStore):
 
     def _prune(self) -> None:
         now = time.monotonic()
+        self._last_prune = now
         finished = sorted(
             (j for j in self._jobs.values() if j.finished and j.finished_at is not None),
             key=lambda j: j.finished_at or 0.0,

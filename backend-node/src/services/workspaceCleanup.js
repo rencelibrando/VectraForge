@@ -4,17 +4,24 @@ import { dbPool } from './db.js';
 const DOCUMENTS_BUCKET = 'documents';
 const STORAGE_REMOVE_BATCH_SIZE = 100;
 
+let cachedStorageAdmin = null;
+let cachedStorageAdminKey = '';
+
 export function getSupabaseStorageAdmin() {
-  return createClient(
-    process.env.SUPABASE_URL || 'http://localhost:54421',
-    process.env.SUPABASE_SERVICE_ROLE_KEY || 'dummy',
-    {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    }
-  );
+  const url = process.env.SUPABASE_URL || 'http://localhost:54421';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || 'dummy';
+  const cacheKey = `${url}|${serviceKey}`;
+  if (cachedStorageAdmin && cachedStorageAdminKey === cacheKey) {
+    return cachedStorageAdmin;
+  }
+  cachedStorageAdmin = createClient(url, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+  cachedStorageAdminKey = cacheKey;
+  return cachedStorageAdmin;
 }
 
 /**

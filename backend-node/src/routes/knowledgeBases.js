@@ -2,10 +2,16 @@ import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { purgeKnowledgeBaseStorageBlobs } from '../services/workspaceCleanup.js';
-import { ragFetch } from '../utils/ragClient.js';
+import { nudgeIngestionWorker } from '../utils/ragClient.js';
 
 const router = express.Router();
+
+const reindexRateLimiter = createInternalRateLimiter({
+  routeKey: 'kb-reindex',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_REINDEX_RPM || '10', 10) || 10,
+});
 
 export const SUPPORTED_EMBEDDING_DIMS = new Set([384, 512, 768, 1024, 1536, 3072]);
 export const CHUNKING_STRATEGIES = new Set(['recursive', 'heading', 'sentence', 'fixed_words']);
@@ -587,7 +593,7 @@ const KB_SELECT_SQL = `
     COALESCE(doc_stats.ready_document_count, 0)::int AS ready_document_count,
     COALESCE(doc_stats.processing_document_count, 0)::int AS processing_document_count,
     COALESCE(doc_stats.error_document_count, 0)::int AS error_document_count,
-    COALESCE(chunk_stats.chunk_count, 0)::int AS chunk_count
+    COALESCE(doc_stats.chunk_count, 0)::int AS chunk_count
   FROM public.knowledge_bases kb
   JOIN public.embedding_models em ON em.id = kb.embedding_model_id
   LEFT JOIN LATERAL (
@@ -595,18 +601,12 @@ const KB_SELECT_SQL = `
       COUNT(*)::int AS document_count,
       COUNT(*) FILTER (WHERE d.status = 'ready')::int AS ready_document_count,
       COUNT(*) FILTER (WHERE d.status IN ('queued', 'extracting', 'chunking', 'embedding'))::int AS processing_document_count,
-      COUNT(*) FILTER (WHERE d.status = 'error')::int AS error_document_count
+      COUNT(*) FILTER (WHERE d.status = 'error')::int AS error_document_count,
+      COALESCE(SUM(d.chunk_count) FILTER (WHERE d.status = 'ready'), 0)::int AS chunk_count
     FROM public.kb_documents d
     WHERE d.kb_id = kb.id
       AND d.workspace_id = kb.workspace_id
   ) doc_stats ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT COUNT(*)::int AS chunk_count
-    FROM public.document_chunks c
-    WHERE c.kb_id = kb.id
-      AND c.workspace_id = kb.workspace_id
-      AND c.index_version = kb.active_index_version
-  ) chunk_stats ON TRUE
 `;
 
 // GET /api/kbs: List all Knowledge Bases in the active workspace
@@ -1019,6 +1019,7 @@ router.post(
   '/:kbId/reindex',
   requireAuth,
   requireWorkspaceRole(['owner', 'admin', 'editor']),
+  reindexRateLimiter,
   async (req, res, next) => {
     try {
       const kbId = String(req.params.kbId || '').trim();
@@ -1123,7 +1124,7 @@ router.post(
       }
 
       // Best-effort nudge so worker picks up immediately
-      ragFetch('/jobs/nudge', { method: 'POST' }).catch(() => {});
+      nudgeIngestionWorker(req.requestId);
 
       return res.status(202).json({
         job_id: jobId,

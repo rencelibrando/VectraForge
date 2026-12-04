@@ -12,6 +12,24 @@ import { AUTH_STORAGE_KEYS } from "@/lib/auth-storage";
 import type { ApiErrorPayload } from "@/types/rag-contracts";
 
 let activeWorkspaceIdMemory: string | null = null;
+let activeAccessTokenMemory: string | null = null;
+let activeUserIdMemory: string | undefined;
+
+/**
+ * Syncs the current Supabase access token from AuthProvider into memory so API
+ * calls skip redundant `supabase.auth.getSession()` lookups on every request.
+ */
+export function setActiveAccessToken(
+  token: string | null,
+  userId?: string | null
+): void {
+  activeAccessTokenMemory = token && token.trim() ? token.trim() : null;
+  activeUserIdMemory = userId && userId.trim() ? userId.trim() : undefined;
+}
+
+export function getActiveAccessToken(): string | null {
+  return activeAccessTokenMemory;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -81,8 +99,8 @@ export interface ApiFetchOptions extends Omit<RequestInit, "body"> {
 async function buildRequestHeaders(options: ApiFetchOptions): Promise<Headers> {
   const headers = new Headers(options.headers);
 
-  let sessionToken = options.token ?? null;
-  let sessionUserId: string | undefined;
+  let sessionToken = options.token ?? activeAccessTokenMemory;
+  let sessionUserId: string | undefined = activeUserIdMemory;
 
   if (!options.skipAuth) {
     if (!sessionToken) {
@@ -91,6 +109,10 @@ async function buildRequestHeaders(options: ApiFetchOptions): Promise<Headers> {
       } = await supabase.auth.getSession();
       sessionToken = session?.access_token ?? null;
       sessionUserId = session?.user?.id;
+      if (sessionToken) {
+        activeAccessTokenMemory = sessionToken;
+        activeUserIdMemory = sessionUserId;
+      }
     }
     if (sessionToken && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${sessionToken}`);

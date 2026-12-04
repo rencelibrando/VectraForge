@@ -87,9 +87,9 @@ class HeadingChunker(BaseChunker):
                 prefix = f"## {heading}\n\n" if heading and not body.startswith("#") else ""
                 prefix_tokens = count_tokens(prefix) if prefix else 0
 
-                # Reserve budget for heading prefix while ensuring positive body budget
-                if prefix and prefix_tokens < chunk_size - 8:
-                    body_budget = chunk_size - prefix_tokens
+                # Reserve budget for heading prefix plus small BPE join margin
+                if prefix and prefix_tokens + 2 < chunk_size - 8:
+                    body_budget = chunk_size - prefix_tokens - 2
                     body_overlap = min(chunk_overlap, max(0, body_budget - 1))
                 else:
                     prefix = ""
@@ -98,10 +98,11 @@ class HeadingChunker(BaseChunker):
 
                 units = _split_atomic_units(body, body_budget, DEFAULT_SEPARATORS)
                 pieces = _pack_units_with_overlap(units, body_budget, body_overlap)
-                for piece in pieces:
+                for piece, piece_tokens in pieces:
                     full_chunk = f"{prefix}{piece}".strip() if prefix else piece.strip()
                     if not full_chunk:
                         continue
+                    known_tokens = count_tokens(full_chunk) if prefix else piece_tokens
                     results.append(
                         build_document_chunk(
                             doc=doc,
@@ -111,6 +112,7 @@ class HeadingChunker(BaseChunker):
                             index_version=index_version,
                             embedding_model_id=embedding_model_id,
                             embedding_dim=embedding_dim,
+                            token_count=known_tokens,
                         )
                     )
                     chunk_idx += 1

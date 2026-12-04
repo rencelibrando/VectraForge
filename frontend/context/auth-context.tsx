@@ -6,10 +6,12 @@ import React, {
   useEffect,
   useState,
   useCallback,
+  useMemo,
   useRef,
   ReactNode,
 } from "react";
 import { User, Session } from "@supabase/supabase-js";
+import { setActiveAccessToken } from "@/lib/api-client";
 import { supabase, getValidSession, signOutUser } from "@/lib/supabase";
 import {
   recordSessionLogin,
@@ -65,15 +67,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [logoutReason, setLogoutReason] = useState<string | null>(null);
-  const periodicCheckRef = useRef<NodeJS.Timeout | null>(null);
-  const heartbeatRef = useRef<NodeJS.Timeout | null>(null);
+  const periodicCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const heartbeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  const heartbeatDelayRef = useRef<number>(30_000);
 
-  // Send lightweight presence heartbeat to backend
-  const sendHeartbeat = useCallback(async (token?: string, statusText = "Active") => {
-    const activeToken = token || session?.access_token;
-    if (!activeToken) return;
+  const syncSessionState = useCallback((nextSession: Session | null, nextUser: User | null) => {
+    const nextToken = nextSession?.access_token ?? null;
+    accessTokenRef.current = nextToken;
+    setActiveAccessToken(nextToken, nextUser?.id ?? null);
+    setSession(nextSession);
+    setUser(nextUser);
+  }, []);
+
+  // Send lightweight presence heartbeat to backend using ref token (stable identity)
+  const sendHeartbeat = useCallback(async (token?: string, statusText = "Active"): Promise<boolean> => {
+    const activeToken = token || accessTokenRef.current;
+    if (!activeToken) return false;
     try {
-      await fetch(apiUrl("/api/system/heartbeat"), {
+      const resp = await fetch(apiUrl("/api/system/heartbeat"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -81,117 +93,137 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
         body: JSON.stringify({ status: statusText }),
       });
-    } catch (_) {
-      // Non-critical background telemetry
+      return resp.ok;
+    } catch {
+      return false;
     }
-  }, [session?.access_token]);
+  }, []);
 
-  // Initialize session state on mount
-  const initAuth = useCallback(async () => {
-    try {
-      const reason = consumeLogoutReason();
-      if (reason) setLogoutReason(reason);
+  useEffect(() => {
+    let mounted = true;
 
-      if (isSessionExpired()) {
-        await signOutUser("Your 15-day session lifetime has expired. Please sign in again.");
-        setUser(null);
-        setSession(null);
-        setIsLoading(false);
-        return;
+    const initAuth = async () => {
+      try {
+        const reason = consumeLogoutReason();
+        if (reason && mounted) setLogoutReason(reason);
+
+        if (isSessionExpired()) {
+          await signOutUser("Your 15-day session lifetime has expired. Please sign in again.");
+          if (mounted) {
+            syncSessionState(null, null);
+            setIsLoading(false);
+          }
+          return;
+        }
+
+        const activeSession = await getValidSession();
+        if (!mounted) return;
+        if (activeSession) {
+          if (!activeSession.user.email_confirmed_at) {
+            await signOutUser("Please verify your email address to continue.");
+            if (mounted) {
+              syncSessionState(null, null);
+              setIsLoading(false);
+            }
+            return;
+          }
+          syncSessionState(activeSession, activeSession.user);
+          void sendHeartbeat(activeSession.access_token, "Active");
+        } else {
+          syncSessionState(null, null);
+        }
+      } catch (err) {
+        console.error("[AuthProvider] Auth initialization error:", err);
+        if (mounted) syncSessionState(null, null);
+      } finally {
+        if (mounted) setIsLoading(false);
       }
+    };
 
-      const activeSession = await getValidSession();
-      if (activeSession) {
-        if (!activeSession.user.email_confirmed_at) {
+    void initAuth();
+
+    // Listen to Supabase auth state changes (sign-in, token refresh, cross-tab sign-out)
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+      if (!mounted) return;
+      if (event === "SIGNED_OUT" || !newSession) {
+        syncSessionState(null, null);
+        clearAllAuthStorage();
+      } else if (
+        event === "SIGNED_IN" ||
+        event === "TOKEN_REFRESHED" ||
+        event === "USER_UPDATED"
+      ) {
+        if (!newSession.user.email_confirmed_at) {
           await signOutUser("Please verify your email address to continue.");
-          setSession(null);
-          setUser(null);
+          syncSessionState(null, null);
           setIsLoading(false);
           return;
         }
-        setSession(activeSession);
-        setUser(activeSession.user);
-        sendHeartbeat(activeSession.access_token, "Active");
-      } else {
-        setSession(null);
-        setUser(null);
-      }
-    } catch (err) {
-      console.error("[AuthProvider] Auth initialization error:", err);
-      setSession(null);
-      setUser(null);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [sendHeartbeat]);
-
-  useEffect(() => {
-    initAuth();
-
-    // Listen to Supabase auth state changes (sign-in, token refresh, cross-tab sign-out)
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, newSession) => {
-        if (event === "SIGNED_OUT" || !newSession) {
-          setSession(null);
-          setUser(null);
-          clearAllAuthStorage();
-        } else if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "USER_UPDATED") {
-          if (!newSession.user.email_confirmed_at) {
-            await signOutUser("Please verify your email address to continue.");
-            setSession(null);
-            setUser(null);
-            setIsLoading(false);
-            return;
-          }
-          if (isSessionExpired()) {
-            await signOutUser("Your 15-day session has expired.");
-            setSession(null);
-            setUser(null);
-            return;
-          }
-          setSession(newSession);
-          setUser(newSession.user);
-          updateSessionActivity();
-          sendHeartbeat(newSession.access_token, "Active");
+        if (isSessionExpired()) {
+          await signOutUser("Your 15-day session has expired.");
+          syncSessionState(null, null);
+          return;
         }
-        setIsLoading(false);
+        syncSessionState(newSession, newSession.user);
+        updateSessionActivity();
+        if (document.visibilityState === "visible") {
+          void sendHeartbeat(newSession.access_token, "Active");
+        }
       }
-    );
+      setIsLoading(false);
+    });
 
     // Periodic check (every 5 minutes) to verify 15-day expiration window and active state
     periodicCheckRef.current = setInterval(() => {
       if (isSessionExpired()) {
-        signOutUser("Your 15-day session has expired.");
-        setSession(null);
-        setUser(null);
+        void signOutUser("Your 15-day session has expired.");
+        syncSessionState(null, null);
       } else {
         updateSessionActivity();
       }
     }, 5 * 60 * 1000);
 
-    // Live heartbeat every 30 seconds for active presence monitoring
-    heartbeatRef.current = setInterval(() => {
-      if (session?.access_token) {
-        sendHeartbeat(session.access_token, document.visibilityState === "visible" ? "Active" : "Background");
-      }
-    }, 30 * 1000);
+    // Visibility-aware heartbeat with error backoff (pauses while tab is hidden)
+    const scheduleNextHeartbeat = (delayMs: number) => {
+      if (!mounted) return;
+      if (heartbeatTimerRef.current) clearTimeout(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = setTimeout(async () => {
+        if (!mounted) return;
+        if (document.visibilityState !== "visible" || !accessTokenRef.current) {
+          scheduleNextHeartbeat(30_000);
+          return;
+        }
+        const ok = await sendHeartbeat(accessTokenRef.current, "Active");
+        heartbeatDelayRef.current = ok
+          ? 30_000
+          : Math.min(120_000, heartbeatDelayRef.current * 2);
+        scheduleNextHeartbeat(heartbeatDelayRef.current);
+      }, delayMs);
+    };
+
+    scheduleNextHeartbeat(30_000);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && session?.access_token) {
-        sendHeartbeat(session.access_token, "Active");
+      if (document.visibilityState === "visible" && accessTokenRef.current) {
+        heartbeatDelayRef.current = 30_000;
+        void sendHeartbeat(accessTokenRef.current, "Active");
+        scheduleNextHeartbeat(30_000);
       }
     };
-    window.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      mounted = false;
       subscription.unsubscribe();
-      window.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (periodicCheckRef.current) clearInterval(periodicCheckRef.current);
-      if (heartbeatRef.current) clearInterval(heartbeatRef.current);
+      if (heartbeatTimerRef.current) clearTimeout(heartbeatTimerRef.current);
     };
-  }, [initAuth, sendHeartbeat, session?.access_token]);
+  }, [sendHeartbeat, syncSessionState]);
 
-  const signIn = async (email: string, password: string, rememberMe = true): Promise<AuthResult> => {
+  const signIn = useCallback(async (email: string, password: string, rememberMe = true): Promise<AuthResult> => {
     // Check brute-force lockout
     const lockoutSecs = getRemainingLockoutSeconds();
     if (lockoutSecs > 0) {
@@ -246,8 +278,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resetThrottleState();
       recordSessionLogin(cleanEmail, rememberMe);
 
-      setSession(data.session);
-      setUser(data.user);
+      syncSessionState(data.session, data.user);
       setLogoutReason(null);
 
       // Pre-seed clean profile cache strictly bound to this authenticated user
@@ -280,9 +311,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         kind: mapped.kind,
       };
     }
-  };
+  }, [syncSessionState]);
 
-  const signUp = async (payload: {
+  const signUp = useCallback(async (payload: {
     email: string;
     password: string;
     fullName: string;
@@ -317,8 +348,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (data.session) {
         resetThrottleState();
         recordSessionLogin(cleanEmail, true);
-        setSession(data.session);
-        setUser(data.user);
+        syncSessionState(data.session, data.user);
 
         // Sync backend profile record
         try {
@@ -359,47 +389,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         sessionCreated: false,
       };
     }
-  };
+  }, [syncSessionState]);
 
-  const signOut = async (reason?: string) => {
+  const signOut = useCallback(async (reason?: string) => {
     setIsLoading(true);
     try {
-      if (session?.access_token) {
+      const currentToken = accessTokenRef.current;
+      if (currentToken) {
         fetch(apiUrl("/api/system/offline"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${currentToken}`,
           },
           keepalive: true,
-        }).catch(() => { });
+        }).catch(() => {});
       }
-    } catch (_) { }
+    } catch {}
     await signOutUser(reason);
-    setSession(null);
-    setUser(null);
+    syncSessionState(null, null);
     if (reason) setLogoutReason(reason);
     setIsLoading(false);
-  };
+  }, [syncSessionState]);
 
-  const refreshSession = async (): Promise<Session | null> => {
+  const refreshSession = useCallback(async (): Promise<Session | null> => {
     const valid = await getValidSession();
     if (valid) {
-      setSession(valid);
-      setUser(valid.user);
+      syncSessionState(valid, valid.user);
       return valid;
     }
-    setSession(null);
-    setUser(null);
+    syncSessionState(null, null);
     return null;
-  };
+  }, [syncSessionState]);
 
-  const verifyOtp = async (email: string, token: string): Promise<AuthResult> => {
+  const verifyOtp = useCallback(async (email: string, token: string): Promise<AuthResult> => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const cleanToken = token.trim();
 
-      const { data, error } = await supabase.auth.verifyOtp({
+      const { error } = await supabase.auth.verifyOtp({
         email: cleanEmail,
         token: cleanToken,
         type: "signup",
@@ -417,10 +445,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Enforce manual sign-in policy: purge newly issued session
       try {
         await supabase.auth.signOut();
-      } catch (_) { }
+      } catch {}
       clearAllAuthStorage();
-      setSession(null);
-      setUser(null);
+      syncSessionState(null, null);
 
       return { success: true };
     } catch (err: unknown) {
@@ -431,9 +458,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         kind: mapped.kind,
       };
     }
-  };
+  }, [syncSessionState]);
 
-  const resendVerificationOtp = async (email: string): Promise<AuthResult> => {
+  const resendVerificationOtp = useCallback(async (email: string): Promise<AuthResult> => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const { error } = await supabase.auth.resend({
@@ -466,22 +493,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         kind: mapped.kind,
       };
     }
-  };
+  }, []);
 
-  const value: AuthContextType = {
-    user,
-    session,
-    token: session?.access_token || null,
-    isLoading,
-    isAuthenticated: !!session && !!user,
-    logoutReason,
-    signIn,
-    signUp,
-    signOut,
-    refreshSession,
-    verifyOtp,
-    resendVerificationOtp,
-  };
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user,
+      session,
+      token: session?.access_token || null,
+      isLoading,
+      isAuthenticated: !!session && !!user,
+      logoutReason,
+      signIn,
+      signUp,
+      signOut,
+      refreshSession,
+      verifyOtp,
+      resendVerificationOtp,
+    }),
+    [
+      user,
+      session,
+      isLoading,
+      logoutReason,
+      signIn,
+      signUp,
+      signOut,
+      refreshSession,
+      verifyOtp,
+      resendVerificationOtp,
+    ]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

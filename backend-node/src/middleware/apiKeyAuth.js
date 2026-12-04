@@ -28,6 +28,107 @@ const MIN_RAW_KEY_LENGTH = API_KEY_PREFIX.length + 16;
 const MAX_RAW_KEY_LENGTH = 160;
 const RAW_KEY_PATTERN = /^rag_sk_live_[A-Za-z0-9_-]+$/;
 const DEFAULT_WINDOW_MS = 60_000;
+const MAX_API_KEY_CACHE_ENTRIES = 1000;
+const MAX_LAST_USED_TRACK_ENTRIES = 2000;
+
+const apiKeyCache = new Map();
+const lastUsedWriteTimestamps = new Map();
+
+function getAuthCacheTtlMs() {
+  const raw = process.env.AUTH_CACHE_TTL_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 15000;
+  }
+  const parsed = Number.parseInt(String(raw), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 15000;
+}
+
+function getLastUsedThrottleMs() {
+  const raw = process.env.API_KEY_LAST_USED_THROTTLE_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 60000;
+  }
+  const parsed = Number.parseInt(String(raw), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 60000;
+}
+
+function getCachedApiKeyRow(keyHash, now) {
+  const ttl = getAuthCacheTtlMs();
+  if (ttl <= 0) return null;
+  const entry = apiKeyCache.get(keyHash);
+  if (!entry) return null;
+  if (now > entry.expiresAt) {
+    apiKeyCache.delete(keyHash);
+    return null;
+  }
+  apiKeyCache.delete(keyHash);
+  apiKeyCache.set(keyHash, entry);
+  return entry.row;
+}
+
+function setCachedApiKeyRow(keyHash, row, now) {
+  const ttl = getAuthCacheTtlMs();
+  if (ttl <= 0) return;
+  if (apiKeyCache.has(keyHash)) {
+    apiKeyCache.delete(keyHash);
+  } else if (apiKeyCache.size >= MAX_API_KEY_CACHE_ENTRIES) {
+    for (const [k, v] of apiKeyCache.entries()) {
+      if (now > v.expiresAt) apiKeyCache.delete(k);
+    }
+    while (apiKeyCache.size >= MAX_API_KEY_CACHE_ENTRIES) {
+      const oldestKey = apiKeyCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      apiKeyCache.delete(oldestKey);
+    }
+  }
+  apiKeyCache.set(keyHash, { row, expiresAt: now + ttl });
+}
+
+/**
+ * Synchronously evict cached API key records upon revocation or workspace deletion.
+ *
+ * @param {{ id?: string, keyHash?: string, workspaceId?: string }} [target]
+ */
+export function invalidateApiKeyCache({ id, keyHash, workspaceId } = {}) {
+  if (!id && !keyHash && !workspaceId) {
+    apiKeyCache.clear();
+    lastUsedWriteTimestamps.clear();
+    return;
+  }
+  if (keyHash) {
+    apiKeyCache.delete(keyHash);
+  }
+  if (id || workspaceId) {
+    for (const [hash, entry] of apiKeyCache.entries()) {
+      if (
+        (id && String(entry.row?.id) === String(id)) ||
+        (workspaceId && String(entry.row?.workspace_id) === String(workspaceId))
+      ) {
+        apiKeyCache.delete(hash);
+      }
+    }
+  }
+  if (id) {
+    lastUsedWriteTimestamps.delete(String(id));
+  }
+}
+
+function shouldWriteLastUsed(keyId, now, throttleMs) {
+  if (throttleMs <= 0) return true;
+  const idStr = String(keyId);
+  const lastWrite = lastUsedWriteTimestamps.get(idStr);
+  if (lastWrite !== undefined && now - lastWrite < throttleMs) {
+    return false;
+  }
+  if (lastUsedWriteTimestamps.has(idStr)) {
+    lastUsedWriteTimestamps.delete(idStr);
+  } else if (lastUsedWriteTimestamps.size >= MAX_LAST_USED_TRACK_ENTRIES) {
+    const oldestKey = lastUsedWriteTimestamps.keys().next().value;
+    if (oldestKey !== undefined) lastUsedWriteTimestamps.delete(oldestKey);
+  }
+  lastUsedWriteTimestamps.set(idStr, now);
+  return true;
+}
 
 /**
  * Compute the lowercase SHA-256 hex digest of a raw API key.
@@ -94,13 +195,19 @@ export function isValidApiKeyScope(scope) {
 export function createApiKeyAuthMiddleware(options = {}) {
   const store = options.store || rateLimitStore;
   const pool = options.pool || dbPool;
+  const useGlobalCache = options.useCache !== undefined ? Boolean(options.useCache) : pool === dbPool;
   const nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
   const windowMs =
     Number.isFinite(Number(options.windowMs)) && Number(options.windowMs) > 0
       ? Number(options.windowMs)
       : DEFAULT_WINDOW_MS;
+  const throttleMsOverride =
+    options.lastUsedThrottleMs !== undefined ? Number(options.lastUsedThrottleMs) : null;
 
   return async function authenticateApiKey(req, res, next) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+
     try {
       const rawToken = extractBearerApiKey(req);
       if (!rawToken) {
@@ -121,33 +228,47 @@ export function createApiKeyAuthMiddleware(options = {}) {
         });
       }
 
+      const now = nowFn();
       const computedHash = hashApiKey(rawToken);
-      const { rows } = await pool.query(
-        `SELECT
-           id,
-           workspace_id,
-           name,
-           key_prefix,
-           key_hash,
-           allowed_kb_ids,
-           scopes,
-           rate_limit_rpm,
-           expires_at,
-           revoked_at
-         FROM public.api_keys
-         WHERE key_hash = $1
-         LIMIT 1`,
-        [computedHash]
-      );
+      let keyRow = useGlobalCache ? getCachedApiKeyRow(computedHash, now) : null;
 
-      if (rows.length === 0 || !safeHashEquals(String(rows[0].key_hash || ''), computedHash)) {
+      if (!keyRow) {
+        const { rows } = await pool.query(
+          `SELECT
+             id,
+             workspace_id,
+             name,
+             key_prefix,
+             key_hash,
+             allowed_kb_ids,
+             scopes,
+             rate_limit_rpm,
+             expires_at,
+             revoked_at
+           FROM public.api_keys
+           WHERE key_hash = $1
+           LIMIT 1`,
+          [computedHash]
+        );
+
+        if (rows.length === 0 || !safeHashEquals(String(rows[0].key_hash || ''), computedHash)) {
+          return res.status(401).json({
+            error: 'Invalid API key.',
+            code: 'INVALID_API_KEY',
+          });
+        }
+
+        keyRow = rows[0];
+        if (useGlobalCache && !keyRow.revoked_at) {
+          setCachedApiKeyRow(computedHash, keyRow, now);
+        }
+      } else if (!safeHashEquals(String(keyRow.key_hash || ''), computedHash)) {
         return res.status(401).json({
           error: 'Invalid API key.',
           code: 'INVALID_API_KEY',
         });
       }
 
-      const keyRow = rows[0];
       if (keyRow.revoked_at) {
         return res.status(401).json({
           error: 'API key has been revoked.',
@@ -155,7 +276,7 @@ export function createApiKeyAuthMiddleware(options = {}) {
         });
       }
 
-      if (keyRow.expires_at && new Date(keyRow.expires_at).getTime() <= nowFn()) {
+      if (keyRow.expires_at && new Date(keyRow.expires_at).getTime() <= now) {
         return res.status(401).json({
           error: 'API key has expired.',
           code: 'API_KEY_EXPIRED',
@@ -194,10 +315,14 @@ export function createApiKeyAuthMiddleware(options = {}) {
         rate_limit_rpm: rateLimitRpm,
       };
 
-      // Non-blocking audit timestamp update
-      pool
-        .query(`UPDATE public.api_keys SET last_used_at = NOW() WHERE id = $1::uuid`, [keyRow.id])
-        .catch(() => {});
+      // Throttled non-blocking audit timestamp update (default once per 60s per key ID)
+      const effectiveThrottle =
+        throttleMsOverride !== null ? throttleMsOverride : getLastUsedThrottleMs();
+      if (shouldWriteLastUsed(keyRow.id, now, effectiveThrottle)) {
+        pool
+          .query(`UPDATE public.api_keys SET last_used_at = NOW() WHERE id = $1::uuid`, [keyRow.id])
+          .catch(() => {});
+      }
 
       return next();
     } catch (err) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -33,12 +34,33 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { DashboardAnalyticsSection } from "@/components/analytics/dashboard-analytics-section";
+import { Skeleton } from "@/components/ui/skeleton";
 import type {
   AnalyticsDays,
   AnalyticsSource,
   WorkspaceAnalyticsOverviewResponse,
 } from "@/components/analytics/analytics-types";
+
+const DashboardAnalyticsSection = dynamic(
+  () =>
+    import("@/components/analytics/dashboard-analytics-section").then(
+      (mod) => mod.DashboardAnalyticsSection
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
+        <CardContent className="p-5 space-y-4">
+          <Skeleton className="h-5 w-48 rounded-md" />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Skeleton className="h-56 w-full rounded-xl" />
+            <Skeleton className="h-56 w-full rounded-xl" />
+          </div>
+        </CardContent>
+      </Card>
+    ),
+  }
+);
 
 function getGreeting(): string {
   const hour = new Date().getHours();

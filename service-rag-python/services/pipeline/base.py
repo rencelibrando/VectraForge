@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Sequence
+from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.queue_manager import QueryQueueManager
+from core.runtime_executors import request_id_var
 from schemas.contracts import ContextState, EmbeddingModelSpec, RagStreamEvent
 from services.ports.embedder import BaseEmbedder
 from services.ports.llm import BaseLLMProvider
 from services.ports.reranker import RerankerRegistry
 from services.ports.vector_store import BaseVectorStore
 
+logger = logging.getLogger("vectraforge.rag.pipeline")
+
 StreamEventEmitter = Callable[[RagStreamEvent], Awaitable[None]]
 MemoryLoader = Callable[[str, str, Optional[str], int, Optional[str]], Awaitable[List[Dict[str, str]]]]
 SummaryLoader = Callable[[str, str, Optional[str], Optional[str]], Awaitable[Optional[str]]]
+SessionContextLoader = Callable[
+    [str, str, Optional[str], int, Optional[str]],
+    Awaitable[Tuple[List[Dict[str, str]], Optional[str]]],
+]
 
 
 class PipelineInputError(ValueError):
@@ -51,6 +59,7 @@ class PipelineRuntime:
     queue_manager: Optional[QueryQueueManager] = None
     memory_loader: Optional[MemoryLoader] = None
     summary_loader: Optional[SummaryLoader] = None
+    session_context_loader: Optional[SessionContextLoader] = None
     emit: Optional[StreamEventEmitter] = None
     user_id: str = "anon"
     user_name: str = ""
@@ -101,7 +110,22 @@ class RagPipeline:
     async def execute(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
         started_at = time.monotonic()
         current = state
+        timings: Dict[str, int] = dict(state.stage_timings_ms)
         for stage in self._stages:
+            stage_start = time.monotonic()
             current = await stage.run(current, runtime)
+            timings[stage.name] = max(0, int((time.monotonic() - stage_start) * 1000))
         elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
-        return current.model_copy(update={"latency_ms": elapsed_ms})
+        req_id = request_id_var.get()
+        logger.info(
+            "rag_pipeline mode=%s workspace=%s kb=%s latency_ms=%d stages=%s request_id=%s",
+            current.mode,
+            current.workspace_id,
+            current.kb_id,
+            elapsed_ms,
+            timings,
+            req_id or "-",
+        )
+        return current.model_copy(
+            update={"latency_ms": elapsed_ms, "stage_timings_ms": timings}
+        )

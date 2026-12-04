@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -13,7 +14,7 @@ from psycopg2 import pool as pg_pool
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.config import resolve_embedding_device
+from core.config import EMBEDDING_CATALOG_TTL_SECONDS, resolve_embedding_device
 from core.db import get_db_connection, run_db
 from schemas.contracts import SUPPORTED_EMBEDDING_DIMS
 from services.adapters.embeddings.registry import (
@@ -37,11 +38,26 @@ from services.adapters.llm_providers.base import (
 )
 from services.crypto import CryptoError, decrypt_secret
 from services.ports.llm import LLMConnectionConfig, LLMProviderError
-from services.ssrf import SSRFError, create_ssrf_safe_async_client, validate_outbound_url
+from services.ssrf import (
+    SSRFError,
+    create_ssrf_safe_async_client,
+    resolve_and_validate_url_async,
+    validate_outbound_url,
+)
 
 PROBE_TEXT = "dimension probe"
 DEFAULT_PROBE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 DEFAULT_AZURE_EMBED_API_VERSION = "2024-10-21"
+
+_CATALOG_ROWS_LOCK = threading.Lock()
+_CATALOG_ROWS_CACHE: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+
+
+def invalidate_embedding_catalog_rows_cache() -> None:
+    """Clear the cached static embedding_models catalog rows."""
+    global _CATALOG_ROWS_CACHE
+    with _CATALOG_ROWS_LOCK:
+        _CATALOG_ROWS_CACHE = None
 
 
 class ConnectionTestRequest(BaseModel):
@@ -144,15 +160,30 @@ def list_embedding_models_sync(
         ORDER BY is_default DESC, created_at ASC
     """
 
-    with get_db_connection(connection_pool) as conn:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(catalog_sql)
-            catalog_rows = [dict(r) for r in cur.fetchall()]
-            ws_rows: List[Dict[str, Any]] = []
-            if workspace_id and is_valid_uuid(workspace_id):
-                cur.execute(conn_sql, (workspace_id.strip(),))
-                ws_rows = [dict(r) for r in cur.fetchall()]
-        conn.commit()
+    global _CATALOG_ROWS_CACHE
+    ttl = float(EMBEDDING_CATALOG_TTL_SECONDS)
+    now = time.monotonic()
+    catalog_rows: Optional[List[Dict[str, Any]]] = None
+    if connection_pool is None and ttl > 0:
+        with _CATALOG_ROWS_LOCK:
+            if _CATALOG_ROWS_CACHE is not None and (now - _CATALOG_ROWS_CACHE[0]) < ttl:
+                catalog_rows = _CATALOG_ROWS_CACHE[1]
+
+    ws_rows: List[Dict[str, Any]] = []
+    need_ws = bool(workspace_id and is_valid_uuid(workspace_id))
+    if catalog_rows is None or need_ws:
+        with get_db_connection(connection_pool) as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if catalog_rows is None:
+                    cur.execute(catalog_sql)
+                    catalog_rows = [dict(r) for r in cur.fetchall()]
+                    if connection_pool is None and ttl > 0:
+                        with _CATALOG_ROWS_LOCK:
+                            _CATALOG_ROWS_CACHE = (time.monotonic(), catalog_rows)
+                if need_ws:
+                    cur.execute(conn_sql, (workspace_id.strip(),))  # type: ignore[union-attr]
+                    ws_rows = [dict(r) for r in cur.fetchall()]
+            conn.commit()
 
     provider_key_map: Dict[str, Dict[str, Any]] = {}
     for row in ws_rows:
@@ -432,7 +463,7 @@ async def probe_embedding_connection(
         if provider == "google_gemini":
             base = (config.base_url or "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
             model_name = config.model_id.strip().removeprefix("models/").removeprefix("google/")
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 f"{base}/models/{quote(model_name, safe='')}:batchEmbedContents",
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -450,7 +481,7 @@ async def probe_embedding_connection(
             }
         elif provider == "cohere":
             base = (config.base_url or "https://api.cohere.com/v2").strip().rstrip("/")
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 f"{base}/embed",
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -465,7 +496,7 @@ async def probe_embedding_connection(
             }
         elif provider == "voyage":
             base = (config.base_url or "https://api.voyageai.com/v1").strip().rstrip("/")
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 f"{base}/embeddings",
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -485,7 +516,7 @@ async def probe_embedding_connection(
                 config.request_adapter.get("api_version") or DEFAULT_AZURE_EMBED_API_VERSION
             ).strip()
             deployment = quote(config.model_id.strip(), safe="")
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 f"{raw_base}/openai/deployments/{deployment}/embeddings?api-version={quote(api_version, safe='')}",
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -497,7 +528,7 @@ async def probe_embedding_connection(
             raw_base = (config.base_url or "").strip()
             if not raw_base:
                 raise LLMProviderError("PROVIDER_BAD_REQUEST", "base_url is required for custom_http.", 400)
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 raw_base,
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -533,7 +564,7 @@ async def probe_embedding_connection(
                 )
             trimmed = raw_base.rstrip("/")
             target = trimmed if trimmed.endswith("/embeddings") else f"{trimmed}/embeddings"
-            url = validate_outbound_url(
+            url, _ = await resolve_and_validate_url_async(
                 target,
                 allow_private=allow_private_urls,
                 allowed_hosts=allowed_internal_hosts,
@@ -637,7 +668,7 @@ async def probe_rerank_connection(
                 )
             target = raw_base
 
-        url = validate_outbound_url(
+        url, _ = await resolve_and_validate_url_async(
             target,
             allow_private=allow_private_urls,
             allowed_hosts=allowed_internal_hosts,

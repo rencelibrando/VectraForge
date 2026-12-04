@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional, Type
 
+import httpx
+
 from services.adapters.llm_providers.anthropic import AnthropicProvider
 from services.adapters.llm_providers.custom_http import CustomHTTPProvider
 from services.adapters.llm_providers.gemini import GeminiProvider
@@ -35,11 +37,21 @@ def resolve_platform_llm_api_key(provider: str) -> Optional[str]:
 class LLMProviderFactory:
     """OCP-compliant registry and factory for BaseLLMProvider adapters."""
 
-    def __init__(self, initial: Optional[Dict[str, Type[BaseLLMProvider]]] = None) -> None:
+    def __init__(
+        self,
+        initial: Optional[Dict[str, Type[BaseLLMProvider]]] = None,
+        *,
+        default_http_client: Optional[httpx.AsyncClient] = None,
+    ) -> None:
         self._registry: Dict[str, Type[BaseLLMProvider]] = {}
+        self._default_http_client = default_http_client
         if initial:
             for name, provider_cls in initial.items():
                 self.register(name, provider_cls)
+
+    def set_default_http_client(self, http_client: Optional[httpx.AsyncClient]) -> None:
+        """Bind or clear a shared SSRF-safe httpx.AsyncClient injected into created adapters."""
+        self._default_http_client = http_client
 
     def register(self, provider_name: str, provider_cls: Type[BaseLLMProvider]) -> None:
         """Register a concrete BaseLLMProvider class under a string identifier."""
@@ -66,12 +78,21 @@ class LLMProviderFactory:
                 f"Unsupported chat LLM provider '{config.provider}'.",
                 status_code=400,
             )
+        if (
+            "http_client" not in kwargs
+            and "transport" not in kwargs
+            and self._default_http_client is not None
+            and not self._default_http_client.is_closed
+        ):
+            kwargs["http_client"] = self._default_http_client
         return provider_cls(config, **kwargs)
 
 
-def build_default_llm_provider_factory() -> LLMProviderFactory:
+def build_default_llm_provider_factory(
+    *, default_http_client: Optional[httpx.AsyncClient] = None
+) -> LLMProviderFactory:
     """Build the default factory pre-populated with all v1 chat LLM adapters."""
-    factory = LLMProviderFactory()
+    factory = LLMProviderFactory(default_http_client=default_http_client)
     for openai_compat_name in (
         "openai",
         "openrouter",

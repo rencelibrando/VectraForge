@@ -25,4 +25,4 @@ class NoOpReranker(BaseReranker):
     ) -> List[RetrievedChunk]:
         if not chunks or top_k <= 0:
             return []
-        return [chunk.model_copy(deep=True) for chunk in chunks[: int(top_k)]]
+        return [chunk.model_copy() for chunk in chunks[: int(top_k)]]

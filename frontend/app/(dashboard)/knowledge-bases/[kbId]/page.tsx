@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -52,17 +53,74 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DocumentPreview } from "@/components/document-preview";
 import {
   DEFAULT_UPLOAD_BATCH_SIZE,
   partitionFilesIntoBatches,
   summarizeBatchResults,
   type UploadProgressState,
 } from "@/lib/upload-batch";
-import { EmbeddingModelPicker } from "@/components/knowledge-bases/embedding-model-picker";
-import { GuardrailsSafetyTab } from "@/components/knowledge-bases/guardrails-safety-tab";
-import { PromptPersonaTab } from "@/components/knowledge-bases/prompt-persona-tab";
 import { formatSimilarityPercent } from "@/lib/citation-utils";
+
+const DocumentPreview = dynamic(
+  () => import("@/components/document-preview").then((mod) => mod.DocumentPreview),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-full flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading document preview...
+      </div>
+    ),
+  }
+);
+
+const EmbeddingModelPicker = dynamic(
+  () =>
+    import("@/components/knowledge-bases/embedding-model-picker").then(
+      (mod) => mod.EmbeddingModelPicker
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-8 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading embedding catalog...
+      </div>
+    ),
+  }
+);
+
+const GuardrailsSafetyTab = dynamic(
+  () =>
+    import("@/components/knowledge-bases/guardrails-safety-tab").then(
+      (mod) => mod.GuardrailsSafetyTab
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading guardrails editor...
+      </div>
+    ),
+  }
+);
+
+const PromptPersonaTab = dynamic(
+  () =>
+    import("@/components/knowledge-bases/prompt-persona-tab").then(
+      (mod) => mod.PromptPersonaTab
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading prompt editor...
+      </div>
+    ),
+  }
+);
 import type {
   ChunkSizeWarning,
   ChunkingStrategy,
@@ -193,6 +251,7 @@ export default function KnowledgeBaseDetailPage() {
   // Chunk Inspector state
   const [inspectDocId, setInspectDocId] = useState<string>("");
   const [chunkSearch, setChunkSearch] = useState("");
+  const [debouncedChunkSearch, setDebouncedChunkSearch] = useState("");
   const [chunkPage, setChunkPage] = useState(1);
   const [chunkTotal, setChunkTotal] = useState(0);
   const [chunks, setChunks] = useState<DocumentChunk[]>([]);
@@ -430,7 +489,7 @@ export default function KnowledgeBaseDetailPage() {
     };
   }, [activeWorkspaceId, kbId, hydrateFormsFromKb]);
 
-  // Live 2.5s polling whenever any document is ingesting or KB is re-indexing
+  // Visibility-aware polling with in-flight guard and backoff during active ingestion/re-indexing
   const hasActiveIngestion = useMemo(
     () =>
       kb?.status === "reindexing" ||
@@ -440,12 +499,62 @@ export default function KnowledgeBaseDetailPage() {
 
   useEffect(() => {
     if (!hasActiveIngestion) return;
-    const timer = setInterval(() => {
-      void loadDocuments(true);
-      void loadKb(true);
-    }, 2500);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let inFlight = false;
+    let delayMs = 2500;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const schedule = (ms: number) => {
+      if (cancelled) return;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(pollOnce, ms);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      if (document.visibilityState !== "visible") {
+        schedule(2500);
+        return;
+      }
+      if (inFlight) {
+        schedule(delayMs);
+        return;
+      }
+      inFlight = true;
+      try {
+        await Promise.all([loadDocuments(true), loadKb(true)]);
+        delayMs = 2500;
+      } catch {
+        delayMs = Math.min(20000, delayMs * 2);
+      } finally {
+        inFlight = false;
+        schedule(delayMs);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && !inFlight) {
+        delayMs = 2500;
+        schedule(0);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    schedule(2500);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (timerId) clearTimeout(timerId);
+    };
   }, [hasActiveIngestion, loadDocuments, loadKb]);
+
+  // Debounce chunk inspector search input by 300ms to prevent per-keystroke queries
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedChunkSearch(chunkSearch.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [chunkSearch]);
 
   // Chunk Inspector loader
   useEffect(() => {
@@ -459,8 +568,8 @@ export default function KnowledgeBaseDetailPage() {
           page: String(chunkPage),
           limit: "20",
         });
-        if (chunkSearch.trim()) {
-          qs.set("search", chunkSearch.trim());
+        if (debouncedChunkSearch) {
+          qs.set("search", debouncedChunkSearch);
         }
         const res = await apiFetch<{ chunks: DocumentChunk[]; total: number }>(
           `/api/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(
@@ -485,7 +594,7 @@ export default function KnowledgeBaseDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, activeWorkspaceId, kbId, inspectDocId, chunkPage, chunkSearch]);
+  }, [activeTab, activeWorkspaceId, kbId, inspectDocId, chunkPage, debouncedChunkSearch]);
 
   const loadEmbeddingCatalog = useCallback(async () => {
     if (!activeWorkspaceId) return;

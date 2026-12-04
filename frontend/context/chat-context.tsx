@@ -11,7 +11,7 @@ import React, {
 } from "react";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, getActiveAccessToken } from "@/lib/api-client";
 import { apiUrl } from "@/lib/config";
 import { runResumableStream, type StreamEvent } from "@/lib/resumable-stream";
 import { supabase } from "@/lib/supabase";
@@ -80,6 +80,7 @@ interface ChatContextValue {
 }
 
 const ChatContext = createContext<ChatContextValue | undefined>(undefined);
+const ChatStatusContext = createContext<{ isTyping: boolean }>({ isTyping: false });
 
 function parseMetadataFilterMap(entries: MetadataFilterEntry[]): Record<string, string> | null {
   const out: Record<string, string> = {};
@@ -132,10 +133,41 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeSessionRef = useRef<string | null>(null);
   const prevWorkspaceRef = useRef<string | null>(null);
+  const messagesRef = useRef<PlaygroundMessage[]>(messages);
+  const pendingDeltaRef = useRef<{ msgId: string; text: string } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     activeSessionRef.current = sessionId;
   }, [sessionId]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const flushPendingDelta = useCallback(() => {
+    if (rafIdRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const pending = pendingDeltaRef.current;
+    if (!pending || !pending.text) return;
+    pendingDeltaRef.current = null;
+    const { msgId, text } = pending;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, content: `${m.content}${text}` } : m))
+    );
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      pendingDeltaRef.current = null;
+    };
+  }, []);
 
   const selectedKbId = useMemo(() => {
     if (knowledgeBases.length === 0) return "";
@@ -224,6 +256,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const clearError = useCallback(() => setError(null), []);
 
   const getAccessToken = useCallback(async (): Promise<string> => {
+    const cached = getActiveAccessToken();
+    if (cached) return cached;
     const {
       data: { session },
     } = await supabase.auth.getSession();
@@ -231,6 +265,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const stopGeneration = useCallback(async () => {
+    flushPendingDelta();
     if (abortControllerRef.current) {
       abortControllerRef.current.abort("User cancelled");
       abortControllerRef.current = null;
@@ -247,9 +282,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         json: { session_id: activeSid },
       }).catch(() => {});
     }
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, flushPendingDelta]);
 
   const startNewChat = useCallback((overrideKbId?: string) => {
+    flushPendingDelta();
     if (abortControllerRef.current) {
       abortControllerRef.current.abort("New chat started");
       abortControllerRef.current = null;
@@ -271,7 +307,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setStatusStage(null);
     setStatusMessage(null);
     setError(null);
-  }, []);
+  }, [flushPendingDelta]);
 
   const attachEventHandler = useCallback(
     (assistantMsgId: string) => (event: StreamEvent) => {
@@ -282,6 +318,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (event.type === "citations") {
+        flushPendingDelta();
         const items = Array.isArray(event.data) ? (event.data as CitationItem[]) : [];
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, citations: items } : m))
@@ -291,15 +328,27 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (event.type === "text" && typeof event.text === "string") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId ? { ...m, content: `${m.content}${event.text}` } : m
-          )
-        );
+        if (pendingDeltaRef.current && pendingDeltaRef.current.msgId === assistantMsgId) {
+          pendingDeltaRef.current.text += event.text;
+        } else {
+          if (pendingDeltaRef.current) flushPendingDelta();
+          pendingDeltaRef.current = { msgId: assistantMsgId, text: event.text };
+        }
+        if (rafIdRef.current === null) {
+          if (typeof requestAnimationFrame === "function") {
+            rafIdRef.current = requestAnimationFrame(() => {
+              rafIdRef.current = null;
+              flushPendingDelta();
+            });
+          } else {
+            flushPendingDelta();
+          }
+        }
         return;
       }
 
       if (event.type === "rag_analytics" && event.data) {
+        flushPendingDelta();
         const analytics = event.data as RagAnalytics;
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, rag_analytics: analytics } : m))
@@ -308,7 +357,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (event.type === "end") {
+        flushPendingDelta();
+        return;
+      }
+
       if (event.type === "error") {
+        flushPendingDelta();
         const errMsg = event.message || "RAG stream failed.";
         setError(errMsg);
         setMessages((prev) =>
@@ -318,7 +373,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         );
       }
     },
-    []
+    [flushPendingDelta]
   );
 
   const loadSession = useCallback(
@@ -394,6 +449,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
               signal: controller.signal,
             });
 
+            flushPendingDelta();
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantMsgId ? { ...m, isStreaming: false } : m))
             );
@@ -410,7 +466,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setIsLoadingSession(false);
       }
     },
-    [activeWorkspaceId, attachEventHandler, getAccessToken]
+    [activeWorkspaceId, attachEventHandler, flushPendingDelta, getAccessToken]
   );
 
   const sendQuery = useCallback(
@@ -488,7 +544,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
       const userMsgId = makeTempId("user");
       const assistantMsgId = makeTempId("asst");
-      const historyPayload = messages
+      const historyPayload = messagesRef.current
         .filter((m) => !m.isStreaming && m.content.trim())
         .slice(-16)
         .map((m) => ({ role: m.role, content: m.content }));
@@ -564,6 +620,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           )
         );
       } finally {
+        flushPendingDelta();
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, isStreaming: false } : m))
         );
@@ -578,8 +635,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [
       activeWorkspaceId,
       attachEventHandler,
+      flushPendingDelta,
       getAccessToken,
-      messages,
       metadataFilters,
       mode,
       selectedKbId,
@@ -655,7 +712,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
-  return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;
+  const statusValue = useMemo(() => ({ isTyping }), [isTyping]);
+
+  return (
+    <ChatStatusContext.Provider value={statusValue}>
+      <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
+    </ChatStatusContext.Provider>
+  );
 }
 
 export function useChat(): ChatContextValue {
@@ -664,4 +727,8 @@ export function useChat(): ChatContextValue {
     throw new Error("useChat must be used within a ChatProvider");
   }
   return ctx;
+}
+
+export function useChatStatus(): { isTyping: boolean } {
+  return useContext(ChatStatusContext);
 }

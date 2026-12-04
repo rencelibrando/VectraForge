@@ -169,10 +169,10 @@ class QueryEmbedStage(PipelineStage):
             runtime,
             StatusStreamEvent(stage="embedding", message="Embedding query..."),
         )
-        vectors = await runtime.embedder.embed(
-            [state.query],
+        query_vector = await runtime.embedder.embed_query(
+            state.query,
             runtime.embedding_spec,
-            mode="query",
+            workspace_id=state.workspace_id,
             target_dim=state.embedding_dim,
             api_key=runtime.embedding_api_key,
             base_url=runtime.embedding_base_url,
@@ -180,13 +180,13 @@ class QueryEmbedStage(PipelineStage):
             auth_header_prefix=runtime.embedding_auth_header_prefix,
             custom_headers=runtime.embedding_custom_headers,
         )
-        if not vectors or not vectors[0]:
+        if not query_vector:
             raise LLMProviderError(
                 "EMBEDDING_FAILED",
                 "Embedding provider returned an empty query vector.",
                 status_code=502,
             )
-        return state.model_copy(update={"query_embedding": vectors[0]})
+        return state.model_copy(update={"query_embedding": query_vector})
 
 
 class HybridSearchStage(PipelineStage):
@@ -314,6 +314,9 @@ class RerankStage(PipelineStage):
             model_id=runtime.reranker_model_id,
             base_url=runtime.reranker_base_url,
         )
+        # In chat mode, ContextBudgetAndPromptStage builds final citations after budgeting
+        if state.mode == "chat":
+            return state.model_copy(update={"selected_chunks": reranked})
         citations = build_citations(reranked)
         return state.model_copy(
             update={
@@ -349,21 +352,31 @@ class ContextBudgetAndPromptStage(PipelineStage):
         db_history: List[Dict[str, str]] = []
         session_summary: Optional[str] = None
         if memory_enabled and memory_max_turns > 0 and state.session_id:
-            if runtime.memory_loader is not None:
-                db_history = await runtime.memory_loader(
+            scoped_uid = runtime.user_id if runtime.user_id not in ("", "anon") else None
+            if runtime.session_context_loader is not None:
+                db_history, session_summary = await runtime.session_context_loader(
                     state.workspace_id,
                     state.kb_id,
                     state.session_id,
                     memory_max_turns,
-                    runtime.user_id if runtime.user_id not in ("", "anon") else None,
+                    scoped_uid,
                 )
-            if runtime.summary_loader is not None:
-                session_summary = await runtime.summary_loader(
-                    state.workspace_id,
-                    state.kb_id,
-                    state.session_id,
-                    runtime.user_id if runtime.user_id not in ("", "anon") else None,
-                )
+            else:
+                if runtime.memory_loader is not None:
+                    db_history = await runtime.memory_loader(
+                        state.workspace_id,
+                        state.kb_id,
+                        state.session_id,
+                        memory_max_turns,
+                        scoped_uid,
+                    )
+                if runtime.summary_loader is not None:
+                    session_summary = await runtime.summary_loader(
+                        state.workspace_id,
+                        state.kb_id,
+                        state.session_id,
+                        scoped_uid,
+                    )
 
         effective_history = (
             resolve_history(runtime.client_history, db_history, max_turns=memory_max_turns)
@@ -608,12 +621,27 @@ class NliGroundingStage(PipelineStage):
             on_fail = str(g_cfg.get("nli_on_fail_action", "warn")).strip().lower()
             evaluator_llm = runtime.active_llm or runtime.primary_llm
 
-            result = await score_faithfulness_async(
-                state.generated_text,
-                state.selected_chunks,
-                llm_provider=evaluator_llm,
-                min_score_threshold=threshold,
-            )
+            if evaluator_llm is not None and runtime.queue_manager is not None:
+                async with runtime.queue_manager.acquire_for_connection(
+                    evaluator_llm.config,
+                    user_id=runtime.user_id,
+                    session_id=state.session_id or runtime.user_id or "anon",
+                    user_name=runtime.user_name,
+                    user_email=runtime.user_email,
+                ):
+                    result = await score_faithfulness_async(
+                        state.generated_text,
+                        state.selected_chunks,
+                        llm_provider=evaluator_llm,
+                        min_score_threshold=threshold,
+                    )
+            else:
+                result = await score_faithfulness_async(
+                    state.generated_text,
+                    state.selected_chunks,
+                    llm_provider=evaluator_llm,
+                    min_score_threshold=threshold,
+                )
 
             final_text = state.generated_text
             abstained = state.abstained

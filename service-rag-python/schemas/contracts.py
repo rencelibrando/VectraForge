@@ -128,6 +128,7 @@ class ContextState(BaseModel):
     grounding_status: Optional[Literal["grounded", "unverified", "abstained", "skipped"]] = None
     grounding_verdicts: List["ClaimVerdictItem"] = Field(default_factory=list)
     latency_ms: int = Field(default=0, ge=0)
+    stage_timings_ms: Dict[str, int] = Field(default_factory=dict)
 
 
 class StreamChunk(BaseModel):

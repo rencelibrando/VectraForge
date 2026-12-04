@@ -1,7 +1,8 @@
 """PostgreSQL context loader and usage logger for retrieval and chat routers.
 
 Isolates all SQL reads/writes for KB configuration, encrypted credentials, and
-usage_events away from thin FastAPI routers (SRP + DIP).
+usage_events away from thin FastAPI routers (SRP + DIP), without nested pool
+checkouts or redundant per-connection queries.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from psycopg2 import pool as pg_pool
 from psycopg2.extras import RealDictCursor
@@ -20,6 +21,7 @@ from schemas.contracts import EmbeddingModelSpec
 from services.adapters.embeddings.registry import (
     EmbeddingCatalogRegistry,
     build_custom_embedding_spec,
+    default_embedding_catalog_registry,
     resolve_platform_api_key,
 )
 from services.adapters.llm_providers.factory import (
@@ -33,6 +35,13 @@ from services.pipeline.base import PipelineInputError
 from services.ports.llm import BaseLLMProvider, LLMConnectionConfig
 
 logger = logging.getLogger(__name__)
+
+_LLM_CONN_COLUMNS = """
+    id, workspace_id, purpose, provider, base_url, model_id,
+    encrypted_api_key, auth_header_name, auth_header_prefix,
+    custom_headers, request_adapter, default_params,
+    context_window_tokens, embedding_dim, is_default, created_at
+"""
 
 
 @dataclass
@@ -96,40 +105,20 @@ def _platform_fallback_llm_config(workspace_id: str) -> Optional[LLMConnectionCo
     return None
 
 
-def _load_connection_by_id(
-    cur: Any,
-    workspace_id: str,
-    connection_id: Optional[str],
-    *,
-    purpose: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    if not connection_id or not is_valid_uuid(connection_id):
-        return None
-    if purpose:
-        cur.execute(
-            """
-            SELECT *
-            FROM public.llm_connections
-            WHERE id = %s::uuid
-              AND workspace_id = %s::uuid
-              AND purpose = %s
-            LIMIT 1
-            """,
-            (connection_id, workspace_id, purpose),
-        )
-    else:
-        cur.execute(
-            """
-            SELECT *
-            FROM public.llm_connections
-            WHERE id = %s::uuid
-              AND workspace_id = %s::uuid
-            LIMIT 1
-            """,
-            (connection_id, workspace_id),
-        )
-    row = cur.fetchone()
-    return dict(row) if row else None
+def _select_workspace_connections(
+    cur: Any, workspace_id: str
+) -> List[Dict[str, Any]]:
+    """Load all llm_connections for the workspace in a single indexed query."""
+    cur.execute(
+        f"""
+        SELECT {_LLM_CONN_COLUMNS}
+        FROM public.llm_connections
+        WHERE workspace_id = %s::uuid
+        ORDER BY is_default DESC, created_at ASC
+        """,
+        (workspace_id,),
+    )
+    return [dict(r) for r in cur.fetchall()]
 
 
 def load_rag_context_sync(
@@ -149,7 +138,11 @@ def load_rag_context_sync(
     if not is_valid_uuid(kb_id):
         raise PipelineInputError("INVALID_KB_ID", "kb_id must be a valid UUID.", 400)
 
-    emb_reg = embedding_registry or EmbeddingCatalogRegistry(connection_pool=connection_pool)
+    emb_reg = embedding_registry or (
+        EmbeddingCatalogRegistry(connection_pool=connection_pool)
+        if connection_pool is not None
+        else default_embedding_catalog_registry
+    )
     factory = llm_factory or default_llm_provider_factory
 
     with get_db_connection(connection_pool) as conn:
@@ -174,103 +167,90 @@ def load_rag_context_sync(
                 )
             kb = dict(kb_row)
 
-            # Resolve embedding spec and credentials
-            embedding_spec = emb_reg.get_spec_sync(str(kb["embedding_model_id"]))
+            # Reuse TTL cache or current cursor (never check out a second pooled connection)
+            embedding_spec = emb_reg.get_spec_sync(str(kb["embedding_model_id"]), cursor=cur)
+
+            r_cfg = dict(kb.get("retrieval_config") or {})
+            reranker_name = str(
+                reranker_override or r_cfg.get("reranker") or "none"
+            ).strip().lower()
+
             embed_conn_id = (
                 str(kb["embedding_connection_id"])
                 if kb.get("embedding_connection_id")
                 else None
             )
-            embed_conn_row = _load_connection_by_id(cur, workspace_id, embed_conn_id)
-            if embed_conn_row is None and embedding_spec.deployment_type == "cloud_api":
-                cur.execute(
-                    """
-                    SELECT *
-                    FROM public.llm_connections
-                    WHERE workspace_id = %s::uuid
-                      AND provider = %s
-                      AND encrypted_api_key IS NOT NULL
-                    ORDER BY (purpose = 'embedding') DESC, is_default DESC, created_at ASC
-                    LIMIT 1
-                    """,
-                    (workspace_id, embedding_spec.provider),
-                )
-                found = cur.fetchone()
-                if found:
-                    embed_conn_row = dict(found)
-
-            # Resolve optional reranker credentials
-            r_cfg = dict(kb.get("retrieval_config") or {})
-            reranker_name = str(
-                reranker_override or r_cfg.get("reranker") or "none"
-            ).strip().lower()
-            reranker_conn_row: Optional[Dict[str, Any]] = None
-            if reranker_name in ("cohere", "jina"):
-                cur.execute(
-                    """
-                    SELECT *
-                    FROM public.llm_connections
-                    WHERE workspace_id = %s::uuid
-                      AND provider = %s
-                    ORDER BY (purpose = 'rerank') DESC, is_default DESC, created_at ASC
-                    LIMIT 1
-                    """,
-                    (workspace_id, reranker_name),
-                )
-                found_rr = cur.fetchone()
-                if found_rr:
-                    reranker_conn_row = dict(found_rr)
-
-            # Resolve primary & fallback chat LLMs when requested
-            primary_llm_row: Optional[Dict[str, Any]] = None
-            fallback_llm_row: Optional[Dict[str, Any]] = None
-            if require_chat_llm:
-                if llm_connection_id:
-                    primary_llm_row = _load_connection_by_id(
-                        cur, workspace_id, llm_connection_id, purpose="chat"
-                    )
-                    if primary_llm_row is None:
-                        raise PipelineInputError(
-                            "LLM_CONNECTION_NOT_FOUND",
-                            "Selected LLM connection was not found in this workspace.",
-                            status_code=404,
-                        )
-                elif kb.get("default_llm_connection_id"):
-                    primary_llm_row = _load_connection_by_id(
-                        cur,
-                        workspace_id,
-                        str(kb["default_llm_connection_id"]),
-                        purpose="chat",
-                    )
-
-                if primary_llm_row is None:
-                    cur.execute(
-                        """
-                        SELECT *
-                        FROM public.llm_connections
-                        WHERE workspace_id = %s::uuid
-                          AND purpose = 'chat'
-                        ORDER BY is_default DESC, created_at ASC
-                        LIMIT 1
-                        """,
-                        (workspace_id,),
-                    )
-                    ws_default = cur.fetchone()
-                    if ws_default:
-                        primary_llm_row = dict(ws_default)
-
-                fallback_id = (
-                    str(kb["fallback_llm_connection_id"])
-                    if kb.get("fallback_llm_connection_id")
-                    else None
-                )
-                if fallback_id and (
-                    primary_llm_row is None or str(primary_llm_row["id"]) != fallback_id
-                ):
-                    fallback_llm_row = _load_connection_by_id(
-                        cur, workspace_id, fallback_id, purpose="chat"
-                    )
+            needs_connections = (
+                require_chat_llm
+                or embed_conn_id is not None
+                or embedding_spec.deployment_type == "cloud_api"
+                or reranker_name in ("cohere", "jina")
+            )
+            ws_conns: List[Dict[str, Any]] = (
+                _select_workspace_connections(cur, workspace_id) if needs_connections else []
+            )
         conn.commit()
+
+    by_id: Dict[str, Dict[str, Any]] = {str(c["id"]): c for c in ws_conns}
+
+    # Resolve embedding connection
+    embed_conn_row: Optional[Dict[str, Any]] = (
+        by_id.get(embed_conn_id) if embed_conn_id and is_valid_uuid(embed_conn_id) else None
+    )
+    if embed_conn_row is None and embedding_spec.deployment_type == "cloud_api":
+        provider_matches = [
+            c
+            for c in ws_conns
+            if c.get("provider") == embedding_spec.provider and c.get("encrypted_api_key")
+        ]
+        provider_matches.sort(key=lambda c: (0 if c.get("purpose") == "embedding" else 1))
+        if provider_matches:
+            embed_conn_row = provider_matches[0]
+
+    # Resolve optional reranker connection
+    reranker_conn_row: Optional[Dict[str, Any]] = None
+    if reranker_name in ("cohere", "jina"):
+        rr_matches = [c for c in ws_conns if c.get("provider") == reranker_name]
+        rr_matches.sort(key=lambda c: (0 if c.get("purpose") == "rerank" else 1))
+        if rr_matches:
+            reranker_conn_row = rr_matches[0]
+
+    # Resolve primary and fallback chat LLMs when requested
+    primary_llm_row: Optional[Dict[str, Any]] = None
+    fallback_llm_row: Optional[Dict[str, Any]] = None
+    if require_chat_llm:
+        if llm_connection_id:
+            cand = by_id.get(llm_connection_id) if is_valid_uuid(llm_connection_id) else None
+            if cand is None or cand.get("purpose") != "chat":
+                raise PipelineInputError(
+                    "LLM_CONNECTION_NOT_FOUND",
+                    "Selected LLM connection was not found in this workspace.",
+                    status_code=404,
+                )
+            primary_llm_row = cand
+        elif kb.get("default_llm_connection_id"):
+            default_id = str(kb["default_llm_connection_id"])
+            cand = by_id.get(default_id)
+            if cand is not None and cand.get("purpose") == "chat":
+                primary_llm_row = cand
+
+        if primary_llm_row is None:
+            for c in ws_conns:
+                if c.get("purpose") == "chat":
+                    primary_llm_row = c
+                    break
+
+        fallback_id = (
+            str(kb["fallback_llm_connection_id"])
+            if kb.get("fallback_llm_connection_id")
+            else None
+        )
+        if fallback_id and (
+            primary_llm_row is None or str(primary_llm_row["id"]) != fallback_id
+        ):
+            cand = by_id.get(fallback_id)
+            if cand is not None and cand.get("purpose") == "chat":
+                fallback_llm_row = cand
 
     embed_api_key: Optional[str] = None
     embed_base_url: Optional[str] = None

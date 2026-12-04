@@ -13,12 +13,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import multer from 'multer';
-import { v4 as uuidv4 } from 'uuid';
 import dotenv from 'dotenv';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
 import { dbPool } from './db.js';
 import { getSupabaseStorageAdmin, removeStorageBlobs } from './workspaceCleanup.js';
-import { ragFetch } from '../utils/ragClient.js';
+import { nudgeIngestionWorker } from '../utils/ragClient.js';
 
 dotenv.config({ quiet: true });
 
@@ -28,8 +27,78 @@ const parsedBatchLimit = Number.parseInt(process.env.MAX_UPLOAD_FILES_PER_REQUES
 export const MAX_BATCH_FILES =
   Number.isInteger(parsedBatchLimit) && parsedBatchLimit > 0 ? parsedBatchLimit : 250;
 const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), 'vectraforge-uploads');
+const TEMP_FILE_MAX_AGE_MS = 30 * 60 * 1000;
+const TEMP_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_DOCUMENT_LIST_LIMIT = 100;
+const MAX_DOCUMENT_LIST_LIMIT = 200;
+
+export const DOCUMENT_PUBLIC_COLUMNS = `
+  id,
+  workspace_id,
+  kb_id,
+  uploaded_by,
+  filename,
+  mime_type,
+  file_size_bytes,
+  storage_path,
+  content_sha256,
+  status,
+  progress,
+  chunk_count,
+  token_count,
+  error_message,
+  metadata,
+  created_at,
+  updated_at
+`;
+
+const DOCUMENT_PUBLIC_COLUMNS_D = `
+  d.id,
+  d.workspace_id,
+  d.kb_id,
+  d.uploaded_by,
+  d.filename,
+  d.mime_type,
+  d.file_size_bytes,
+  d.storage_path,
+  d.content_sha256,
+  d.status,
+  d.progress,
+  d.chunk_count,
+  d.token_count,
+  d.error_message,
+  d.metadata,
+  d.created_at,
+  d.updated_at
+`;
 
 fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
+
+async function sweepOrphanTempUploads() {
+  try {
+    const cutoff = Date.now() - TEMP_FILE_MAX_AGE_MS;
+    const entries = await fs.promises.readdir(TEMP_UPLOAD_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const fullPath = path.join(TEMP_UPLOAD_DIR, entry.name);
+      try {
+        const stat = await fs.promises.stat(fullPath);
+        if (stat.mtimeMs < cutoff) {
+          await fs.promises.unlink(fullPath);
+        }
+      } catch {
+        // Ignore files already cleaned up concurrently
+      }
+    }
+  } catch {
+    // Ignore transient temp dir errors
+  }
+}
+
+const tempSweepTimer = setInterval(sweepOrphanTempUploads, TEMP_SWEEP_INTERVAL_MS);
+if (typeof tempSweepTimer.unref === 'function') {
+  tempSweepTimer.unref();
+}
 
 export const supabaseStorage = getSupabaseStorageAdmin();
 
@@ -122,7 +191,7 @@ const diskStorage = multer.diskStorage({
   },
   filename: (_req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase().slice(0, 16);
-    cb(null, `${Date.now()}-${uuidv4()}${ext}`);
+    cb(null, `${Date.now()}-${crypto.randomUUID()}${ext}`);
   },
 });
 
@@ -161,10 +230,24 @@ const uploadFields = upload.fields([
 
 /**
  * Express middleware handling multipart uploads for `file` and `files` fields.
+ * Unlinks any partially written temporary files on Multer errors or aborted uploads.
  */
 export function documentUploadMiddleware(req, res, next) {
+  const collectFiles = () => [
+    ...((req.files && req.files.file) || []),
+    ...((req.files && req.files.files) || []),
+  ];
+  const onAborted = () => {
+    unlinkTempFiles(collectFiles()).catch(() => {});
+  };
+  req.on('aborted', onAborted);
+
   uploadFields(req, res, (err) => {
-    if (err) return next(err);
+    req.off('aborted', onAborted);
+    if (err) {
+      unlinkTempFiles(collectFiles()).catch(() => {});
+      return next(err);
+    }
     return next();
   });
 }
@@ -289,9 +372,19 @@ export async function listKbDocuments({
   kbId,
   statusFilter = '',
   search = '',
+  limit = DEFAULT_DOCUMENT_LIST_LIMIT,
+  offset = 0,
   includeInternalFileUrl = true,
 }) {
   const kb = await loadScopedKb(workspaceId, kbId);
+  const parsedLimit = Number.parseInt(String(limit ?? DEFAULT_DOCUMENT_LIST_LIMIT), 10);
+  const safeLimit =
+    Number.isInteger(parsedLimit) && parsedLimit > 0
+      ? Math.min(MAX_DOCUMENT_LIST_LIMIT, parsedLimit)
+      : DEFAULT_DOCUMENT_LIST_LIMIT;
+  const parsedOffset = Number.parseInt(String(offset ?? 0), 10);
+  const safeOffset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+
   const params = [workspaceId, kb.id];
   const conditions = ['d.workspace_id = $1::uuid', 'd.kb_id = $2::uuid'];
 
@@ -304,9 +397,13 @@ export async function listKbDocuments({
     conditions.push(`d.filename ILIKE $${params.length}`);
   }
 
+  params.push(safeLimit, safeOffset);
+  const limitParam = `$${params.length - 1}`;
+  const offsetParam = `$${params.length}`;
+
   const { rows } = await dbPool.query(
     `SELECT
-       d.*,
+       ${DOCUMENT_PUBLIC_COLUMNS_D},
        j.status AS latest_job_status,
        j.attempts AS latest_job_attempts
      FROM public.kb_documents d
@@ -318,7 +415,8 @@ export async function listKbDocuments({
         LIMIT 1
      ) j ON TRUE
      WHERE ${conditions.join(' AND ')}
-     ORDER BY d.created_at DESC`,
+     ORDER BY d.created_at DESC
+     LIMIT ${limitParam} OFFSET ${offsetParam}`,
     params
   );
 
@@ -326,6 +424,8 @@ export async function listKbDocuments({
     kb_id: kb.id,
     kb_status: kb.status,
     active_index_version: kb.active_index_version,
+    limit: safeLimit,
+    offset: safeOffset,
     documents: rows.map((row) => formatDocumentRow(row, { includeInternalFileUrl })),
   };
 }
@@ -347,7 +447,7 @@ export async function getKbDocument({
 
   const { rows } = await dbPool.query(
     `SELECT
-       d.*,
+       ${DOCUMENT_PUBLIC_COLUMNS_D},
        j.status AS latest_job_status,
        j.attempts AS latest_job_attempts
      FROM public.kb_documents d
@@ -405,6 +505,7 @@ export async function ingestUploadedDocuments({
   const results = [];
   let enqueuedAny = false;
 
+  const preparedFiles = [];
   for (const file of uploadedFiles) {
     const sha256 = await computeFileSha256(file.path);
     const filename = (file.originalname || 'document').trim().slice(0, 255);
@@ -413,20 +514,34 @@ export async function ingestUploadedDocuments({
       file.mimetype && file.mimetype !== 'application/octet-stream'
         ? file.mimetype
         : EXTENSION_MIME_MAP[ext] || 'application/octet-stream';
+    preparedFiles.push({ file, sha256, filename, ext, mimeType });
+  }
 
+  // Batch duplicate SHA-256 lookup once per request instead of N+1 queries
+  const uniqueHashes = [...new Set(preparedFiles.map((item) => item.sha256))];
+  const existingByHash = new Map();
+  if (uniqueHashes.length > 0) {
     const dupRes = await dbPool.query(
-      `SELECT *
+      `SELECT ${DOCUMENT_PUBLIC_COLUMNS}
          FROM public.kb_documents
         WHERE workspace_id = $1::uuid
           AND kb_id = $2::uuid
-          AND content_sha256 = $3
-        ORDER BY created_at DESC
-        LIMIT 1`,
-      [workspaceId, kb.id, sha256]
+          AND content_sha256 = ANY($3::text[])
+        ORDER BY created_at DESC`,
+      [workspaceId, kb.id, uniqueHashes]
     );
+    for (const row of dupRes.rows) {
+      if (!existingByHash.has(row.content_sha256)) {
+        existingByHash.set(row.content_sha256, row);
+      }
+    }
+  }
 
-    if (dupRes.rows.length > 0) {
-      const existing = dupRes.rows[0];
+  for (const { file, sha256, filename, ext, mimeType } of preparedFiles) {
+    const existing = existingByHash.get(sha256) || null;
+    let wasReplaced = false;
+
+    if (existing) {
       const isActiveDup = ACTIVE_DEDUPE_STATUSES.has(existing.status);
 
       if (isActiveDup && !replaceDuplicates) {
@@ -452,9 +567,11 @@ export async function ingestUploadedDocuments({
           WHERE id = $1::uuid AND workspace_id = $2::uuid`,
         [existing.id, workspaceId]
       );
+      existingByHash.delete(sha256);
+      wasReplaced = true;
     }
 
-    const docId = uuidv4();
+    const docId = crypto.randomUUID();
     const storagePath = `${workspaceId}/${kb.id}/${docId}${ext}`;
 
     const fileBlob = await fs.openAsBlob(file.path, { type: mimeType });
@@ -486,7 +603,7 @@ export async function ingestUploadedDocuments({
            $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6,
            $7, $8, $9, 'queued', 0, $10::jsonb
          )
-         RETURNING *`,
+         RETURNING ${DOCUMENT_PUBLIC_COLUMNS}`,
         [
           docId,
           workspaceId,
@@ -520,10 +637,11 @@ export async function ingestUploadedDocuments({
       client.release();
     }
 
+    existingByHash.set(sha256, docRow);
     enqueuedAny = true;
     results.push({
       deduplicated: false,
-      replaced: dupRes.rows.length > 0,
+      replaced: wasReplaced,
       document_id: docId,
       job_id: jobId,
       kb_id: kb.id,
@@ -535,7 +653,7 @@ export async function ingestUploadedDocuments({
   }
 
   if (enqueuedAny) {
-    ragFetch('/jobs/nudge', { method: 'POST' }).catch(() => {});
+    nudgeIngestionWorker();
   }
 
   return { kb, results };

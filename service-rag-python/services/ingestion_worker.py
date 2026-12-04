@@ -13,9 +13,11 @@ Hexagonal & DIP-compliant:
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
+import random
 import signal
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -23,7 +25,7 @@ from urllib.parse import quote
 
 import httpx
 from psycopg2 import pool as pg_pool
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json, RealDictCursor, execute_values
 
 from core.config import (
     INGESTION_MAX_CONCURRENT,
@@ -32,6 +34,7 @@ from core.config import (
     SUPABASE_URL,
 )
 from core.db import close_db_pool, get_db_connection, run_db
+from core.runtime_executors import run_cpu
 from schemas.contracts import (
     DocumentChunk,
     EmbeddingModelSpec,
@@ -42,8 +45,9 @@ from services.adapters.chunkers import build_default_chunker_registry
 from services.adapters.embeddings.registry import (
     EmbeddingCatalogRegistry,
     build_custom_embedding_spec,
+    default_embedding_catalog_registry,
 )
-from services.adapters.embeddings.router import EmbeddingRouter
+from services.adapters.embeddings.router import PROVIDER_MAX_BATCH, EmbeddingRouter
 from services.adapters.parsers import build_default_parser_registry
 from services.adapters.pgvector_store import PgVectorStore
 from services.crypto import decrypt_secret
@@ -59,7 +63,36 @@ StorageDownloader = Callable[[str], Awaitable[bytes]]
 DEFAULT_LEASE_SECONDS = 300
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 60.0
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
+EXPIRED_SWEEP_INTERVAL_SECONDS = 30.0
+LOCAL_EMBED_BATCH_SIZE = 16
 EMBED_BATCH_SIZE = 32
+_STORAGE_TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+_DOC_META_COLUMNS = """
+    id, workspace_id, kb_id, filename, mime_type, file_size_bytes,
+    storage_path, content_sha256, status, progress, chunk_count,
+    token_count, metadata, created_at, updated_at
+"""
+
+
+def get_ingestion_job_sync(
+    job_id: str,
+    connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetch a single ingestion_jobs row without instantiating a full IngestionWorker."""
+    sql = """
+        SELECT id, workspace_id, kb_id, document_id, job_type, payload,
+               status, attempts, max_attempts, locked_until, last_error,
+               created_at, updated_at
+        FROM public.ingestion_jobs
+        WHERE id = %s::uuid
+        LIMIT 1
+    """
+    with get_db_connection(connection_pool) as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, (job_id,))
+            row = cur.fetchone()
+        conn.commit()
+    return dict(row) if row else None
 _INTERNAL_DOC_META_KEYS = frozenset(
     {
         "warnings",
@@ -105,7 +138,12 @@ class SupabaseStorageDownloader:
         self._bucket = bucket
         self._owns_client = http_client is None
         self._http = http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(60.0, connect=10.0),
+            timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=30.0,
+            ),
             follow_redirects=False,
         )
 
@@ -125,13 +163,30 @@ class SupabaseStorageDownloader:
             "Authorization": f"Bearer {self._service_key}",
             "apikey": self._service_key,
         }
-        resp = await self._http.get(url, headers=headers)
-        if resp.status_code == 404:
-            raise PermanentIngestionError(
-                f"Document object '{storage_path}' was not found in private storage."
-            )
-        resp.raise_for_status()
-        return resp.content
+        last_resp: Optional[httpx.Response] = None
+        for attempt in range(3):
+            try:
+                resp = await self._http.get(url, headers=headers)
+            except (httpx.ConnectError, httpx.RemoteProtocolError):
+                if attempt < 2:
+                    await asyncio.sleep(0.35 * (2**attempt) + random.uniform(0.0, 0.15))
+                    continue
+                raise
+
+            last_resp = resp
+            if resp.status_code == 404:
+                raise PermanentIngestionError(
+                    f"Document object '{storage_path}' was not found in private storage."
+                )
+            if resp.status_code in _STORAGE_TRANSIENT_STATUSES and attempt < 2:
+                await asyncio.sleep(0.35 * (2**attempt) + random.uniform(0.0, 0.15))
+                continue
+            resp.raise_for_status()
+            return resp.content
+
+        assert last_resp is not None
+        last_resp.raise_for_status()
+        return last_resp.content
 
 
 class IngestionWorker:
@@ -167,7 +222,11 @@ class IngestionWorker:
         )
         self._embedding_registry: EmbeddingCatalogRegistry = (
             embedding_registry
-            or EmbeddingCatalogRegistry(connection_pool=connection_pool)
+            or (
+                EmbeddingCatalogRegistry(connection_pool=connection_pool)
+                if connection_pool is not None
+                else default_embedding_catalog_registry
+            )
         )
 
         self._default_downloader: Optional[SupabaseStorageDownloader] = None
@@ -264,9 +323,13 @@ class IngestionWorker:
         logger.info("Stopped IngestionWorker cleanly.")
 
     async def _poll_loop(self) -> None:
+        last_expired_sweep = 0.0
         while not self._stop_event.is_set():
             try:
-                await run_db(self._fail_exhausted_expired_jobs_sync)
+                now = time.monotonic()
+                if now - last_expired_sweep >= EXPIRED_SWEEP_INTERVAL_SECONDS:
+                    await run_db(self._fail_exhausted_expired_jobs_sync)
+                    last_expired_sweep = now
 
                 # Only claim a job if concurrency capacity is available
                 await self._semaphore.acquire()
@@ -324,13 +387,7 @@ class IngestionWorker:
     # PostgreSQL Queue Claiming, Heartbeat & Status Persistence
 
     def get_job_sync(self, job_id: str) -> Optional[Dict[str, Any]]:
-        sql = "SELECT * FROM public.ingestion_jobs WHERE id = %s::uuid LIMIT 1"
-        with get_db_connection(self._pool) as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(sql, (job_id,))
-                row = cur.fetchone()
-            conn.commit()
-        return dict(row) if row else None
+        return get_ingestion_job_sync(job_id, connection_pool=self._pool)
 
     def _fail_exhausted_expired_jobs_sync(self) -> int:
         """Fail jobs whose lease expired after already exhausting ``max_attempts``."""
@@ -393,16 +450,40 @@ class IngestionWorker:
 
     def _claim_next_job_sync(self) -> Optional[Dict[str, Any]]:
         sql = """
-            WITH next_job AS (
-                SELECT id
-                FROM public.ingestion_jobs
-                WHERE (
-                    status = 'queued'
-                    OR (status = 'running' AND locked_until < NOW())
+            WITH candidates AS (
+                (
+                    SELECT id, workspace_id, created_at
+                    FROM public.ingestion_jobs
+                    WHERE status = 'queued'
+                      AND attempts < max_attempts
+                    ORDER BY created_at ASC
+                    LIMIT 32
                 )
-                  AND attempts < max_attempts
-                ORDER BY created_at ASC
-                FOR UPDATE SKIP LOCKED
+                UNION ALL
+                (
+                    SELECT id, workspace_id, created_at
+                    FROM public.ingestion_jobs
+                    WHERE status = 'running'
+                      AND locked_until < NOW()
+                      AND attempts < max_attempts
+                    ORDER BY locked_until ASC, created_at ASC
+                    LIMIT 16
+                )
+            ),
+            running_counts AS (
+                SELECT workspace_id, COUNT(*) AS active_count
+                FROM public.ingestion_jobs
+                WHERE status = 'running'
+                  AND (locked_until IS NULL OR locked_until >= NOW())
+                GROUP BY workspace_id
+            ),
+            next_job AS (
+                SELECT j.id
+                FROM public.ingestion_jobs j
+                JOIN candidates c ON c.id = j.id
+                LEFT JOIN running_counts rc ON rc.workspace_id = j.workspace_id
+                ORDER BY COALESCE(rc.active_count, 0) ASC, j.created_at ASC
+                FOR UPDATE OF j SKIP LOCKED
                 LIMIT 1
             )
             UPDATE public.ingestion_jobs j
@@ -731,8 +812,8 @@ class IngestionWorker:
         with get_db_connection(self._pool) as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
-                    """
-                    SELECT *
+                    f"""
+                    SELECT {_DOC_META_COLUMNS}
                     FROM public.kb_documents
                     WHERE id = %s::uuid
                       AND kb_id = %s::uuid
@@ -773,8 +854,13 @@ class IngestionWorker:
         total = len(chunks)
         embedded: List[DocumentChunk] = []
 
-        for start in range(0, total, EMBED_BATCH_SIZE):
-            batch = chunks[start : start + EMBED_BATCH_SIZE]
+        if spec.deployment_type == "local":
+            batch_size = LOCAL_EMBED_BATCH_SIZE
+        else:
+            batch_size = PROVIDER_MAX_BATCH.get(spec.provider, EMBED_BATCH_SIZE)
+
+        for start in range(0, total, batch_size):
+            batch = chunks[start : start + batch_size]
             vectors = await self._embedder.embed(
                 [c.content for c in batch],
                 spec,
@@ -841,7 +927,7 @@ class IngestionWorker:
             progress=25,
         )
 
-        normalized: NormalizedDocument = await asyncio.to_thread(
+        normalized: NormalizedDocument = await run_cpu(
             parser.parse,
             file_bytes,
             filename,
@@ -850,9 +936,13 @@ class IngestionWorker:
             kb_id=kb_id,
             mime_type=mime_type,
         )
+        # Release raw download bytes immediately after parsing to reduce peak RSS
+        file_bytes = b""
 
         warnings: List[str] = list(normalized.warnings)
-        alnum_chars = sum(1 for ch in normalized.full_text if ch.isalnum())
+        alnum_chars = sum(
+            1 for _ in itertools.islice((ch for ch in normalized.full_text if ch.isalnum()), 5)
+        )
         if alnum_chars < 5:
             warn_suffix = f" ({'; '.join(warnings)})" if warnings else ""
             raise PermanentIngestionError(
@@ -882,7 +972,7 @@ class IngestionWorker:
             )
 
         chunker = self._chunker_registry.get(chunking_strategy)
-        chunks = await asyncio.to_thread(
+        chunks = await run_cpu(
             chunker.chunk,
             normalized,
             chunk_size,
@@ -925,13 +1015,26 @@ class IngestionWorker:
             progress=60,
         )
 
+        last_reported_pct = 60
+        last_reported_at = time.monotonic()
+
         async def report_embed_progress(done_count: int, total_count: int) -> None:
-            pct = 60 + int((done_count / max(1, total_count)) * 30)
+            nonlocal last_reported_pct, last_reported_at
+            pct = min(92, 60 + int((done_count / max(1, total_count)) * 30))
+            now = time.monotonic()
+            if (
+                done_count < total_count
+                and pct - last_reported_pct < 5
+                and (now - last_reported_at) < 2.0
+            ):
+                return
+            last_reported_pct = pct
+            last_reported_at = now
             await run_db(
                 self._update_document_progress_sync,
                 document_id,
                 status="embedding",
-                progress=min(92, pct),
+                progress=pct,
             )
 
         embed_start = time.monotonic()
@@ -1024,7 +1127,7 @@ class IngestionWorker:
                     kb = cur.fetchone()
                     cur.execute(
                         """
-                        SELECT id, filename, mime_type, storage_path, extracted_text, metadata
+                        SELECT id, filename, mime_type, storage_path, metadata
                         FROM public.kb_documents
                         WHERE kb_id = %s::uuid
                           AND workspace_id = %s::uuid
@@ -1038,6 +1141,24 @@ class IngestionWorker:
             if kb is None:
                 raise PermanentIngestionError(f"Knowledge base '{kb_id}' not found.")
             return dict(kb), docs
+
+        def load_doc_extracted_text_sync(target_doc_id: str) -> str:
+            with get_db_connection(self._pool) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT extracted_text
+                        FROM public.kb_documents
+                        WHERE id = %s::uuid
+                          AND kb_id = %s::uuid
+                          AND workspace_id = %s::uuid
+                        LIMIT 1
+                        """,
+                        (target_doc_id, kb_id, workspace_id),
+                    )
+                    row = cur.fetchone()
+                conn.commit()
+            return str(row[0] or "").strip() if row else ""
 
         kb_row, ready_docs = await run_db(load_kb_and_docs_sync)
 
@@ -1073,10 +1194,11 @@ class IngestionWorker:
         total_reindexed_tokens = 0
         reindex_started_at = time.monotonic()
         total_docs = len(ready_docs)
+        last_reindex_pct = -1
         for idx, doc_row in enumerate(ready_docs):
             doc_id = str(doc_row["id"])
             filename = str(doc_row["filename"])
-            extracted_text = str(doc_row.get("extracted_text") or "").strip()
+            extracted_text = await run_db(load_doc_extracted_text_sync, doc_id)
 
             normalized: NormalizedDocument
             if extracted_text:
@@ -1093,7 +1215,7 @@ class IngestionWorker:
             else:
                 parser = self._parser_registry.get_for_filename(filename)
                 raw = await self._storage_downloader(str(doc_row["storage_path"]))
-                normalized = await asyncio.to_thread(
+                normalized = await run_cpu(
                     parser.parse,
                     raw,
                     filename,
@@ -1102,8 +1224,9 @@ class IngestionWorker:
                     kb_id=kb_id,
                     mime_type=doc_row.get("mime_type"),
                 )
+                raw = b""
 
-            chunks = await asyncio.to_thread(
+            chunks = await run_cpu(
                 chunker.chunk,
                 normalized,
                 new_chunk_size,
@@ -1135,22 +1258,24 @@ class IngestionWorker:
                 doc_updates.append((doc_id, 0, 0))
 
             progress = int(((idx + 1) / max(1, total_docs)) * 95)
+            if idx == total_docs - 1 or progress - last_reindex_pct >= 5:
+                last_reindex_pct = progress
 
-            def update_reindex_progress(pct: int = progress) -> None:
-                with get_db_connection(self._pool) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            UPDATE public.knowledge_bases
-                            SET reindex_progress = %s,
-                                updated_at = NOW()
-                            WHERE id = %s::uuid
-                            """,
-                            (pct, kb_id),
-                        )
-                    conn.commit()
+                def update_reindex_progress(pct: int = progress) -> None:
+                    with get_db_connection(self._pool) as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                """
+                                UPDATE public.knowledge_bases
+                                SET reindex_progress = %s,
+                                    updated_at = NOW()
+                                WHERE id = %s::uuid
+                                """,
+                                (pct, kb_id),
+                            )
+                        conn.commit()
 
-            await run_db(update_reindex_progress)
+                await run_db(update_reindex_progress)
 
         # Atomic version swap + cleanup of older versions
         def swap_version_sync() -> None:
@@ -1183,29 +1308,29 @@ class IngestionWorker:
                             kb_id,
                         ),
                     )
-                    for doc_id, c_count, t_count in doc_updates:
-                        cur.execute(
+                    if doc_updates:
+                        meta_patch = json.dumps(
+                            {
+                                "embedding_model_id": new_model_id,
+                                "embedding_dim": new_dim,
+                                "index_version": target_version,
+                                "chunking_strategy": new_strategy,
+                            }
+                        )
+                        execute_values(
+                            cur,
                             """
-                            UPDATE public.kb_documents
-                            SET chunk_count = %s,
-                                token_count = %s,
-                                metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb,
+                            UPDATE public.kb_documents AS d
+                            SET chunk_count = v.c_count,
+                                token_count = v.t_count,
+                                metadata = COALESCE(d.metadata, '{}'::jsonb) || v.meta_patch::jsonb,
                                 updated_at = NOW()
-                            WHERE id = %s::uuid
+                            FROM (VALUES %s) AS v(doc_id, c_count, t_count, meta_patch)
+                            WHERE d.id = v.doc_id::uuid
                             """,
-                            (
-                                c_count,
-                                t_count,
-                                json.dumps(
-                                    {
-                                        "embedding_model_id": new_model_id,
-                                        "embedding_dim": new_dim,
-                                        "index_version": target_version,
-                                        "chunking_strategy": new_strategy,
-                                    }
-                                ),
-                                doc_id,
-                            ),
+                            [(doc_id, c_count, t_count, meta_patch) for doc_id, c_count, t_count in doc_updates],
+                            template="(%s::uuid, %s::int, %s::int, %s::text)",
+                            page_size=250,
                         )
                     cur.execute(
                         """

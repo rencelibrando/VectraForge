@@ -1,15 +1,23 @@
 # Production single-node SaaS stack for VectraForge v1
 # Usage:
-#   cp .env.example .env.prod   # populate real production secrets & DOMAIN
+#   cp .env.example .env.prod   # populate real production secrets and DOMAIN
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   caddy:
     image: caddy:2.9-alpine
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN}
     volumes:
@@ -18,6 +26,19 @@ services:
       - caddy_config:/config
     networks:
       - vectraforge-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          memory: 64M
     depends_on:
       frontend:
         condition: service_healthy
@@ -28,11 +49,13 @@ services:
     build:
       context: ./frontend
       args:
+        BACKEND_URL: http://backend-node:4000
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
         NEXT_PUBLIC_API_URL: https://api.${DOMAIN}
         NEXT_PUBLIC_BACKEND_URL: https://api.${DOMAIN}
     restart: unless-stopped
+    logging: *default-logging
     environment:
       NODE_ENV: production
       BACKEND_URL: http://backend-node:4000
@@ -40,6 +63,13 @@ services:
       - "3000"
     networks:
       - vectraforge-internal
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          memory: 128M
     depends_on:
       backend-node:
         condition: service_healthy
@@ -48,11 +78,14 @@ services:
     build:
       context: ./backend-node
     restart: unless-stopped
+    logging: *default-logging
     env_file:
       - .env.prod
     environment:
       NODE_ENV: production
       PORT: "4000"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      NODE_DB_POOL_MAX: ${NODE_DB_POOL_MAX:-15}
       RAG_SERVICE_URL: http://rag-api:8000
       ALLOWED_ORIGINS: https://app.${DOMAIN}
       RATE_LIMIT_STORE: memory
@@ -60,6 +93,13 @@ services:
       - "4000"
     networks:
       - vectraforge-internal
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 512M
+        reservations:
+          memory: 128M
     depends_on:
       rag-api:
         condition: service_healthy
@@ -68,9 +108,12 @@ services:
     build:
       context: ./service-rag-python
     restart: unless-stopped
+    logging: *default-logging
     env_file:
       - .env.prod
     environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PYTHON_DB_POOL_MAX: ${PYTHON_DB_POOL_MAX:-15}
       EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
       ENABLE_INGESTION_WORKER: "true"
       INGESTION_MAX_CONCURRENT: "2"
@@ -82,6 +125,13 @@ services:
       - "8000"
     networks:
       - vectraforge-internal
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 3G
+        reservations:
+          memory: 1G
 
 networks:
   vectraforge-internal:

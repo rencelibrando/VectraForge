@@ -4,6 +4,8 @@ import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
 import { requireAuth } from '../middleware/auth.js';
+import { invalidateApiKeyCache } from '../middleware/apiKeyAuth.js';
+import { invalidateWorkspaceRoleCache } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { purgeWorkspaceStorageBlobs } from '../services/workspaceCleanup.js';
 
@@ -11,37 +13,66 @@ dotenv.config({ quiet: true });
 
 const router = express.Router();
 
-// High-speed In-Memory Avatar Cache for Client Latency Optimization
-// Prevents redundant round-trips to Supabase storage on every page navigation
-const avatarMemoryCache = new Map(); // userId -> { buffer, contentType, etag, expiresAt }
-const AVATAR_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes TTL
+// Bounded LRU in-memory avatar cache (capped by entry count AND total bytes)
+const avatarMemoryCache = new Map(); // userId -> { buffer, contentType, etag, size, expiresAt }
+const AVATAR_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_AVATAR_CACHE_ENTRIES = 200;
+const MAX_AVATAR_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_SINGLE_CACHED_AVATAR_BYTES = 4 * 1024 * 1024;
+let avatarCacheTotalBytes = 0;
+
+function deleteCachedAvatarEntry(userId) {
+  const existing = avatarMemoryCache.get(userId);
+  if (existing) {
+    avatarCacheTotalBytes = Math.max(0, avatarCacheTotalBytes - existing.size);
+    avatarMemoryCache.delete(userId);
+  }
+}
 
 function getCachedAvatar(userId) {
   const item = avatarMemoryCache.get(userId);
   if (!item) return null;
   if (Date.now() > item.expiresAt) {
-    avatarMemoryCache.delete(userId);
+    deleteCachedAvatarEntry(userId);
     return null;
   }
+  avatarMemoryCache.delete(userId);
+  avatarMemoryCache.set(userId, item);
   return item;
 }
 
 function setCachedAvatar(userId, buffer, contentType, etag) {
-  if (avatarMemoryCache.size >= MAX_AVATAR_CACHE_ENTRIES) {
+  const size = buffer ? buffer.length : 0;
+  if (size <= 0 || size > MAX_SINGLE_CACHED_AVATAR_BYTES) {
+    return;
+  }
+  deleteCachedAvatarEntry(userId);
+  const now = Date.now();
+  for (const [key, entry] of avatarMemoryCache.entries()) {
+    if (now > entry.expiresAt) {
+      deleteCachedAvatarEntry(key);
+    }
+  }
+  while (
+    avatarMemoryCache.size >= MAX_AVATAR_CACHE_ENTRIES ||
+    avatarCacheTotalBytes + size > MAX_AVATAR_CACHE_BYTES
+  ) {
     const oldestKey = avatarMemoryCache.keys().next().value;
-    if (oldestKey) avatarMemoryCache.delete(oldestKey);
+    if (oldestKey === undefined) break;
+    deleteCachedAvatarEntry(oldestKey);
   }
   avatarMemoryCache.set(userId, {
     buffer,
     contentType,
     etag,
-    expiresAt: Date.now() + AVATAR_CACHE_TTL_MS,
+    size,
+    expiresAt: now + AVATAR_CACHE_TTL_MS,
   });
+  avatarCacheTotalBytes += size;
 }
 
 function invalidateCachedAvatar(userId) {
-  if (userId) avatarMemoryCache.delete(userId);
+  if (userId) deleteCachedAvatarEntry(userId);
 }
 
 // In-memory profile data cache (30s TTL per user)
@@ -323,8 +354,6 @@ router.post('/me/avatar', requireAuth, avatarUpload.single('avatar'), async (req
       return res.status(400).json({ error: 'No image file uploaded' });
     }
 
-    await ensureAvatarsBucket();
-
     const userId = req.user.id;
     const ext = req.file.originalname.split('.').pop() || 'png';
     const filePath = `${userId}/avatar.${ext}`;
@@ -332,13 +361,23 @@ router.post('/me/avatar', requireAuth, avatarUpload.single('avatar'), async (req
     // Invalidate any existing cached avatar in memory
     invalidateCachedAvatar(userId);
 
-    // Upload with supabaseAdmin (service role, always works)
-    const { error: uploadError } = await supabaseAdmin.storage
+    // Upload with supabaseAdmin (re-verify bucket once only if missing)
+    let { error: uploadError } = await supabaseAdmin.storage
       .from('avatars')
       .upload(filePath, req.file.buffer, {
         contentType: req.file.mimetype,
-        upsert: true
+        upsert: true,
       });
+
+    if (uploadError && String(uploadError.message || '').toLowerCase().includes('not found')) {
+      await ensureAvatarsBucket();
+      ({ error: uploadError } = await supabaseAdmin.storage
+        .from('avatars')
+        .upload(filePath, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: true,
+        }));
+    }
 
     if (uploadError) {
       console.error('Avatar storage upload error in backend:', uploadError);
@@ -563,9 +602,14 @@ router.delete('/me', requireAuth, async (req, res, next) => {
       client.release();
     }
 
-    // 5. Invalidate memory caches
+    // 5. Invalidate memory and auth caches
     invalidateCachedAvatar(userId);
     invalidateCachedProfile(userId);
+    invalidateWorkspaceRoleCache(null, userId);
+    for (const wsId of soloWorkspaceIds) {
+      invalidateWorkspaceRoleCache(wsId);
+      invalidateApiKeyCache({ workspaceId: wsId });
+    }
 
     // 6. Permanently delete user from Supabase auth.users
     const { error: authDeleteError } = await supabaseAdmin.auth.admin.deleteUser(userId);

@@ -1,15 +1,12 @@
 # Production Dockerfile for VectraForge Node.js API Gateway
-FROM node:22-alpine
+FROM node:22.14-alpine
 
 WORKDIR /app
 
-COPY package*.json ./
+COPY --chown=node:node package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY . .
-
-RUN mkdir -p /app/uploads \
-    && chown -R node:node /app
+COPY --chown=node:node . .
 
 ENV NODE_ENV=production
 ENV PORT=4000

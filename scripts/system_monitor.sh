@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# CIVIL-LEX Live System, Resource & LLM Concurrency Queue Monitor
+# VectraForge Live System, Resource & LLM Concurrency Queue Monitor
 # Displays real-time host hardware metrics (CPU, RAM, Swap, Disk, Net I/O),
 # per-core CPU load, service process resources, service health statuses,
 # a scrollable online users directory, and live LLM inference concurrency queue statistics.
@@ -22,16 +22,16 @@ for env_file in "${ROOT_DIR}/.env" "${ROOT_DIR}/service-rag-python/.env" "${ROOT
   fi
 done
 
-SESSION_NAME="${CIVILEX_TMUX_SESSION:-civilex}"
+SESSION_NAME="${TMUX_SESSION:-vectraforge}"
 MONITOR_WINDOW_NAME="System-Monitor"
 
 # Shared memory cache paths for ultra-fast non-blocking data exchange
 CACHE_DIR="/dev/shm"
 [ ! -d "$CACHE_DIR" ] && CACHE_DIR="/tmp"
-QUEUE_CACHE="${CACHE_DIR}/civilex_mon_queue.json"
-USERS_CACHE="${CACHE_DIR}/civilex_mon_users.json"
-LM_CACHE="${CACHE_DIR}/civilex_mon_lm.json"
-POLL_LOCK="${CACHE_DIR}/civilex_mon_poll.lock"
+QUEUE_CACHE="${CACHE_DIR}/vectraforge_mon_queue.json"
+USERS_CACHE="${CACHE_DIR}/vectraforge_mon_users.json"
+LM_CACHE="${CACHE_DIR}/vectraforge_mon_lm.json"
+POLL_LOCK="${CACHE_DIR}/vectraforge_mon_poll.lock"
 
 # ANSI Color & Formatting Tokens
 BOLD="\033[1m"
@@ -354,16 +354,23 @@ trigger_background_poll() {
   LAST_POLL_TIME=$now
 
   (
-    # 1. Fetch Python RAG queue status
-    curl -s --connect-timeout 0.6 --max-time 1.2 http://localhost:8000/system/queue-status > "${QUEUE_CACHE}.tmp" 2>/dev/null && \
+    # 1. Fetch Python RAG queue status with internal service key authentication
+    local rag_url="${RAG_SERVICE_URL:-http://127.0.0.1:8000}"
+    rag_url="${rag_url%/}"
+    local -a rag_headers=()
+    if [ -n "${INTERNAL_SERVICE_SECRET:-}" ]; then
+      rag_headers=(-H "X-Internal-Service-Key: ${INTERNAL_SERVICE_SECRET}")
+    fi
+    curl -s --connect-timeout 0.6 --max-time 1.2 "${rag_headers[@]}" "${rag_url}/system/queue-status" > "${QUEUE_CACHE}.tmp" 2>/dev/null && \
       mv -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null || rm -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null
 
     # 2. Fetch Backend Node online users
-    curl -s --connect-timeout 0.5 --max-time 1.0 http://localhost:4000/api/system/online-users > "${USERS_CACHE}.tmp" 2>/dev/null && \
+    local gw_port="${PORT:-4000}"
+    curl -s --connect-timeout 0.5 --max-time 1.0 "http://127.0.0.1:${gw_port}/api/system/online-users" > "${USERS_CACHE}.tmp" 2>/dev/null && \
       mv -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null || rm -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null
 
-    # 3. Direct LM Studio models check
-    local lm_endpoint="${LM_STUDIO_URL:-http://10.57.24.131:1234/v1}"
+    # 3. Direct local LLM models check (configured via env, no hardcoded LAN IPs)
+    local lm_endpoint="${PLATFORM_LOCAL_LLM_URL:-${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}}"
     local lm_base="${lm_endpoint%/v1}"
     lm_base="${lm_base%/v1/}"
     lm_base="${lm_base%/}"
@@ -387,7 +394,7 @@ launch_in_tmux() {
     return
   fi
 
-  local MON_SESSION="civilex-monitor"
+  local MON_SESSION="vectraforge-monitor"
 
   if ! tmux has-session -t "$MON_SESSION" 2>/dev/null; then
     echo -e "${GREEN}[OK] Launching dedicated system monitor session '${MON_SESSION}'...${RESET}"
@@ -532,7 +539,7 @@ generate_frame() {
   [ -f "$QUEUE_CACHE" ] && queue_json=$(cat "$QUEUE_CACHE" 2>/dev/null || true)
 
   local active_queries=0 queued_queries=0 max_concurrent=1 total_served=0 avg_latency="0.0"
-  local lm_server_online=false lm_model_loaded=false lm_latency="-" lm_url="${LM_STUDIO_URL:-http://10.57.24.131:1234/v1}"
+  local lm_server_online=false lm_model_loaded=false lm_latency="-" lm_url="${PLATFORM_LOCAL_LLM_URL:-${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}}"
   local active_model="None" lm_ctx=""
   local -a active_slot_lines=()
   local -a waiter_lines=()
@@ -710,10 +717,10 @@ generate_frame() {
   # Section: Header
   frame+="${BOX_TOP}"
   if [ "$term_cols" -ge 140 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}${CYAN}CIVIL-LEX LIVE SYSTEM, RESOURCE & CONCURRENCY MONITOR${RESET}  ${DIM}│ Host:${RESET} ${WHITE}${HOST_NAME}${RESET}  ${DIM}│ Arch:${RESET} ${WHITE}${ARCH_NAME}${RESET}  ${DIM}│ CPU:${RESET} ${CYAN}${CPU_MODEL}${RESET}  ${DIM}│ Threads:${RESET} ${YELLOW}${CPU_CORES}T${RESET}  ${DIM}│ Status:${RESET} ${GREEN}Live Telemetry${RESET}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}${CYAN}VECTRAFORGE LIVE SYSTEM, RESOURCE & CONCURRENCY MONITOR${RESET}  ${DIM}│ Host:${RESET} ${WHITE}${HOST_NAME}${RESET}  ${DIM}│ Arch:${RESET} ${WHITE}${ARCH_NAME}${RESET}  ${DIM}│ CPU:${RESET} ${CYAN}${CPU_MODEL}${RESET}  ${DIM}│ Threads:${RESET} ${YELLOW}${CPU_CORES}T${RESET}  ${DIM}│ Status:${RESET} ${GREEN}Live Telemetry${RESET}${CLEAR_LINE}\n"
     frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Time:${RESET} ${WHITE}${now_str}${RESET}  ${DIM}│ Uptime:${RESET} ${WHITE}${uptime_str}${RESET}  ${DIM}│ Session:${RESET} ${CYAN}${SESSION_NAME}${RESET}  ${DIM}│ Window:${RESET} ${CYAN}${MONITOR_WINDOW_NAME}${RESET}  ${DIM}│ Screen:${RESET} ${YELLOW}${term_cols}x${term_lines}${RESET}  ${DIM}│ RAM:${RESET} ${WHITE}${mem_total_gb}G Total${RESET}  ${DIM}│ Swap:${RESET} ${WHITE}${swap_total_gb}G${RESET}  ${DIM}│ Poll:${RESET} ${GREEN}Real-time${RESET}${CLEAR_LINE}\n"
   else
-    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}${CYAN}CIVIL-LEX LIVE SYSTEM, RESOURCE & CONCURRENCY MONITOR${RESET}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}${CYAN}VECTRAFORGE LIVE SYSTEM, RESOURCE & CONCURRENCY MONITOR${RESET}${CLEAR_LINE}\n"
     frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Time:${RESET} ${WHITE}${now_str}${RESET}  ${DIM}│ Uptime:${RESET} ${WHITE}${uptime_str}${RESET}  ${DIM}│ Win:${RESET} ${CYAN}${MONITOR_WINDOW_NAME}${RESET}  ${DIM}│ Screen:${RESET} ${YELLOW}${term_cols}x${term_lines}${RESET}${CLEAR_LINE}\n"
   fi
   frame+="${BOX_MID}"
@@ -919,7 +926,7 @@ generate_frame() {
       if [ "$term_cols" -ge 160 ]; then
         local extra_detail="Live Heartbeat · Active Session"
         if [[ "$u_status" =~ (Running|Query) ]]; then
-          extra_detail="Active Legal Intelligence Analysis"
+          extra_detail="Active RAG Query Analysis"
         elif [ "$u_last_seen" -gt 300 ] 2>/dev/null; then
           extra_detail="Session Idle (> 5 minutes inactive)"
         fi
@@ -1232,7 +1239,7 @@ case "${1:-}" in
     exit 0
     ;;
   --help|-h|-help|help)
-    echo -e "${BOLD}CIVIL-LEX System & Resource Monitor${RESET}"
+    echo -e "${BOLD}VectraForge System & Resource Monitor${RESET}"
     echo -e "Usage: ./scripts/system_monitor.sh [OPTION]"
     echo -e ""
     echo -e "Options:"

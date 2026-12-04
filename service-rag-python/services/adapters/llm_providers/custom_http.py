@@ -20,6 +20,7 @@ from services.ports.llm import LLMProviderError
 
 _EXACT_PLACEHOLDER_RE = re.compile(r"^\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}$")
 _INLINE_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+_BRACKET_INDEX_RE = re.compile(r"\[(\d+)\]")
 _ALLOWED_METHODS = frozenset({"POST", "PUT"})
 _DEFAULT_BODY_TEMPLATE: Dict[str, Any] = {
     "model": "{{model_id}}",
@@ -68,7 +69,7 @@ def extract_by_path(data: Any, path: Optional[str]) -> Any:
     """Resolve a dot-delimited or bracket-indexed path (e.g. 'data.choices[0].text')."""
     if not path or not isinstance(path, str):
         return None
-    normalized = re.sub(r"\[(\d+)\]", r".\1", path.strip())
+    normalized = _BRACKET_INDEX_RE.sub(r".\1", path.strip())
     tokens = [tok for tok in normalized.split(".") if tok]
     current = data
     for token in tokens:
@@ -185,28 +186,13 @@ class CustomHTTPProvider(BaseHttpLLMProvider):
         *,
         timeout: Optional[httpx.Timeout] = None,
     ) -> AsyncIterator[StreamChunk]:
-        try:
-            response = await self._client.request(
-                method,
-                url,
-                json=body,
-                headers=headers,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
-
-        if response.status_code >= 300:
-            raise map_http_status_error(
-                response.status_code,
-                response.text,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            )
+        response = await self._post_with_retry(
+            url,
+            json_body=body,
+            headers=headers,
+            timeout=timeout,
+            method=method,
+        )
 
         try:
             payload = response.json()

@@ -1,8 +1,10 @@
 import express from 'express';
 import crypto from 'crypto';
 import { requireAuth } from '../middleware/auth.js';
+import { invalidateApiKeyCache } from '../middleware/apiKeyAuth.js';
 import {
   WORKSPACE_ROLES,
+  invalidateWorkspaceRoleCache,
   isValidUuid,
   requireWorkspaceRole,
 } from '../middleware/workspaceAuth.js';
@@ -242,9 +244,7 @@ async function fetchUserWorkspaces(userId) {
   return rows;
 }
 
-// ============================================================================
-// GET /api/workspaces — List all workspaces the authenticated user belongs to
-// ============================================================================
+// GET /api/workspaces: List all workspaces the authenticated user belongs to
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     let workspaces = await fetchUserWorkspaces(req.user.id);
@@ -258,9 +258,7 @@ router.get('/', requireAuth, async (req, res, next) => {
   }
 });
 
-// ============================================================================
-// POST /api/workspaces — Create a new workspace (caller becomes `owner`)
-// ============================================================================
+// POST /api/workspaces: Create a new workspace (caller becomes `owner`)
 router.post('/', requireAuth, async (req, res, next) => {
   try {
     const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -334,9 +332,7 @@ router.post('/', requireAuth, async (req, res, next) => {
   }
 });
 
-// ============================================================================
-// GET /api/workspaces/:id — Get workspace details (member+)
-// ============================================================================
+// GET /api/workspaces/:id: Get workspace details (member+)
 router.get(
   '/:id',
   requireAuth,
@@ -378,9 +374,7 @@ router.get(
   }
 );
 
-// ============================================================================
-// PATCH /api/workspaces/:id — Update workspace name, slug, and/or AI defaults
-// ============================================================================
+// PATCH /api/workspaces/:id: Update workspace name, slug, and/or AI defaults
 router.patch(
   '/:id',
   requireAuth,
@@ -480,9 +474,7 @@ router.patch(
   }
 );
 
-// ============================================================================
-// DELETE /api/workspaces/:id — Owner-only workspace deletion (purges Storage first)
-// ============================================================================
+// DELETE /api/workspaces/:id: Owner-only workspace deletion (purges Storage first)
 router.delete(
   '/:id',
   requireAuth,
@@ -509,6 +501,9 @@ router.delete(
         });
       }
 
+      invalidateWorkspaceRoleCache(req.workspaceId);
+      invalidateApiKeyCache({ workspaceId: req.workspaceId });
+
       return res.json({
         deleted: true,
         id: req.workspaceId,
@@ -520,9 +515,7 @@ router.delete(
   }
 );
 
-// ============================================================================
-// GET /api/workspaces/:id/members — List team members (member+)
-// ============================================================================
+// GET /api/workspaces/:id/members: List team members (member+)
 router.get(
   '/:id/members',
   requireAuth,
@@ -560,9 +553,7 @@ router.get(
   }
 );
 
-// ============================================================================
-// POST /api/workspaces/:id/members — Add existing registered user by email
-// ============================================================================
+// POST /api/workspaces/:id/members: Add existing registered user by email
 router.post(
   '/:id/members',
   requireAuth,
@@ -622,6 +613,8 @@ router.post(
           [req.workspaceId, targetUser.id, role]
         );
 
+        invalidateWorkspaceRoleCache(req.workspaceId, targetUser.id);
+
         return res.status(201).json({
           member: {
             ...inserted.rows[0],
@@ -645,9 +638,7 @@ router.post(
   }
 );
 
-// ============================================================================
-// PATCH /api/workspaces/:id/members/:userId — Update a member's RBAC role
-// ============================================================================
+// PATCH /api/workspaces/:id/members/:userId: Update a member's RBAC role
 router.patch(
   '/:id/members/:userId',
   requireAuth,
@@ -745,6 +736,7 @@ router.patch(
         );
 
         await client.query('COMMIT');
+        invalidateWorkspaceRoleCache(req.workspaceId, targetUserId);
 
         return res.json({
           member: {
@@ -773,9 +765,7 @@ router.patch(
   }
 );
 
-// ============================================================================
-// DELETE /api/workspaces/:id/members/:userId — Remove a member or leave workspace
-// ============================================================================
+// DELETE /api/workspaces/:id/members/:userId: Remove a member or leave workspace
 router.delete(
   '/:id/members/:userId',
   requireAuth,
@@ -857,6 +847,7 @@ router.delete(
         );
 
         await client.query('COMMIT');
+        invalidateWorkspaceRoleCache(req.workspaceId, targetUserId);
 
         return res.json({
           removed: true,

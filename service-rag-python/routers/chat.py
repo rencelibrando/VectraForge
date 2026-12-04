@@ -142,31 +142,18 @@ def _build_runtime(
         getattr(request.app.state, "reranker_registry", None) or default_reranker_registry
     )
 
-    async def load_mem(
+    async def load_session_ctx(
         ws_id: str,
         kb_id: str,
         sess_id: Optional[str],
         max_turns: int,
         uid: Optional[str],
-    ) -> List[Dict[str, str]]:
-        return await session_memory.load_session_history(
+    ) -> tuple[List[Dict[str, str]], Optional[str]]:
+        return await session_memory.load_session_context(
             workspace_id=ws_id,
             kb_id=kb_id,
             session_id=sess_id,
             max_turns=max_turns,
-            user_id=uid,
-        )
-
-    async def load_sum(
-        ws_id: str,
-        kb_id: str,
-        sess_id: Optional[str],
-        uid: Optional[str],
-    ) -> Optional[str]:
-        return await session_memory.load_session_summary(
-            workspace_id=ws_id,
-            kb_id=kb_id,
-            session_id=sess_id,
             user_id=uid,
         )
 
@@ -186,8 +173,7 @@ def _build_runtime(
         primary_llm=ctx.primary_llm,
         fallback_llm=ctx.fallback_llm,
         queue_manager=queue_manager,
-        memory_loader=load_mem,
-        summary_loader=load_sum,
+        session_context_loader=load_session_ctx,
         emit=emit,
         user_id=user_id,
         user_name=user_name,
@@ -306,6 +292,7 @@ async def chat_completion(
     x_user_name: str = Header(default="", alias="x-user-name"),
     x_user_email: str = Header(default="", alias="x-user-email"),
     x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
+    x_cancel_on_disconnect: Optional[str] = Header(default=None, alias="x-cancel-on-disconnect"),
 ) -> Any:
     """Execute Managed Full-RAG Chat in resumable SSE mode (default) or JSON mode."""
     workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
@@ -320,12 +307,17 @@ async def chat_completion(
             detail={"code": "MISSING_SCOPE", "error": "workspace_id and kb_id are required."},
         )
 
+    embedding_registry = getattr(request.app.state, "embedding_catalog", None)
+    llm_factory = getattr(request.app.state, "llm_factory", None)
+
     try:
         ctx = await load_rag_context(
             workspace_id=workspace_id,
             kb_id=kb_id,
             llm_connection_id=llm_conn_id,
             require_chat_llm=True,
+            embedding_registry=embedding_registry,
+            llm_factory=llm_factory,
         )
     except PipelineInputError as exc:
         raise HTTPException(
@@ -399,8 +391,17 @@ async def chat_completion(
             session_id=payload.session_id,
         )
 
+    is_ephemeral = not bool((payload.session_id or "").strip())
+    explicit_cancel = (x_cancel_on_disconnect or "").strip().lower() in ("1", "true", "yes")
+    cancel_on_disconnect = is_ephemeral or explicit_cancel
+
     session_key = (payload.session_id or "").strip() or f"ephemeral_{uuid.uuid4().hex}"
-    job = stream_jobs.create(session_key, x_user_id or "anon", workspace_id=workspace_id)
+    job = stream_jobs.create(
+        session_key,
+        x_user_id or "anon",
+        workspace_id=workspace_id,
+        cancel_on_disconnect=cancel_on_disconnect,
+    )
     await job.publish_event(JobStreamEvent(job_id=job.job_id).model_dump())
 
     async def emit_to_job(event: RagStreamEvent) -> None:

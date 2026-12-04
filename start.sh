@@ -169,13 +169,15 @@ ensure_local_supabase_if_requested() {
       return 0
     fi
     echo -e "${CYAN}[+] Starting local Supabase stack (ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT})...${RESET}"
-    if command -v supabase >/dev/null 2>&1; then
-      (cd "${ROOT_DIR}" && supabase start)
-    elif command -v npx >/dev/null 2>&1; then
-      (cd "${ROOT_DIR}" && npx supabase start)
-    else
-      echo -e "${YELLOW}[WARN] Neither 'supabase' nor 'npx' found in PATH; start Supabase manually.${RESET}"
+    if ! command -v npx >/dev/null 2>&1; then
+      echo -e "${YELLOW}[WARN] 'npx' not found in PATH; start Supabase manually with 'npx supabase start'.${RESET}"
+      return 0
     fi
+    if [ ! -x "${ROOT_DIR}/node_modules/.bin/supabase" ]; then
+      echo -e "${CYAN}[+] Installing the project-pinned Supabase CLI (npm install)...${RESET}"
+      (cd "${ROOT_DIR}" && npm install --no-audit --no-fund)
+    fi
+    (cd "${ROOT_DIR}" && npx --no-install supabase start)
     return 0
   fi
 

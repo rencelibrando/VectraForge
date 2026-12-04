@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from core.db import run_db
-from services.ingestion_worker import IngestionWorker
+from services.ingestion_worker import IngestionWorker, get_ingestion_job_sync
 
 router = APIRouter(prefix="/jobs", tags=["ingest"])
 
@@ -41,8 +41,10 @@ async def get_ingestion_job_status(
         raise HTTPException(status_code=400, detail="Invalid job_id UUID.") from exc
 
     worker: Optional[IngestionWorker] = getattr(request.app.state, "ingestion_worker", None)
-    reader = worker or IngestionWorker()
-    row = await run_db(reader.get_job_sync, job_id)
+    if worker is not None:
+        row = await run_db(worker.get_job_sync, job_id)
+    else:
+        row = await run_db(get_ingestion_job_sync, job_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Ingestion job not found.")
 

@@ -1,8 +1,10 @@
 import { dbPool } from './db.js';
 
-// In-memory active heartbeats map
+// In-memory active heartbeats map (bounded to prevent unbounded growth)
 // userId -> { userId, email, fullName, ip, client, lastActive, action }
 const inMemoryHeartbeats = new Map();
+const MAX_HEARTBEAT_ENTRIES = 5000;
+const HEARTBEAT_TTL_MS = 90_000;
 
 // Short cache for background database sessions to prevent thousands of simultaneous JOINs under stress load
 let cachedDbSessions = [];
@@ -57,13 +59,29 @@ export class PresenceService {
 
     const client = parseClientDevice(req?.headers?.['user-agent']);
 
+    const now = Date.now();
+    if (inMemoryHeartbeats.has(userId)) {
+      inMemoryHeartbeats.delete(userId);
+    } else if (inMemoryHeartbeats.size >= MAX_HEARTBEAT_ENTRIES) {
+      for (const [key, rec] of inMemoryHeartbeats.entries()) {
+        if (now - rec.lastActive > HEARTBEAT_TTL_MS) {
+          inMemoryHeartbeats.delete(key);
+        }
+      }
+      while (inMemoryHeartbeats.size >= MAX_HEARTBEAT_ENTRIES) {
+        const oldestKey = inMemoryHeartbeats.keys().next().value;
+        if (oldestKey === undefined) break;
+        inMemoryHeartbeats.delete(oldestKey);
+      }
+    }
+
     inMemoryHeartbeats.set(userId, {
       userId,
       email,
       fullName,
       ip,
       client,
-      lastActive: Date.now(),
+      lastActive: now,
       action,
     });
   }

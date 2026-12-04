@@ -5,6 +5,86 @@ export const WORKSPACE_ROLES = Object.freeze(['owner', 'admin', 'editor', 'viewe
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const MAX_ROLE_CACHE_ENTRIES = 2000;
+const roleCache = new Map();
+
+function getAuthCacheTtlMs() {
+  const raw = process.env.AUTH_CACHE_TTL_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 15000;
+  }
+  const parsed = Number.parseInt(String(raw), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 15000;
+}
+
+function getCachedWorkspaceRole(workspaceId, userId) {
+  const ttl = getAuthCacheTtlMs();
+  if (ttl <= 0) return undefined;
+  const key = `${workspaceId}:${userId}`;
+  const entry = roleCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    roleCache.delete(key);
+    return undefined;
+  }
+  roleCache.delete(key);
+  roleCache.set(key, entry);
+  return entry.role;
+}
+
+function setCachedWorkspaceRole(workspaceId, userId, role) {
+  const ttl = getAuthCacheTtlMs();
+  if (ttl <= 0) return;
+  const now = Date.now();
+  const key = `${workspaceId}:${userId}`;
+  if (roleCache.has(key)) {
+    roleCache.delete(key);
+  } else if (roleCache.size >= MAX_ROLE_CACHE_ENTRIES) {
+    for (const [k, v] of roleCache.entries()) {
+      if (now > v.expiresAt) roleCache.delete(k);
+    }
+    while (roleCache.size >= MAX_ROLE_CACHE_ENTRIES) {
+      const oldestKey = roleCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      roleCache.delete(oldestKey);
+    }
+  }
+  roleCache.set(key, { role, expiresAt: now + ttl });
+}
+
+/**
+ * Synchronously invalidate cached workspace membership roles after role changes,
+ * member removals, or workspace deletion.
+ *
+ * @param {string | null} [workspaceId]
+ * @param {string | null} [userId]
+ */
+export function invalidateWorkspaceRoleCache(workspaceId = null, userId = null) {
+  if (!workspaceId && !userId) {
+    roleCache.clear();
+    return;
+  }
+  if (workspaceId && userId) {
+    roleCache.delete(`${workspaceId}:${userId}`);
+    return;
+  }
+  if (workspaceId) {
+    const prefix = `${workspaceId}:`;
+    for (const key of roleCache.keys()) {
+      if (key.startsWith(prefix)) {
+        roleCache.delete(key);
+      }
+    }
+    return;
+  }
+  const suffix = `:${userId}`;
+  for (const key of roleCache.keys()) {
+    if (key.endsWith(suffix)) {
+      roleCache.delete(key);
+    }
+  }
+}
+
 export function isValidUuid(value) {
   return typeof value === 'string' && UUID_REGEX.test(value.trim());
 }
@@ -72,23 +152,27 @@ export function requireWorkspaceRole(allowedRoles = null, options = {}) {
         });
       }
 
-      const { rows } = await dbPool.query(
-        `SELECT role
-           FROM public.workspace_members
-          WHERE workspace_id = $1::uuid
-            AND user_id = $2::uuid
-          LIMIT 1`,
-        [workspaceId, userId]
-      );
+      let memberRole = getCachedWorkspaceRole(workspaceId, userId);
+      if (memberRole === undefined) {
+        const { rows } = await dbPool.query(
+          `SELECT role
+             FROM public.workspace_members
+            WHERE workspace_id = $1::uuid
+              AND user_id = $2::uuid
+            LIMIT 1`,
+          [workspaceId, userId]
+        );
 
-      if (rows.length === 0) {
-        return res.status(403).json({
-          error: 'You do not have access to this workspace.',
-          code: 'WORKSPACE_ACCESS_DENIED',
-        });
+        if (rows.length === 0) {
+          return res.status(403).json({
+            error: 'You do not have access to this workspace.',
+            code: 'WORKSPACE_ACCESS_DENIED',
+          });
+        }
+
+        memberRole = rows[0].role;
+        setCachedWorkspaceRole(workspaceId, userId, memberRole);
       }
-
-      const memberRole = rows[0].role;
       if (normalizedRoles && !normalizedRoles.includes(memberRole)) {
         return res.status(403).json({
           error: `This action requires one of the following workspace roles: ${normalizedRoles.join(', ')}.`,

@@ -101,6 +101,31 @@ export default function HistoryPage() {
   const [deletingSession, setDeletingSession] = useState<EnrichedSession | null>(null);
   const [isSubmittingDelete, setIsSubmittingDelete] = useState(false);
 
+  // Load workspace chat LLM connections once per workspace switch (independent of session filters)
+  useEffect(() => {
+    if (!activeWorkspaceId) {
+      return;
+    }
+    let cancelled = false;
+    const loadConnections = async () => {
+      try {
+        const llmRes = await apiFetch<{ connections: LLMConnection[] }>(
+          "/api/llm-connections?purpose=chat",
+          { workspaceId: activeWorkspaceId }
+        );
+        if (!cancelled) {
+          setLlmConnections(Array.isArray(llmRes?.connections) ? llmRes.connections : []);
+        }
+      } catch {
+        if (!cancelled) setLlmConnections([]);
+      }
+    };
+    void loadConnections();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceId]);
+
   useEffect(() => {
     if (!activeWorkspaceId) {
       return;
@@ -116,17 +141,11 @@ export default function HistoryPage() {
       const sessionsPath = qs.toString() ? `/api/sessions?${qs.toString()}` : "/api/sessions";
 
       try {
-        const [sessionData, llmRes] = await Promise.all([
-          apiFetch<EnrichedSession[]>(sessionsPath, { workspaceId: activeWorkspaceId }).catch(
-            () => []
-          ),
-          apiFetch<{ connections: LLMConnection[] }>("/api/llm-connections?purpose=chat", {
-            workspaceId: activeWorkspaceId,
-          }).catch(() => ({ connections: [] })),
-        ]);
+        const sessionData = await apiFetch<EnrichedSession[]>(sessionsPath, {
+          workspaceId: activeWorkspaceId,
+        }).catch(() => []);
         if (cancelled) return;
         setSessions(Array.isArray(sessionData) ? sessionData : []);
-        setLlmConnections(Array.isArray(llmRes?.connections) ? llmRes.connections : []);
       } finally {
         if (!cancelled) setIsLoading(false);
       }

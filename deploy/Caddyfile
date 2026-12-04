@@ -1,23 +1,32 @@
 # Production Caddy reverse proxy for VectraForge v1
-# Splits browser console (app.) from external /v1 API & SSE streams (api.)
+# Splits browser console (app.) from external /v1 API and SSE streams (api.)
 
 app.{$DOMAIN} {
+	encode zstd gzip
+
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		X-Frame-Options "SAMEORIGIN"
+		?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Frame-Options "SAMEORIGIN"
 		-Server
 	}
 
-	reverse_proxy frontend:3000
+	reverse_proxy frontend:3000 {
+		header_up X-Request-Id {http.request.uuid}
+	}
 }
 
 api.{$DOMAIN} {
+	@compressible {
+		not path /api/chat* /v1/kbs/*/chat*
+	}
+	encode @compressible zstd gzip
+
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
+		?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
 	}
 
@@ -26,6 +35,7 @@ api.{$DOMAIN} {
 	}
 
 	reverse_proxy backend-node:4000 {
+		header_up X-Request-Id {http.request.uuid}
 		# Disable response buffering so SSE chunks stream immediately
 		flush_interval -1
 		transport http {

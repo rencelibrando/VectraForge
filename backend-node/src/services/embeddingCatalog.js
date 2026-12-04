@@ -38,8 +38,21 @@ function getHfHubCacheDir() {
   return path.join(os.homedir(), '.cache', 'huggingface', 'hub');
 }
 
+const CATALOG_CACHE_TTL_MS = 300_000;
+const HF_CACHE_CHECK_TTL_MS = 60_000;
+
+let cachedCatalogRows = null;
+let cachedCatalogExpiresAt = 0;
+const hfCacheStatusMap = new Map();
+
+export function invalidateEmbeddingCatalogCache() {
+  cachedCatalogRows = null;
+  cachedCatalogExpiresAt = 0;
+  hfCacheStatusMap.clear();
+}
+
 /**
- * Check whether a Hugging Face local embedding model snapshot exists on disk.
+ * Check whether a Hugging Face local embedding model snapshot exists on disk (sync helper).
  *
  * @param {string} modelName
  * @param {string} [cacheDir]
@@ -55,6 +68,70 @@ export function isLocalHfModelCached(modelName, cacheDir = getHfHubCacheDir()) {
   } catch {
     return false;
   }
+}
+
+async function isLocalHfModelCachedAsync(modelName, cacheDir = getHfHubCacheDir()) {
+  if (!modelName) return false;
+  const key = `${cacheDir}|${String(modelName).trim()}`;
+  const now = Date.now();
+  const cached = hfCacheStatusMap.get(key);
+  if (cached && now < cached.expiresAt) {
+    return cached.value;
+  }
+  const folder = `models--${String(modelName).trim().replace(/\//g, '--')}`;
+  const snapshotsDir = path.join(cacheDir, folder, 'snapshots');
+  let found = false;
+  try {
+    const entries = await fs.promises.readdir(snapshotsDir, { withFileTypes: true });
+    found = entries.some((entry) => entry.isDirectory());
+  } catch {
+    found = false;
+  }
+  if (hfCacheStatusMap.size > 200) {
+    hfCacheStatusMap.clear();
+  }
+  hfCacheStatusMap.set(key, { value: found, expiresAt: now + HF_CACHE_CHECK_TTL_MS });
+  return found;
+}
+
+async function loadEnabledCatalogRows() {
+  const now = Date.now();
+  if (cachedCatalogRows && now < cachedCatalogExpiresAt) {
+    return cachedCatalogRows;
+  }
+  const res = await dbPool.query(
+    `SELECT
+       id,
+       provider,
+       model_name,
+       display_name,
+       dimensions,
+       max_tokens,
+       deployment_type,
+       languages,
+       query_prefix,
+       passage_prefix,
+       supports_matryoshka,
+       matryoshka_dims,
+       requires_api_key,
+       requires_remote_code,
+       estimated_cost_per_1m_tokens,
+       recommended_for,
+       is_enabled,
+       metadata
+     FROM public.embedding_models
+     WHERE is_enabled = TRUE
+     ORDER BY
+       CASE deployment_type
+         WHEN 'local' THEN 1
+         WHEN 'cloud_api' THEN 2
+         ELSE 3
+       END,
+       display_name ASC`
+  );
+  cachedCatalogRows = res.rows || [];
+  cachedCatalogExpiresAt = now + CATALOG_CACHE_TTL_MS;
+  return cachedCatalogRows;
 }
 
 function hasPlatformApiKey(provider) {
@@ -74,37 +151,8 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
   const allowRemoteCode = isRemoteCodeAllowed();
   const offlineMode = isHfOfflineMode();
 
-  const [catalogRes, connRes] = await Promise.all([
-    dbPool.query(
-      `SELECT
-         id,
-         provider,
-         model_name,
-         display_name,
-         dimensions,
-         max_tokens,
-         deployment_type,
-         languages,
-         query_prefix,
-         passage_prefix,
-         supports_matryoshka,
-         matryoshka_dims,
-         requires_api_key,
-         requires_remote_code,
-         estimated_cost_per_1m_tokens,
-         recommended_for,
-         is_enabled,
-         metadata
-       FROM public.embedding_models
-       WHERE is_enabled = TRUE
-       ORDER BY
-         CASE deployment_type
-           WHEN 'local' THEN 1
-           WHEN 'cloud_api' THEN 2
-           ELSE 3
-         END,
-         display_name ASC`
-    ),
+  const [catalogRows, connRes] = await Promise.all([
+    loadEnabledCatalogRows(),
     dbPool.query(
       `SELECT
          id,
@@ -136,7 +184,20 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
 
   const customEmbeddingConns = workspaceConns.filter((c) => c.purpose === 'embedding');
 
-  const models = (catalogRes.rows || []).map((row) => {
+  const localCachedMap = new Map();
+  if (offlineMode) {
+    const localRows = catalogRows.filter(
+      (row) => row.deployment_type === 'local' && !(row.requires_remote_code && !allowRemoteCode)
+    );
+    const checks = await Promise.all(
+      localRows.map(async (row) => [row.model_name, await isLocalHfModelCachedAsync(row.model_name)])
+    );
+    for (const [name, cached] of checks) {
+      localCachedMap.set(name, cached);
+    }
+  }
+
+  const models = catalogRows.map((row) => {
     const deploymentType = row.deployment_type;
     let isReady = true;
     let readinessReason = null;
@@ -148,7 +209,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
         isReady = false;
         readinessReason =
           'Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine.';
-      } else if (offlineMode && !isLocalHfModelCached(row.model_name)) {
+      } else if (offlineMode && !localCachedMap.get(row.model_name)) {
         isReady = false;
         readinessReason =
           'Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally.';

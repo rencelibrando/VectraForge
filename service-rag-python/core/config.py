@@ -15,15 +15,26 @@ if service_env_path.exists():
 else:
     load_dotenv(override=True)
 
-# --- Database & Storage ---
+# Database & Storage
 POSTGRES_DB_URL = os.getenv(
     "POSTGRES_DB_URL",
     os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:54422/postgres"),
 )
+DB_POOL_MIN = max(1, int(os.getenv("DB_POOL_MIN", "1")))
+PYTHON_DB_POOL_MAX = max(
+    DB_POOL_MIN,
+    int(os.getenv("PYTHON_DB_POOL_MAX", os.getenv("DB_POOL_MAX", "15"))),
+)
+DB_STATEMENT_TIMEOUT_MS = max(0, int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "30000")))
+DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = max(
+    0, int(os.getenv("DB_IDLE_IN_TRANSACTION_TIMEOUT_MS", "30000"))
+)
+DB_CONNECT_TIMEOUT_SECONDS = max(1, int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "10")))
 SUPABASE_URL = os.getenv("SUPABASE_URL", "http://localhost:54421")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper()
 
-# --- Security & Networking ---
+# Security & Networking
 INTERNAL_SERVICE_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "").strip()
 CREDENTIALS_ENCRYPTION_KEY = os.getenv("CREDENTIALS_ENCRYPTION_KEY", "").strip()
 ALLOWED_ORIGINS = [
@@ -37,8 +48,10 @@ ALLOWED_INTERNAL_MODEL_HOSTS = [
     for host in os.getenv("ALLOWED_INTERNAL_MODEL_HOSTS", "localhost,127.0.0.1,host.docker.internal").split(",")
     if host.strip()
 ]
+LLM_PROVIDER_TIMEOUT_SECONDS = float(os.getenv("LLM_PROVIDER_TIMEOUT_SECONDS", "110.0"))
+LLM_CONNECT_TIMEOUT_SECONDS = float(os.getenv("LLM_CONNECT_TIMEOUT_SECONDS", "10.0"))
 
-# --- Embeddings & Bounded Ingestion Worker ---
+# Embeddings, Rerankers, Caches & Bounded Ingestion Worker
 DEFAULT_EMBEDDING_MODEL = os.getenv(
     "DEFAULT_EMBEDDING_MODEL",
     os.getenv("EMBEDDING_MODEL_NAME", "intfloat/multilingual-e5-base"),
@@ -47,6 +60,13 @@ EMBEDDING_MODEL_NAME = DEFAULT_EMBEDDING_MODEL
 EMBEDDING_DIMENSION = int(os.getenv("EMBEDDING_DIMENSION", "768"))
 EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "cpu").strip().lower()
 MAX_LOADED_LOCAL_EMBEDDERS = int(os.getenv("MAX_LOADED_LOCAL_EMBEDDERS", "1"))
+MAX_LOADED_LOCAL_RERANKERS = max(1, int(os.getenv("MAX_LOADED_LOCAL_RERANKERS", "1")))
+TORCH_NUM_THREADS = max(0, int(os.getenv("TORCH_NUM_THREADS", "0")))
+TORCH_NUM_INTEROP_THREADS = max(1, int(os.getenv("TORCH_NUM_INTEROP_THREADS", "1")))
+CPU_EXECUTOR_MAX_WORKERS = max(1, int(os.getenv("CPU_EXECUTOR_MAX_WORKERS", "2")))
+QUERY_EMBED_CACHE_MAXSIZE = max(0, int(os.getenv("QUERY_EMBED_CACHE_MAXSIZE", "512")))
+QUERY_EMBED_CACHE_TTL_SECONDS = max(0.0, float(os.getenv("QUERY_EMBED_CACHE_TTL_SECONDS", "120.0")))
+EMBEDDING_CATALOG_TTL_SECONDS = max(0.0, float(os.getenv("EMBEDDING_CATALOG_TTL_SECONDS", "300.0")))
 ALLOW_TRUST_REMOTE_CODE_MODELS = (
     os.getenv("ALLOW_TRUST_REMOTE_CODE_MODELS", "false").strip().lower() == "true"
 )

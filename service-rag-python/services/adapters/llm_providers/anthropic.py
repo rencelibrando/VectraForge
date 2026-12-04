@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
@@ -10,6 +11,9 @@ import httpx
 from schemas.contracts import StreamChunk
 from services.adapters.llm_providers.base import (
     BaseHttpLLMProvider,
+    RETRYABLE_TRANSPORT_EXCEPTIONS,
+    TRANSIENT_HTTP_STATUSES,
+    compute_retry_backoff,
     map_http_status_error,
     map_transport_error,
     normalize_messages,
@@ -118,65 +122,99 @@ class AnthropicProvider(BaseHttpLLMProvider):
         )
 
         input_tokens = 0
-        try:
-            async with self._client.stream("POST", url, json=payload, headers=headers) as response:
-                if response.status_code >= 300:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise map_http_status_error(
-                        response.status_code,
-                        body,
-                        provider=self.config.provider,
-                        api_key=self.config.api_key,
-                    )
+        delays = self._retry_delays()
+        max_attempts = 1 + len(delays)
 
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str:
-                        continue
-                    try:
-                        event = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
+        for attempt in range(max_attempts):
+            emitted_any = False
+            try:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self._default_timeout,
+                ) as response:
+                    if response.status_code >= 300:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        if (
+                            response.status_code in TRANSIENT_HTTP_STATUSES
+                            and attempt < len(delays)
+                        ):
+                            delay = compute_retry_backoff(delays[attempt], response.headers)
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            continue
+                        raise map_http_status_error(
+                            response.status_code,
+                            body,
+                            provider=self.config.provider,
+                            api_key=self.config.api_key,
+                        )
 
-                    event_type = event.get("type")
-                    if event_type == "message_start":
-                        usage = (event.get("message") or {}).get("usage") or {}
-                        input_tokens = int(usage.get("input_tokens") or 0)
-                        if input_tokens:
-                            yield StreamChunk(input_tokens=input_tokens)
-                    elif event_type == "content_block_delta":
-                        delta = event.get("delta") or {}
-                        if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
-                            yield StreamChunk(text=delta["text"])
-                    elif event_type == "message_delta":
-                        delta = event.get("delta") or {}
-                        usage = event.get("usage") or {}
-                        out_tokens = int(usage.get("output_tokens") or 0)
-                        stop_reason = delta.get("stop_reason")
-                        yield StreamChunk(
-                            finish_reason=str(stop_reason) if stop_reason else None,
-                            output_tokens=out_tokens,
-                        )
-                    elif event_type == "error":
-                        err = event.get("error") or {}
-                        err_msg = redact_secret(
-                            str(err.get("message") or "Anthropic stream error"),
-                            self.config.api_key,
-                        )
-                        raise LLMProviderError("PROVIDER_UPSTREAM_ERROR", err_msg, status_code=502)
-        except LLMProviderError:
-            raise
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str:
+                            continue
+                        try:
+                            event = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+
+                        event_type = event.get("type")
+                        if event_type == "message_start":
+                            usage = (event.get("message") or {}).get("usage") or {}
+                            input_tokens = int(usage.get("input_tokens") or 0)
+                            if input_tokens:
+                                emitted_any = True
+                                yield StreamChunk(input_tokens=input_tokens)
+                        elif event_type == "content_block_delta":
+                            delta = event.get("delta") or {}
+                            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                                emitted_any = True
+                                yield StreamChunk(text=delta["text"])
+                        elif event_type == "message_delta":
+                            delta = event.get("delta") or {}
+                            usage = event.get("usage") or {}
+                            out_tokens = int(usage.get("output_tokens") or 0)
+                            stop_reason = delta.get("stop_reason")
+                            emitted_any = True
+                            yield StreamChunk(
+                                finish_reason=str(stop_reason) if stop_reason else None,
+                                output_tokens=out_tokens,
+                            )
+                        elif event_type == "error":
+                            err = event.get("error") or {}
+                            err_msg = redact_secret(
+                                str(err.get("message") or "Anthropic stream error"),
+                                self.config.api_key,
+                            )
+                            raise LLMProviderError("PROVIDER_UPSTREAM_ERROR", err_msg, status_code=502)
+                    return
+            except LLMProviderError:
+                raise
+            except RETRYABLE_TRANSPORT_EXCEPTIONS as exc:
+                if not emitted_any and attempt < len(delays):
+                    delay = compute_retry_backoff(delays[attempt])
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
+            except Exception as exc:
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
 
     async def complete_chat(
         self,
@@ -198,27 +236,12 @@ class AnthropicProvider(BaseHttpLLMProvider):
             top_p=top_p,
         )
 
-        try:
-            response = await self._client.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
-
-        if response.status_code >= 300:
-            raise map_http_status_error(
-                response.status_code,
-                response.text,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            )
+        response = await self._post_with_retry(
+            url,
+            json_body=payload,
+            headers=headers,
+            timeout=timeout,
+        )
 
         try:
             body = response.json()

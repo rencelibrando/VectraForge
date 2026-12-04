@@ -80,11 +80,18 @@ def build_document_chunk(
     index_version: int,
     embedding_model_id: str,
     embedding_dim: int,
+    token_count: int | None = None,
 ) -> DocumentChunk:
     clean_content = content.strip()
     meta = dict(metadata)
     if doc.filename and "filename" not in meta:
         meta["filename"] = doc.filename
+
+    resolved_tokens = (
+        max(0, int(token_count))
+        if token_count is not None
+        else count_tokens(clean_content)
+    )
 
     return DocumentChunk(
         chunk_id=f"{doc.document_id}_v{index_version}_c{chunk_index}",
@@ -94,7 +101,7 @@ def build_document_chunk(
         index_version=index_version,
         chunk_index=chunk_index,
         content=clean_content,
-        token_count=count_tokens(clean_content),
+        token_count=resolved_tokens,
         metadata=meta,
         embedding_model_id=embedding_model_id,
         embedding_dim=embedding_dim,

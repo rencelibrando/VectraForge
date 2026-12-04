@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -13,7 +14,10 @@ import httpx
 from schemas.contracts import StreamChunk
 from services.adapters.llm_providers.base import (
     BaseHttpLLMProvider,
+    RETRYABLE_TRANSPORT_EXCEPTIONS,
+    TRANSIENT_HTTP_STATUSES,
     ThinkTagStreamFilter,
+    compute_retry_backoff,
     map_http_status_error,
     map_transport_error,
     normalize_messages,
@@ -151,79 +155,105 @@ class OpenAICompatProvider(BaseHttpLLMProvider):
         timeout: Optional[httpx.Timeout] = None,
     ) -> AsyncIterator[StreamChunk]:
         strip_think = self._should_strip_think_tags()
-        think_filter = ThinkTagStreamFilter() if strip_think else None
+        delays = self._retry_delays()
+        max_attempts = 1 + len(delays)
+        req_timeout = timeout or self._default_timeout
 
-        try:
-            async with self._client.stream(
-                "POST",
-                url,
-                json=payload,
-                headers=headers,
-                timeout=timeout,
-            ) as response:
-                if response.status_code >= 300:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise map_http_status_error(
-                        response.status_code,
-                        body,
-                        provider=self.config.provider,
-                        api_key=self.config.api_key,
-                    )
-
-                async for raw_line in response.aiter_lines():
-                    line = raw_line.strip()
-                    if not line or line.startswith(":"):
-                        continue
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-
-                    try:
-                        event = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-
-                    if not isinstance(event, dict):
-                        continue
-
-                    usage = event.get("usage") or {}
-                    input_tokens = int(usage.get("prompt_tokens") or 0)
-                    output_tokens = int(usage.get("completion_tokens") or 0)
-
-                    choices = event.get("choices") or []
-                    text = ""
-                    finish_reason: Optional[str] = None
-                    if choices and isinstance(choices[0], dict):
-                        delta = choices[0].get("delta") or {}
-                        content = delta.get("content")
-                        if isinstance(content, str):
-                            text = think_filter.feed(content) if think_filter else content
-                        raw_finish = choices[0].get("finish_reason")
-                        if isinstance(raw_finish, str) and raw_finish:
-                            finish_reason = raw_finish
-
-                    if text or finish_reason or input_tokens or output_tokens:
-                        yield StreamChunk(
-                            text=text,
-                            finish_reason=finish_reason,
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
+        for attempt in range(max_attempts):
+            think_filter = ThinkTagStreamFilter() if strip_think else None
+            emitted_any = False
+            try:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=req_timeout,
+                ) as response:
+                    if response.status_code >= 300:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        if (
+                            response.status_code in TRANSIENT_HTTP_STATUSES
+                            and attempt < len(delays)
+                        ):
+                            delay = compute_retry_backoff(delays[attempt], response.headers)
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            continue
+                        raise map_http_status_error(
+                            response.status_code,
+                            body,
+                            provider=self.config.provider,
+                            api_key=self.config.api_key,
                         )
 
-                if think_filter is not None:
-                    tail = think_filter.flush()
-                    if tail:
-                        yield StreamChunk(text=tail)
-        except LLMProviderError:
-            raise
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+
+                        try:
+                            event = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+
+                        if not isinstance(event, dict):
+                            continue
+
+                        usage = event.get("usage") or {}
+                        input_tokens = int(usage.get("prompt_tokens") or 0)
+                        output_tokens = int(usage.get("completion_tokens") or 0)
+
+                        choices = event.get("choices") or []
+                        text = ""
+                        finish_reason: Optional[str] = None
+                        if choices and isinstance(choices[0], dict):
+                            delta = choices[0].get("delta") or {}
+                            content = delta.get("content")
+                            if isinstance(content, str):
+                                text = think_filter.feed(content) if think_filter else content
+                            raw_finish = choices[0].get("finish_reason")
+                            if isinstance(raw_finish, str) and raw_finish:
+                                finish_reason = raw_finish
+
+                        if text or finish_reason or input_tokens or output_tokens:
+                            emitted_any = True
+                            yield StreamChunk(
+                                text=text,
+                                finish_reason=finish_reason,
+                                input_tokens=input_tokens,
+                                output_tokens=output_tokens,
+                            )
+
+                    if think_filter is not None:
+                        tail = think_filter.flush()
+                        if tail:
+                            yield StreamChunk(text=tail)
+                    return
+            except LLMProviderError:
+                raise
+            except RETRYABLE_TRANSPORT_EXCEPTIONS as exc:
+                if not emitted_any and attempt < len(delays):
+                    delay = compute_retry_backoff(delays[attempt])
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
+            except Exception as exc:
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
 
     async def stream_chat(
         self,
@@ -282,27 +312,12 @@ class OpenAICompatProvider(BaseHttpLLMProvider):
             include_stream_options=False,
         )
 
-        try:
-            response = await self._client.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
-
-        if response.status_code >= 300:
-            raise map_http_status_error(
-                response.status_code,
-                response.text,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            )
+        response = await self._post_with_retry(
+            url,
+            json_body=payload,
+            headers=headers,
+            timeout=timeout,
+        )
 
         try:
             data = response.json()
@@ -341,7 +356,8 @@ class OpenAICompatProvider(BaseHttpLLMProvider):
         ]
 
     async def test_connection(self) -> Dict[str, Any]:
-        probe_timeout = httpx.Timeout(10.0, connect=5.0)
+        probe_timeout = httpx.Timeout(8.0, connect=4.0)
+        models_timeout = httpx.Timeout(5.0, connect=3.0)
 
         async def _probe() -> None:
             await self.complete_chat(
@@ -353,5 +369,5 @@ class OpenAICompatProvider(BaseHttpLLMProvider):
 
         return await self._run_probe(
             _probe,
-            models_fn=lambda: self._list_models(probe_timeout),
+            models_fn=lambda: self._list_models(models_timeout),
         )

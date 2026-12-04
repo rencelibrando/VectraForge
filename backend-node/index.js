@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import { performance } from 'node:perf_hooks';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -13,6 +15,7 @@ import sessionRoutes from './src/routes/sessions.js';
 import systemRoutes from './src/routes/system.js';
 import v1Routes from './src/routes/v1.js';
 import workspaceRoutes from './src/routes/workspaces.js';
+import { closeDbPool } from './src/services/db.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -25,6 +28,7 @@ dotenv.config({ quiet: true });
 
 const app = express();
 const port = process.env.PORT || 4000;
+const jsonBodyLimit = process.env.JSON_BODY_LIMIT || '1mb';
 
 if (!process.env.TZ) {
   process.env.TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila';
@@ -52,25 +56,38 @@ console.log = (...args) => originalLog(...prependTimestamp(args));
 console.warn = (...args) => originalWarn(...prependTimestamp(args));
 console.error = (...args) => originalError(...prependTimestamp(args));
 
-// Lightweight high-signal HTTP request logger
+// Request ID correlation and high-signal HTTP request timing logger (including aborted requests)
 app.use((req, res, next) => {
-  const start = Date.now();
-  res.on('finish', () => {
-    const duration = Date.now() - start;
+  const incomingId = req.headers['x-request-id'];
+  const requestId =
+    typeof incomingId === 'string' && incomingId.trim().length > 0 && incomingId.trim().length <= 128
+      ? incomingId.trim()
+      : crypto.randomUUID();
+  req.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+
+  const startMs = performance.now();
+  let logged = false;
+
+  const emitLog = (aborted) => {
+    if (logged) return;
+    logged = true;
+    const duration = Math.round(performance.now() - startMs);
     const url = req.originalUrl || req.url;
     const pathname = url.split('?')[0];
     const status = res.statusCode;
 
-    // Filter out high-frequency polling, CORS preflights, and static assets
+    // Filter out high-frequency polling and CORS preflights on success
     if (
-      req.method === 'OPTIONS' ||
-      pathname.startsWith('/uploads') ||
-      ((pathname === '/api/system/online-users' ||
-        pathname === '/api/system/heartbeat' ||
-        pathname === '/api/system/offline' ||
-        pathname === '/api/system/queue' ||
-        pathname === '/health' ||
-        pathname === '/') && status < 400)
+      !aborted &&
+      (req.method === 'OPTIONS' ||
+        ((pathname === '/api/system/online-users' ||
+          pathname === '/api/system/heartbeat' ||
+          pathname === '/api/system/offline' ||
+          pathname === '/api/system/queue' ||
+          pathname === '/health' ||
+          pathname === '/') &&
+          status < 400))
     ) {
       return;
     }
@@ -82,7 +99,15 @@ app.use((req, res, next) => {
       : req.apiKey
         ? ` [api-key:${req.apiKey.key_prefix}]`
         : '';
-    console.log(`${timestamp} [HTTP] ${method} ${url} ${status} in ${duration}ms${actorTag}`);
+    const abortTag = aborted ? ' [aborted]' : '';
+    console.log(
+      `${timestamp} [HTTP] [reqId=${requestId}] ${method} ${url} ${status} in ${duration}ms${abortTag}${actorTag}`
+    );
+  };
+
+  res.on('finish', () => emitLog(false));
+  res.on('close', () => {
+    if (!res.writableEnded) emitLog(true);
   });
   next();
 });
@@ -91,17 +116,23 @@ const allowedOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
   : '*';
 
-app.use(cors({
-  origin: (origin, callback) => {
-    // If wildcard or origin matches, allow and reflect origin header for credentials support
-    if (!origin || allowedOrigins === '*' || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error('Not allowed by CORS'));
-  },
-  credentials: true,
-}));
-
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (
+        !origin ||
+        allowedOrigins === '*' ||
+        allowedOrigins.includes('*') ||
+        allowedOrigins.includes(origin)
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+    exposedHeaders: ['X-Request-Id'],
+  })
+);
 
 app.disable('x-powered-by');
 app.use((_req, res, next) => {
@@ -114,9 +145,9 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use(express.json());
+app.use(express.json({ limit: jsonBodyLimit }));
 
-// Mount RAG chat/retrieve/stream gateway routes after JSON body parsing (uses Node 20 native fetch streaming)
+// Mount RAG chat/retrieve/stream gateway routes after JSON body parsing (uses Node 22 native fetch streaming)
 setupProxies(app);
 
 // Apply internal routes
@@ -133,14 +164,11 @@ app.use('/api/sessions', sessionRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/v1', v1Routes);
 
-// Serve uploads statically
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
-
-app.get('/', (req, res) => {
+app.get('/', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'vectraforge-gateway' });
 });
 
-app.get('/health', (req, res) => {
+app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok', service: 'vectraforge-gateway' });
 });
 
@@ -168,7 +196,7 @@ app.use((err, req, res, next) => {
         ? 'File exceeds the 50MB maximum size limit.'
         : isCount
           ? 'Too many files in a single request. Split the upload into smaller batches or raise MAX_UPLOAD_FILES_PER_REQUEST.'
-          : (err.message || 'File upload error'),
+          : err.message || 'File upload error',
       code: err.code || 'UPLOAD_ERROR',
     });
   }
@@ -182,18 +210,29 @@ app.use((err, req, res, next) => {
   }
 
   const rawStatus = err?.status || err?.statusCode || 500;
-  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
-  const code = err?.code || (status === 400 ? 'BAD_REQUEST' : status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 404 ? 'NOT_FOUND' : 'INTERNAL_SERVER_ERROR');
+  const status =
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+  const code =
+    err?.code ||
+    (status === 400
+      ? 'BAD_REQUEST'
+      : status === 401
+        ? 'UNAUTHORIZED'
+        : status === 403
+          ? 'FORBIDDEN'
+          : status === 404
+            ? 'NOT_FOUND'
+            : 'INTERNAL_SERVER_ERROR');
 
   if (status >= 500) {
-    console.error('[Gateway Error]:', err);
+    console.error(`[Gateway Error] [reqId=${req.requestId || 'unknown'}]:`, err);
   }
 
   const isProduction = process.env.NODE_ENV === 'production';
   const message =
     status >= 500 && isProduction
       ? 'Internal server error'
-      : (err?.message || 'An unexpected error occurred');
+      : err?.message || 'An unexpected error occurred';
 
   return res.status(status).json({
     error: message,
@@ -206,11 +245,37 @@ export { app };
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isDirectRun) {
   const server = app.listen(port, () => {
-    console.log(`${getLocalTimestamp()} [SYSTEM] Backend Node Gateway running on port ${port} (${process.env.TZ})`);
+    console.log(
+      `${getLocalTimestamp()} [SYSTEM] Backend Node Gateway running on port ${port} (${process.env.TZ})`
+    );
   });
 
   // Configure robust HTTP socket timeouts for reverse proxies and tunnels
-  server.keepAliveTimeout = 65000; // Keep-alive exceeds typical proxy timeout (60s)
+  server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
-  server.requestTimeout = 300000; // 5-minute request timeout for long-running RAG streams
+  server.requestTimeout = 300000;
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SYSTEM] Received ${signal}; draining connections and closing DB pool...`);
+    const forceTimer = setTimeout(() => {
+      console.error('[SYSTEM] Forced shutdown after drain timeout.');
+      process.exit(1);
+    }, 10000);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+    server.close(async () => {
+      try {
+        await closeDbPool();
+      } catch (err) {
+        console.warn('[SYSTEM] Error closing DB pool:', err?.message || err);
+      }
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }

@@ -13,7 +13,7 @@ import {
   LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useChat } from "@/context/chat-context";
+import { useChatStatus } from "@/context/chat-context";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
 
@@ -54,13 +54,7 @@ export function SidebarNav({ className }: { className?: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const { signOut } = useAuth();
-  let isTyping = false;
-  try {
-    const chat = useChat();
-    isTyping = chat.isTyping;
-  } catch {
-    // Gracefully fallback when rendered outside ChatProvider
-  }
+  const { isTyping } = useChatStatus();
 
   let activeWorkspaceName: string | null = null;
   let activeRole: string | null = null;

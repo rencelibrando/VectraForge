@@ -1,6 +1,7 @@
 import { requireAuth } from '../middleware/auth.js';
 import { requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { PresenceService } from '../services/presence.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { ragFetch } from '../utils/ragClient.js';
 import {
   assertKbInWorkspace,
@@ -8,6 +9,16 @@ import {
   forwardUpstreamError,
   pipeSseResponse,
 } from '../utils/ragProxyHelpers.js';
+
+const retrieveRateLimiter = createInternalRateLimiter({
+  routeKey: 'retrieve',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_RETRIEVE_RPM || '120', 10) || 120,
+});
+
+const chatRateLimiter = createInternalRateLimiter({
+  routeKey: 'chat',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_CHAT_RPM || '60', 10) || 60,
+});
 
 function buildForwardHeaders(req, extra = {}) {
   const headers = {
@@ -31,125 +42,160 @@ function buildForwardHeaders(req, extra = {}) {
 
 export const setupProxies = (app) => {
   // Managed Retrieval-Only endpoint for Playground & KB Chunk Inspector
-  app.post('/api/retrieve', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
-    try {
-      const body = req.body || {};
-      const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
-      const query = typeof body.query === 'string' ? body.query.trim() : '';
-      if (!query) {
-        return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
-      }
-      await assertKbInWorkspace(req.workspaceId, kbId);
-
-      const upstream = await ragFetch('/retrieve', {
-        method: 'POST',
-        headers: buildForwardHeaders(req, {
-          'Content-Type': 'application/json',
-          'x-kb-id': kbId,
-        }),
-        body: JSON.stringify({
-          ...body,
-          workspace_id: req.workspaceId,
-          kb_id: kbId,
-          query,
-        }),
-      });
-
-      if (!upstream.ok) {
-        return await forwardUpstreamError(upstream, res);
-      }
-      const data = await upstream.json();
-      return res.json(data);
-    } catch (err) {
-      if (err?.status) return next(err);
-      console.error('[Retrieve Proxy Error]:', err.message);
-      return res.status(503).json({
-        error: 'The VectraForge RAG engine is currently unavailable. Please verify the service is running and try again.',
-        code: 'RAG_SERVICE_UNAVAILABLE',
-      });
-    }
-  });
-
-  // Managed Full-RAG Chat endpoint (resumable SSE stream=true or JSON stream=false)
-  app.post('/api/chat', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
-    const controller = new AbortController();
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        controller.abort();
-      }
-    });
-
-    try {
-      const body = req.body || {};
-      const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
-      const query = typeof body.query === 'string' ? body.query.trim() : '';
-      const llmConnectionId = String(
-        body.llm_connection_id || req.headers['x-llm-connection-id'] || ''
-      ).trim() || null;
-
-      if (!query) {
-        return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
-      }
-
-      await assertKbInWorkspace(req.workspaceId, kbId);
-      await assertOptionalChatConnection(req.workspaceId, llmConnectionId);
+  app.post(
+    '/api/retrieve',
+    requireAuth,
+    requireWorkspaceRole(null),
+    retrieveRateLimiter,
+    async (req, res, next) => {
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on('close', onClose);
 
       try {
-        PresenceService.touch(req.user, req, 'Running RAG Query');
-      } catch (_) {}
+        const body = req.body || {};
+        const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
+        const query = typeof body.query === 'string' ? body.query.trim() : '';
+        if (!query) {
+          return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
+        }
+        await assertKbInWorkspace(req.workspaceId, kbId);
 
-      const headers = buildForwardHeaders(req, {
-        'Content-Type': 'application/json',
-        'x-kb-id': kbId,
-      });
-      if (llmConnectionId) {
-        headers['x-llm-connection-id'] = llmConnectionId;
-      }
+        const upstream = await ragFetch('/retrieve', {
+          method: 'POST',
+          headers: buildForwardHeaders(req, {
+            'Content-Type': 'application/json',
+            'x-kb-id': kbId,
+          }),
+          body: JSON.stringify({
+            ...body,
+            workspace_id: req.workspaceId,
+            kb_id: kbId,
+            query,
+          }),
+          signal: controller.signal,
+          timeoutMs: 30000,
+          requestId: req.requestId,
+        });
 
-      const wantsStream = body.stream !== false;
-      const upstream = await ragFetch('/chat', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          ...body,
-          workspace_id: req.workspaceId,
-          kb_id: kbId,
-          llm_connection_id: llmConnectionId,
-          query,
-          stream: wantsStream,
-        }),
-        signal: controller.signal,
-      });
-
-      if (!upstream.ok) {
-        return await forwardUpstreamError(upstream, res);
-      }
-
-      const contentType = upstream.headers.get('content-type') || '';
-      if (wantsStream && contentType.includes('text/event-stream')) {
-        await pipeSseResponse(upstream, req, res);
-        return;
-      }
-
-      const data = await upstream.json();
-      return res.status(upstream.status).json(data);
-    } catch (err) {
-      if (err?.name === 'AbortError' || res.writableEnded) {
-        return;
-      }
-      if (err?.status) return next(err);
-      console.error('[Chat Proxy Error]:', err.message);
-      if (!res.headersSent) {
+        if (!upstream.ok) {
+          return await forwardUpstreamError(upstream, res);
+        }
+        const data = await upstream.json();
+        return res.json(data);
+      } catch (err) {
+        if (err?.name === 'AbortError' || res.writableEnded) {
+          return;
+        }
+        if (err?.status) return next(err);
+        console.error('[Retrieve Proxy Error]:', err.message);
         return res.status(503).json({
-          error: 'The VectraForge RAG engine is currently unavailable. Please verify the service is running and try again.',
+          error:
+            'The VectraForge RAG engine is currently unavailable. Please verify the service is running and try again.',
           code: 'RAG_SERVICE_UNAVAILABLE',
         });
-      }
-      if (!res.writableEnded) {
-        res.end();
+      } finally {
+        res.off('close', onClose);
       }
     }
-  });
+  );
+
+  // Managed Full-RAG Chat endpoint (resumable SSE stream=true or JSON stream=false)
+  app.post(
+    '/api/chat',
+    requireAuth,
+    requireWorkspaceRole(null),
+    chatRateLimiter,
+    async (req, res, next) => {
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) {
+          controller.abort();
+        }
+      };
+      res.on('close', onClose);
+
+      try {
+        const body = req.body || {};
+        const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
+        const query = typeof body.query === 'string' ? body.query.trim() : '';
+        const llmConnectionId =
+          String(body.llm_connection_id || req.headers['x-llm-connection-id'] || '').trim() ||
+          null;
+
+        if (!query) {
+          return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
+        }
+
+        await Promise.all([
+          assertKbInWorkspace(req.workspaceId, kbId),
+          assertOptionalChatConnection(req.workspaceId, llmConnectionId),
+        ]);
+
+        try {
+          PresenceService.touch(req.user, req, 'Running RAG Query');
+        } catch (_) {}
+
+        const headers = buildForwardHeaders(req, {
+          'Content-Type': 'application/json',
+          'x-kb-id': kbId,
+        });
+        if (llmConnectionId) {
+          headers['x-llm-connection-id'] = llmConnectionId;
+        }
+
+        const wantsStream = body.stream !== false;
+        const upstream = await ragFetch('/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ...body,
+            workspace_id: req.workspaceId,
+            kb_id: kbId,
+            llm_connection_id: llmConnectionId,
+            query,
+            stream: wantsStream,
+          }),
+          signal: controller.signal,
+          timeoutMs: 300000,
+          requestId: req.requestId,
+        });
+
+        if (!upstream.ok) {
+          return await forwardUpstreamError(upstream, res);
+        }
+
+        const contentType = upstream.headers.get('content-type') || '';
+        if (wantsStream && contentType.includes('text/event-stream')) {
+          await pipeSseResponse(upstream, req, res);
+          return;
+        }
+
+        const data = await upstream.json();
+        return res.status(upstream.status).json(data);
+      } catch (err) {
+        if (err?.name === 'AbortError' || res.writableEnded) {
+          return;
+        }
+        if (err?.status) return next(err);
+        console.error('[Chat Proxy Error]:', err.message);
+        if (!res.headersSent) {
+          return res.status(503).json({
+            error:
+              'The VectraForge RAG engine is currently unavailable. Please verify the service is running and try again.',
+            code: 'RAG_SERVICE_UNAVAILABLE',
+          });
+        }
+        if (!res.writableEnded) {
+          res.end();
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+    }
+  );
 
   // Cancel active generation task
   app.post('/api/chat/cancel', requireAuth, requireWorkspaceRole(null), async (req, res) => {
@@ -159,6 +205,8 @@ export const setupProxies = (app) => {
         method: 'POST',
         headers: buildForwardHeaders(req, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ session_id: sessionId }),
+        timeoutMs: 5000,
+        requestId: req.requestId,
       });
       if (!upstream.ok) {
         return await forwardUpstreamError(upstream, res);
@@ -182,6 +230,8 @@ export const setupProxies = (app) => {
       const upstream = await ragFetch(`/stream/active?${qs.toString()}`, {
         method: 'GET',
         headers: buildForwardHeaders(req),
+        timeoutMs: 5000,
+        requestId: req.requestId,
       });
       if (!upstream.ok) {
         return await forwardUpstreamError(upstream, res);
@@ -200,11 +250,12 @@ export const setupProxies = (app) => {
   // Resumable SSE stream attachment
   app.get('/api/chat/stream/:jobId', requireAuth, requireWorkspaceRole(null), async (req, res) => {
     const controller = new AbortController();
-    res.on('close', () => {
+    const onClose = () => {
       if (!res.writableEnded) {
         controller.abort();
       }
-    });
+    };
+    res.on('close', onClose);
 
     try {
       const jobId = encodeURIComponent(String(req.params.jobId || '').trim());
@@ -223,6 +274,8 @@ export const setupProxies = (app) => {
         method: 'GET',
         headers: buildForwardHeaders(req, extraHeaders),
         signal: controller.signal,
+        timeoutMs: 300000,
+        requestId: req.requestId,
       });
 
       if (!upstream.ok) {
@@ -244,6 +297,8 @@ export const setupProxies = (app) => {
       if (!res.writableEnded) {
         res.end();
       }
+    } finally {
+      res.off('close', onClose);
     }
   });
 };

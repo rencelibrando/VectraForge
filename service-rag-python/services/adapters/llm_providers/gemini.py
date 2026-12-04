@@ -12,6 +12,8 @@ import httpx
 from schemas.contracts import StreamChunk
 from services.adapters.llm_providers.base import (
     BaseHttpLLMProvider,
+    RETRYABLE_TRANSPORT_EXCEPTIONS,
+    compute_retry_backoff,
     map_http_status_error,
     map_transport_error,
     normalize_messages,
@@ -82,15 +84,7 @@ class GeminiProvider(BaseHttpLLMProvider):
 
     @staticmethod
     def _compute_backoff(default_delay: float, headers: httpx.Headers) -> float:
-        retry_after = headers.get("retry-after")
-        if retry_after:
-            try:
-                parsed = float(retry_after.strip())
-                if parsed >= 0:
-                    return min(_MAX_RETRY_AFTER_SECS, parsed)
-            except ValueError:
-                pass
-        return default_delay
+        return compute_retry_backoff(default_delay, headers)
 
     def _normalized_model_id(self) -> str:
         raw = self.config.model_id.strip()
@@ -154,9 +148,16 @@ class GeminiProvider(BaseHttpLLMProvider):
         delays = self._retry_delays()
         max_attempts = 1 + len(delays)
 
-        try:
-            for attempt in range(max_attempts):
-                async with self._client.stream("POST", url, json=payload, headers=headers) as response:
+        for attempt in range(max_attempts):
+            emitted_any = False
+            try:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self._default_timeout,
+                ) as response:
                     if response.status_code >= 300:
                         body = (await response.aread()).decode("utf-8", errors="replace")
                         if response.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(delays):
@@ -191,6 +192,7 @@ class GeminiProvider(BaseHttpLLMProvider):
                         output_tokens = int(usage.get("candidatesTokenCount") or 0)
 
                         if text or finish_reason or input_tokens or output_tokens:
+                            emitted_any = True
                             yield StreamChunk(
                                 text=text,
                                 finish_reason=finish_reason,
@@ -198,14 +200,25 @@ class GeminiProvider(BaseHttpLLMProvider):
                                 output_tokens=output_tokens,
                             )
                     return
-        except LLMProviderError:
-            raise
-        except Exception as exc:
-            raise map_transport_error(
-                exc,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            ) from exc
+            except LLMProviderError:
+                raise
+            except RETRYABLE_TRANSPORT_EXCEPTIONS as exc:
+                if not emitted_any and attempt < len(delays):
+                    delay = compute_retry_backoff(delays[attempt])
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
+            except Exception as exc:
+                raise map_transport_error(
+                    exc,
+                    provider=self.config.provider,
+                    api_key=self.config.api_key,
+                ) from exc
 
     async def complete_chat(
         self,
@@ -225,42 +238,12 @@ class GeminiProvider(BaseHttpLLMProvider):
             max_tokens=max_tokens,
             top_p=top_p,
         )
-        delays = self._retry_delays()
-        max_attempts = 1 + len(delays)
-        response: Optional[httpx.Response] = None
-
-        for attempt in range(max_attempts):
-            try:
-                response = await self._client.post(
-                    url,
-                    json=payload,
-                    headers=headers,
-                    timeout=timeout,
-                )
-            except Exception as exc:
-                raise map_transport_error(
-                    exc,
-                    provider=self.config.provider,
-                    api_key=self.config.api_key,
-                ) from exc
-
-            if response.status_code < 300:
-                break
-
-            if response.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(delays):
-                delay = self._compute_backoff(delays[attempt], response.headers)
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                continue
-
-            raise map_http_status_error(
-                response.status_code,
-                response.text,
-                provider=self.config.provider,
-                api_key=self.config.api_key,
-            )
-
-        assert response is not None
+        response = await self._post_with_retry(
+            url,
+            json_body=payload,
+            headers=headers,
+            timeout=timeout,
+        )
         try:
             body = response.json()
         except Exception as exc:

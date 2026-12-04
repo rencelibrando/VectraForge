@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import FrozenSet, List, Optional
 
 import pymupdf
@@ -96,7 +97,9 @@ class PdfParser(BaseDocumentParser):
                             page_paragraphs.append(" ".join(lines))
 
                 page_text = "\n\n".join(page_paragraphs).strip()
-                alnum_count = sum(1 for c in page_text if c.isalnum())
+                alnum_count = sum(
+                    1 for _ in itertools.islice((c for c in page_text if c.isalnum()), 25)
+                )
                 used_ocr = False
 
                 # Per-page OCR fallback when embedded text is missing/minimal
@@ -109,6 +112,8 @@ class PdfParser(BaseDocumentParser):
                             ocr_configured = True
                         if tesseract_available:
                             ocr_pages_used += 1
+                            pix = None
+                            img = None
                             try:
                                 pix = page.get_pixmap(dpi=150)
                                 img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
@@ -124,6 +129,13 @@ class PdfParser(BaseDocumentParser):
                                 )
                             except Exception as exc:
                                 warnings.append(f"OCR failed on page {page_num}: {exc}")
+                            finally:
+                                if img is not None:
+                                    try:
+                                        img.close()
+                                    except Exception:
+                                        pass
+                                pix = None
                         else:
                             warnings.append(
                                 "Scanned PDF page encountered, but Tesseract OCR binary is unavailable."

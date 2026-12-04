@@ -2,12 +2,14 @@
 
 Safeguards:
 - Device policy via ``EMBEDDING_DEVICE`` (default ``cpu``, supports ``auto``/``cuda``/``mps``)
+- Dedicated bounded CPU executor, ``torch.inference_mode()``, and priority CPU inference gate
 - Per-model ``asyncio.Lock`` loading so downloading Model A never blocks cached Model B
 - Bounded LRU local model cache (``MAX_LOADED_LOCAL_EMBEDDERS``)
+- Bounded tenant-scoped LRU+TTL query-embedding cache (keyed by workspace, model, dim, text)
 - ``ALLOW_TRUST_REMOTE_CODE_MODELS`` safety guard
-- Provider-specific sub-batching + token budget splitting + HTTP 429/5xx retry backoff
+- Provider-specific sub-batching, token budget splitting, and jittered transient retry backoff
 - Header-only API key transport (Google Gemini uses ``x-goog-api-key``, never ``?key=``)
-- SSRF validation on custom ``base_url`` + ``follow_redirects=False``
+- SSRF-safe pooled ``httpx.AsyncClient`` with DNS pinning and ``follow_redirects=False``
 - Extensible provider handler registry (OCP: register new cloud providers without editing ``embed()``)
 """
 
@@ -18,19 +20,36 @@ import logging
 import math
 import os
 import random
+import time
 from collections import OrderedDict
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Sequence
+from contextlib import nullcontext
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import httpx
 
-from core.config import resolve_embedding_device
+from core.config import (
+    QUERY_EMBED_CACHE_MAXSIZE,
+    QUERY_EMBED_CACHE_TTL_SECONDS,
+    resolve_embedding_device,
+)
+from core.runtime_executors import (
+    LocalCpuInferenceGate,
+    local_cpu_inference_gate,
+    run_cpu,
+)
 from schemas.contracts import SUPPORTED_EMBEDDING_DIMS, EmbeddingModelSpec
 from services.adapters.embeddings.registry import (
     is_remote_code_allowed,
     resolve_platform_api_key,
 )
 from services.ports.embedder import BaseEmbedder
-from services.ssrf import validate_outbound_url
+from services.ssrf import (
+    SSRFSafeTransport,
+    create_ssrf_safe_async_client,
+    resolve_and_validate_url_async,
+    validate_outbound_url,
+    validate_url_syntax_and_scheme,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +82,11 @@ DEFAULT_OPENAI_COMPAT_BASES: Dict[str, str] = {
 }
 
 RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+_RETRYABLE_TRANSPORT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ReadTimeout,
+    httpx.RemoteProtocolError,
+)
 
 
 def _l2_normalize(vec: Sequence[float]) -> List[float]:
@@ -71,6 +95,19 @@ def _l2_normalize(vec: Sequence[float]) -> List[float]:
     if norm <= 0.0:
         return floats
     return [x / norm for x in floats]
+
+
+def _maybe_l2_normalize(vec: Sequence[float], *, already_normalized: bool) -> List[float]:
+    if already_normalized:
+        floats = [float(x) for x in vec]
+        norm_sq = sum(x * x for x in floats)
+        if abs(norm_sq - 1.0) <= 1e-3:
+            return floats
+        if norm_sq <= 0.0:
+            return floats
+        norm = math.sqrt(norm_sq)
+        return [x / norm for x in floats]
+    return _l2_normalize(vec)
 
 
 def _estimate_tokens(text: str) -> int:
@@ -106,6 +143,9 @@ def _default_local_model_loader(
     device: str,
     trust_remote_code: bool,
 ) -> Any:
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(
@@ -115,7 +155,25 @@ def _default_local_model_loader(
     )
 
 
+def _encode_local_sync(model: Any, prepared: List[str], batch_size: int = 16) -> Any:
+    try:
+        import torch
+
+        ctx = torch.inference_mode()
+    except Exception:
+        ctx = nullcontext()
+
+    with ctx:
+        return model.encode(
+            prepared,
+            batch_size=batch_size,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
+
+
 ProviderBatchHandler = Callable[..., Awaitable[List[List[float]]]]
+QueryCacheKey = Tuple[str, str, int, str]
 
 
 class EmbeddingRouter(BaseEmbedder):
@@ -131,6 +189,9 @@ class EmbeddingRouter(BaseEmbedder):
         local_model_loader: Optional[Callable[[str, str, bool], Any]] = None,
         sleep_fn: Optional[Callable[[float], Awaitable[None]]] = None,
         max_retries: int = 4,
+        query_cache_maxsize: Optional[int] = None,
+        query_cache_ttl_seconds: Optional[float] = None,
+        cpu_gate: Optional[LocalCpuInferenceGate] = None,
     ) -> None:
         self.max_local_models = max(
             1,
@@ -143,15 +204,41 @@ class EmbeddingRouter(BaseEmbedder):
         self._local_model_loader = local_model_loader or _default_local_model_loader
         self._sleep_fn = sleep_fn or asyncio.sleep
         self._max_retries = max(1, int(max_retries))
+        self._cpu_gate = cpu_gate or local_cpu_inference_gate
 
         self._cache: OrderedDict[str, Any] = OrderedDict()
         self._cache_lock = asyncio.Lock()
         self._model_locks: Dict[str, asyncio.Lock] = {}
 
+        self._query_cache_maxsize = (
+            max(0, int(query_cache_maxsize))
+            if query_cache_maxsize is not None
+            else max(
+                0,
+                int(os.getenv("QUERY_EMBED_CACHE_MAXSIZE", str(QUERY_EMBED_CACHE_MAXSIZE))),
+            )
+        )
+        self._query_cache_ttl = (
+            max(0.0, float(query_cache_ttl_seconds))
+            if query_cache_ttl_seconds is not None
+            else max(
+                0.0,
+                float(
+                    os.getenv(
+                        "QUERY_EMBED_CACHE_TTL_SECONDS",
+                        str(QUERY_EMBED_CACHE_TTL_SECONDS),
+                    )
+                ),
+            )
+        )
+        self._query_cache: OrderedDict[QueryCacheKey, Tuple[List[float], float]] = OrderedDict()
+
         self._owns_http = http_client is None
-        self._http = http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(60.0, connect=10.0),
-            follow_redirects=False,
+        self._http = http_client or create_ssrf_safe_async_client(
+            timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+        )
+        self._uses_ssrf_transport = isinstance(
+            getattr(self._http, "_transport", None), SSRFSafeTransport
         )
 
         # Extensible provider dispatch table (OCP)
@@ -183,12 +270,23 @@ class EmbeddingRouter(BaseEmbedder):
             raise ValueError("Provider name must be non-empty.")
         self._provider_handlers[key] = handler
 
+    def clear_query_cache(self) -> None:
+        """Clear all tenant-scoped query embeddings from memory."""
+        self._query_cache.clear()
+
     async def aclose(self) -> None:
         """Close the owned HTTP client and release cached local model references."""
-        if self._owns_http:
+        if self._owns_http and not self._http.is_closed:
             await self._http.aclose()
+        self._query_cache.clear()
         async with self._cache_lock:
             self._cache.clear()
+
+    async def _validate_provider_url_async(self, url: str) -> None:
+        if self._uses_ssrf_transport:
+            validate_url_syntax_and_scheme(url)
+        else:
+            await resolve_and_validate_url_async(url)
 
     async def _get_local_model(self, spec: EmbeddingModelSpec) -> Any:
         if spec.requires_remote_code and not self.allow_remote_code:
@@ -216,7 +314,7 @@ class EmbeddingRouter(BaseEmbedder):
                 self.device,
                 spec.requires_remote_code,
             )
-            model = await asyncio.to_thread(
+            model = await run_cpu(
                 self._local_model_loader,
                 spec.model_name,
                 self.device,
@@ -246,8 +344,23 @@ class EmbeddingRouter(BaseEmbedder):
         headers: Dict[str, str],
     ) -> httpx.Response:
         last_resp: Optional[httpx.Response] = None
+        last_exc: Optional[Exception] = None
         for attempt in range(self._max_retries):
-            resp = await self._http.post(url, json=json_body, headers=headers)
+            try:
+                resp = await self._http.post(
+                    url,
+                    json=json_body,
+                    headers=headers,
+                    timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+                )
+            except _RETRYABLE_TRANSPORT_ERRORS as exc:
+                last_exc = exc
+                if attempt == self._max_retries - 1:
+                    raise
+                delay = 0.5 * (2**attempt) + random.uniform(0.0, 0.25)
+                await self._sleep_fn(min(delay, 10.0))
+                continue
+
             last_resp = resp
             if resp.status_code not in RETRYABLE_STATUS_CODES:
                 resp.raise_for_status()
@@ -257,19 +370,84 @@ class EmbeddingRouter(BaseEmbedder):
                 resp.raise_for_status()
 
             retry_after = resp.headers.get("Retry-After")
-            delay: float
+            delay = 0.75 * (2**attempt) + random.uniform(0.0, 0.3)
             if retry_after:
                 try:
                     delay = float(retry_after.strip())
                 except ValueError:
-                    delay = 0.75 * (2**attempt) + random.uniform(0.0, 0.3)
-            else:
-                delay = 0.75 * (2**attempt) + random.uniform(0.0, 0.3)
+                    pass
             await self._sleep_fn(min(max(0.0, delay), 15.0))
 
         if last_resp is not None:
             last_resp.raise_for_status()
+        if last_exc is not None:
+            raise last_exc
         raise RuntimeError("Embedding API retry loop exhausted")
+
+    def _query_cache_get(self, key: QueryCacheKey) -> Optional[List[float]]:
+        if self._query_cache_maxsize <= 0 or self._query_cache_ttl <= 0.0:
+            return None
+        entry = self._query_cache.get(key)
+        if entry is None:
+            return None
+        vec, expires_at = entry
+        if time.monotonic() >= expires_at:
+            self._query_cache.pop(key, None)
+            return None
+        self._query_cache.move_to_end(key)
+        return list(vec)
+
+    def _query_cache_set(self, key: QueryCacheKey, vec: List[float]) -> None:
+        if self._query_cache_maxsize <= 0 or self._query_cache_ttl <= 0.0:
+            return
+        now = time.monotonic()
+        self._query_cache[key] = (list(vec), now + self._query_cache_ttl)
+        self._query_cache.move_to_end(key)
+        while len(self._query_cache) > self._query_cache_maxsize:
+            self._query_cache.popitem(last=False)
+
+    async def embed_query(
+        self,
+        text: str,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
+        target_dim: Optional[int] = None,
+        api_key: Optional[str] = None,
+        base_url: Optional[str] = None,
+        auth_header_name: str = "Authorization",
+        auth_header_prefix: str = "Bearer ",
+        custom_headers: Optional[Dict[str, str]] = None,
+    ) -> List[float]:
+        """Embed a single query with tenant-scoped LRU+TTL caching and high-priority CPU gating."""
+        dim = int(target_dim or spec.dimensions)
+        ws = (workspace_id or "").strip()
+        normalized_text = (text or "").strip()
+        cache_key: Optional[QueryCacheKey] = (
+            (ws, spec.id, dim, normalized_text) if ws and normalized_text else None
+        )
+        if cache_key is not None:
+            cached = self._query_cache_get(cache_key)
+            if cached is not None:
+                return cached
+
+        vectors = await self.embed(
+            [text],
+            spec,
+            mode="query",
+            target_dim=target_dim,
+            api_key=api_key,
+            base_url=base_url,
+            auth_header_name=auth_header_name,
+            auth_header_prefix=auth_header_prefix,
+            custom_headers=custom_headers,
+        )
+        if not vectors:
+            return []
+        result = vectors[0]
+        if cache_key is not None and result:
+            self._query_cache_set(cache_key, result)
+        return result
 
     async def embed(
         self,
@@ -311,25 +489,27 @@ class EmbeddingRouter(BaseEmbedder):
 
         if spec.deployment_type == "local":
             model = await self._get_local_model(spec)
-            raw_vecs = await asyncio.to_thread(
-                lambda: model.encode(
-                    prepared,
-                    batch_size=16,
-                    normalize_embeddings=True,
-                    show_progress_bar=False,
-                )
-            )
+            priority: Literal["high", "low"] = "high" if mode == "query" else "low"
+            if self.device == "cpu":
+                async with self._cpu_gate.acquire(priority=priority):
+                    raw_vecs = await run_cpu(_encode_local_sync, model, prepared, 16)
+            else:
+                raw_vecs = await run_cpu(_encode_local_sync, model, prepared, 16)
+
             vecs: List[List[float]] = (
                 raw_vecs.tolist() if hasattr(raw_vecs, "tolist") else [list(v) for v in raw_vecs]
             )
             normalized: List[List[float]] = []
             for vec in vecs:
-                sliced = vec[:dim] if (spec.supports_matryoshka and dim < len(vec)) else vec
+                sliced_matryoshka = spec.supports_matryoshka and dim < len(vec)
+                sliced = vec[:dim] if sliced_matryoshka else vec
                 if len(sliced) != dim:
                     raise ValueError(
                         f"Local embedding model '{spec.id}' returned {len(sliced)}-d vector, expected {dim}-d."
                     )
-                normalized.append(_l2_normalize(sliced))
+                normalized.append(
+                    _maybe_l2_normalize(sliced, already_normalized=not sliced_matryoshka)
+                )
             return normalized
 
         resolved_api_key = api_key or resolve_platform_api_key(spec.provider)
@@ -338,7 +518,7 @@ class EmbeddingRouter(BaseEmbedder):
             raise ValueError(f"Unsupported embedding provider: '{spec.provider}'.")
 
         if base_url:
-            validate_outbound_url(base_url)
+            await self._validate_provider_url_async(base_url)
 
         batches = _split_batches(prepared, spec.provider)
         all_vectors: List[List[float]] = []
@@ -397,7 +577,7 @@ class EmbeddingRouter(BaseEmbedder):
                 f"base_url is required for embedding provider '{spec.provider}'."
             )
         if not base_url:
-            validate_outbound_url(resolved_base)
+            await self._validate_provider_url_async(resolved_base)
 
         url = f"{resolved_base.rstrip('/')}/embeddings"
         headers = self._build_headers(
@@ -510,7 +690,7 @@ class EmbeddingRouter(BaseEmbedder):
         resolved_base = (
             base_url or "https://generativelanguage.googleapis.com/v1beta"
         ).rstrip("/")
-        # Header-only auth: NEVER pass API key in URL query string (?key=...)
+        # Header-only auth: never pass API key in URL query string
         url = f"{resolved_base}/models/{spec.model_name}:batchEmbedContents"
         headers: Dict[str, str] = {"Content-Type": "application/json", **custom_headers}
         if api_key:

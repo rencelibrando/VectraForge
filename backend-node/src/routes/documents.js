@@ -5,9 +5,12 @@
 
 import express from 'express';
 import path from 'path';
-import { requireAuth } from '../middleware/auth.js';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { requireAuth, verifyBearerTokenCached } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import {
   ALLOWED_EXTENSIONS,
   DOCUMENTS_BUCKET,
@@ -20,7 +23,6 @@ import {
   ingestUploadedDocuments,
   listKbDocuments,
   loadScopedKb,
-  supabaseStorage,
   unlinkTempFiles,
 } from '../services/documentService.js';
 import { signPreviewToken, verifyPreviewToken } from '../utils/previewToken.js';
@@ -28,6 +30,20 @@ import { signPreviewToken, verifyPreviewToken } from '../utils/previewToken.js';
 export { ALLOWED_EXTENSIONS, MAX_BATCH_FILES };
 
 ensurePrivateDocumentsBucket();
+
+const uploadRateLimiter = createInternalRateLimiter({
+  routeKey: 'documents-upload',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_UPLOAD_RPM || '30', 10) || 30,
+});
+
+function buildStorageObjectUrl(storagePath) {
+  const baseUrl = (process.env.SUPABASE_URL || 'http://localhost:54421').replace(/\/+$/, '');
+  const encodedPath = String(storagePath || '')
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${baseUrl}/storage/v1/object/authenticated/${encodeURIComponent(DOCUMENTS_BUCKET)}/${encodedPath}`;
+}
 
 async function hasWorkspaceAccess(workspaceId, userId) {
   if (!workspaceId || !userId) return false;
@@ -75,14 +91,14 @@ async function handleDocumentFileStream(req, res, { expectedKbId = null } = {}) 
       : null;
 
     if (bearerToken) {
-      const { data: authData, error: authErr } = await supabaseStorage.auth.getUser(bearerToken);
-      if (authErr || !authData?.user?.id) {
+      const { user: authUser, error: authErr } = await verifyBearerTokenCached(bearerToken);
+      if (authErr || !authUser?.id) {
         return res.status(401).json({
           error: 'Invalid or expired authentication token.',
           code: 'INVALID_TOKEN',
         });
       }
-      actorUserId = authData.user.id;
+      actorUserId = authUser.id;
     } else if (previewToken) {
       const verified = verifyPreviewToken(previewToken, docId);
       if (!verified.valid) {
@@ -124,35 +140,98 @@ async function handleDocumentFileStream(req, res, { expectedKbId = null } = {}) 
       });
     }
 
-    const { data: fileBlob, error: downloadError } = await supabaseStorage.storage
-      .from(DOCUMENTS_BUCKET)
-      .download(doc.storage_path);
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const storageHeaders = {
+      Authorization: `Bearer ${serviceRoleKey}`,
+      apikey: serviceRoleKey,
+    };
+    if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
+      storageHeaders.Range = req.headers.range.trim();
+    }
 
-    if (downloadError || !fileBlob) {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+
+    let upstream;
+    try {
+      upstream = await fetch(buildStorageObjectUrl(doc.storage_path), {
+        method: 'GET',
+        headers: storageHeaders,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
+      });
+    } catch (fetchErr) {
+      res.off('close', onClose);
+      if (fetchErr?.name === 'AbortError' || res.writableEnded) {
+        return;
+      }
+      return res.status(502).json({
+        error: 'Private storage service is temporarily unreachable.',
+        code: 'STORAGE_UNAVAILABLE',
+      });
+    }
+
+    if (upstream.status === 416) {
+      res.off('close', onClose);
+      await upstream.body?.cancel?.().catch(() => {});
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      return res.status(416).end();
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      res.off('close', onClose);
+      await upstream.body?.cancel?.().catch(() => {});
       return res.status(404).json({
         error: 'File content could not be retrieved from private storage.',
         code: 'FILE_NOT_FOUND',
       });
     }
 
-    const buffer = Buffer.from(await fileBlob.arrayBuffer());
     const ext = path.extname(doc.filename || '').toLowerCase();
     const resolvedMime =
-      EXTENSION_MIME_MAP[ext] || doc.mime_type || fileBlob.type || 'application/octet-stream';
+      EXTENSION_MIME_MAP[ext] ||
+      doc.mime_type ||
+      upstream.headers.get('content-type') ||
+      'application/octet-stream';
 
     const isDownload = req.query.download === '1' || req.query.download === 'true';
     const disposition = isDownload ? 'attachment' : 'inline';
 
+    res.status(upstream.status);
     res.setHeader('Content-Type', resolvedMime);
     res.setHeader(
       'Content-Disposition',
       `${disposition}; filename="${encodeURIComponent(doc.filename || 'document')}"`
     );
-    res.setHeader('Content-Length', buffer.length);
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
     res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Accept-Ranges', 'bytes');
-    return res.send(buffer);
+
+    const nodeStream = Readable.fromWeb(upstream.body);
+    try {
+      await pipeline(nodeStream, res);
+    } catch (pipeErr) {
+      if (
+        pipeErr?.code !== 'ERR_STREAM_PREMATURE_CLOSE' &&
+        pipeErr?.code !== 'ECONNRESET' &&
+        pipeErr?.name !== 'AbortError'
+      ) {
+        console.warn('[Document File Stream] Stream interrupted:', pipeErr?.message || pipeErr);
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+    return;
   } catch (err) {
     console.error('[Document File Stream] Error:', err);
     return res.status(500).json({
@@ -175,6 +254,8 @@ router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) 
       kbId: req.params.kbId,
       statusFilter,
       search,
+      limit: req.query.limit,
+      offset: req.query.offset,
       includeInternalFileUrl: true,
     });
     return res.json(payload);
@@ -188,6 +269,7 @@ router.post(
   ['/', '/upload'],
   requireAuth,
   requireWorkspaceRole(['owner', 'admin', 'editor']),
+  uploadRateLimiter,
   documentUploadMiddleware,
   async (req, res, next) => {
     const uploadedFiles = [
