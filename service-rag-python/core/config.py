@@ -74,7 +74,21 @@ ENABLE_INGESTION_WORKER = os.getenv("ENABLE_INGESTION_WORKER", "true").strip().l
 INGESTION_MAX_CONCURRENT = int(os.getenv("INGESTION_MAX_CONCURRENT", "2"))
 MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "2000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "50"))
-TESSERACT_CMD = os.getenv("TESSERACT_CMD", "").strip()
+
+# OCR Engine Configuration (Phase 6: Pluggable PaddleOCR ONNX / Native)
+OCR_ENGINE = os.getenv("OCR_ENGINE", "paddleocr_onnx").strip().lower()
+OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "en").strip()
+OCR_MODEL_DIR = os.getenv("OCR_MODEL_DIR", "").strip()
+OCR_MODEL_VARIANT = os.getenv("OCR_MODEL_VARIANT", "mobile").strip().lower()
+OCR_USE_ANGLE_CLS = os.getenv("OCR_USE_ANGLE_CLS", "false").strip().lower() == "true"
+OCR_RENDER_DPI = max(72, min(400, int(os.getenv("OCR_RENDER_DPI", "200"))))
+OCR_MIN_CONFIDENCE = max(0.0, min(1.0, float(os.getenv("OCR_MIN_CONFIDENCE", "0.65"))))
+OCR_BOX_MIN_CONFIDENCE = max(0.0, min(1.0, float(os.getenv("OCR_BOX_MIN_CONFIDENCE", "0.30"))))
+OCR_MAX_CONCURRENT = max(1, int(os.getenv("OCR_MAX_CONCURRENT", "1")))
+OCR_DOCUMENT_TIMEOUT_SECONDS = max(
+    5.0, float(os.getenv("OCR_DOCUMENT_TIMEOUT_SECONDS", "120.0"))
+)
+OCR_ENABLE_MKLDNN = os.getenv("OCR_ENABLE_MKLDNN", "false").strip().lower() == "true"
 
 # --- Platform Fallback LLM Configuration (Legacy Aliases Kept Until Phase 3) ---
 PLATFORM_LOCAL_LLM_URL = os.getenv(

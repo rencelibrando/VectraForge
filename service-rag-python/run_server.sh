@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${SCRIPT_DIR}"
 
-# Activate the virtual environment
+# Activate the virtual environment (requires Python 3.11-3.13 for ONNXRuntime / PaddleOCR wheels)
 if [ -d ".venv" ]; then
     # shellcheck source=/dev/null
     source ".venv/bin/activate"
@@ -21,9 +21,19 @@ elif [ -d "venv" ]; then
     echo "Virtual environment activated from venv"
 else
     echo "Error: Virtual environment (.venv or venv) not found!"
-    echo "Create one with: python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt"
+    echo "Create one with Python 3.11-3.13 (matching Dockerfile python:3.11.11-slim):"
+    echo "  python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt"
     exit 1
 fi
+
+PY_VER="$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+case "${PY_VER}" in
+    3.11|3.12|3.13)
+        ;;
+    *)
+        echo "Warning: Detected Python ${PY_VER}; VectraForge OCR backends require Python 3.11-3.13 (python:3.11.11-slim)."
+        ;;
+esac
 
 # Load unified root .env and optional service-local .env
 if [ -f "${ROOT_DIR}/.env" ]; then

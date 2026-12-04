@@ -1,8 +1,9 @@
 "use client";
 
 import { Suspense, useState, useEffect, useRef } from "react";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import { User, Shield, Save, Loader2, Camera, Trash2, KeyRound, Eye, EyeOff, AlertTriangle, CheckCircle2, AlertCircle, Building2 } from "lucide-react";
+import { User, Shield, Save, Loader2, Camera, Trash2, KeyRound, Eye, EyeOff, AlertTriangle, CheckCircle2, AlertCircle, Building2, Cpu, Cloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,13 +22,47 @@ import { getCachedProfile, saveCachedProfile } from "@/lib/auth-storage";
 import { validatePassword } from "@/lib/password-policy";
 import { PasswordChecklist } from "@/components/auth/password-checklist";
 import { WorkspaceSettingsTab } from "@/components/settings/workspace-settings-tab";
+import { apiFetch } from "@/lib/api-client";
 
+const RuntimeQueueSettingsTab = dynamic(
+  () =>
+    import("@/components/settings/runtime-queue-settings-tab").then(
+      (mod) => mod.RuntimeQueueSettingsTab
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading runtime controls...
+      </div>
+    ),
+  }
+);
+
+const CloudBackupsTab = dynamic(
+  () =>
+    import("@/components/settings/cloud-backups-tab").then((mod) => mod.CloudBackupsTab),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading cloud backup manager...
+      </div>
+    ),
+  }
+);
+
+type SettingsTabKey = "profile" | "workspace" | "runtime" | "backups";
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 function SettingsTabQuerySync({
+  isPlatformOwner,
   onSelectTab,
 }: {
-  onSelectTab: (tab: "profile" | "workspace") => void;
+  isPlatformOwner: boolean;
+  onSelectTab: (tab: SettingsTabKey) => void;
 }) {
   const searchParams = useSearchParams();
   useEffect(() => {
@@ -36,13 +71,18 @@ function SettingsTabQuerySync({
       onSelectTab("workspace");
     } else if (tabParam === "profile") {
       onSelectTab("profile");
+    } else if (tabParam === "runtime" && isPlatformOwner) {
+      onSelectTab("runtime");
+    } else if (tabParam === "backups" && isPlatformOwner) {
+      onSelectTab("backups");
     }
-  }, [searchParams, onSelectTab]);
+  }, [searchParams, isPlatformOwner, onSelectTab]);
   return null;
 }
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<"profile" | "workspace">("profile");
+  const [activeTab, setActiveTab] = useState<SettingsTabKey>("profile");
+  const [isPlatformOwner, setIsPlatformOwner] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -89,6 +129,13 @@ export default function SettingsPage() {
 
         setUserId(session.user.id);
         setEmail(session.user.email || "");
+
+        apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
+          token: session.access_token,
+          skipWorkspace: true,
+        })
+          .then((adminInfo) => setIsPlatformOwner(Boolean(adminInfo?.is_platform_owner)))
+          .catch(() => setIsPlatformOwner(false));
 
         const metaAvatar =
           session.user.user_metadata?.avatar_url ||
@@ -523,7 +570,7 @@ export default function SettingsPage() {
   return (
     <div className="flex-1 min-h-0 w-full overflow-y-auto overscroll-contain custom-scrollbar">
       <Suspense fallback={null}>
-        <SettingsTabQuerySync onSelectTab={setActiveTab} />
+        <SettingsTabQuerySync isPlatformOwner={isPlatformOwner} onSelectTab={setActiveTab} />
       </Suspense>
       <div className="w-full max-w-4xl 2xl:max-w-5xl 3xl:max-w-6xl mx-auto space-y-4 sm:space-y-6 2xl:space-y-8 animate-fade-in pb-16 sm:pb-24 px-1 sm:px-2">
         <div>
@@ -535,10 +582,10 @@ export default function SettingsPage() {
 
         <Tabs
           value={activeTab}
-          onValueChange={(value) => setActiveTab(value as "profile" | "workspace")}
+          onValueChange={(value) => setActiveTab(value as SettingsTabKey)}
           className="space-y-4 sm:space-y-6"
         >
-          <TabsList className="w-full sm:w-fit">
+          <TabsList className="w-full sm:w-fit flex-wrap h-auto">
             <TabsTrigger value="profile" className="flex-1 sm:flex-initial">
               <User className="w-4 h-4" />
               My Profile &amp; Security
@@ -547,6 +594,18 @@ export default function SettingsPage() {
               <Building2 className="w-4 h-4" />
               Workspace, AI Defaults &amp; Team
             </TabsTrigger>
+            {isPlatformOwner && (
+              <>
+                <TabsTrigger value="runtime" className="flex-1 sm:flex-initial">
+                  <Cpu className="w-4 h-4" />
+                  Runtime &amp; Queue
+                </TabsTrigger>
+                <TabsTrigger value="backups" className="flex-1 sm:flex-initial">
+                  <Cloud className="w-4 h-4" />
+                  Cloud Backups
+                </TabsTrigger>
+              </>
+            )}
           </TabsList>
 
           <TabsContent value="profile" className="space-y-4 sm:space-y-6">
@@ -668,8 +727,8 @@ export default function SettingsPage() {
           </CardContent>
           <CardFooter className="border-t border-border px-6 py-4 flex items-center justify-between bg-card/50">
             <div className="text-xs text-muted-foreground flex items-center gap-2">
-              {saveStatus === "saved" && <span className="text-emerald-500 font-medium">✓ Personal information saved successfully</span>}
-              {saveStatus === "error" && <span className="text-destructive font-medium">✕ Failed to save changes</span>}
+              {saveStatus === "saved" && <span className="text-emerald-500 font-medium">Personal information saved successfully</span>}
+              {saveStatus === "error" && <span className="text-destructive font-medium">Failed to save changes</span>}
               {saveStatus === "idle" && <span>Save updates made to your display name.</span>}
             </div>
             <Button onClick={handleSave} disabled={saveStatus === "saving"} className="bg-primary hover:bg-primary/90 text-primary-foreground h-10 px-5 rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-95 cursor-pointer">
@@ -1101,6 +1160,17 @@ export default function SettingsPage() {
           <TabsContent value="workspace">
             <WorkspaceSettingsTab />
           </TabsContent>
+
+          {isPlatformOwner && (
+            <>
+              <TabsContent value="runtime">
+                <RuntimeQueueSettingsTab />
+              </TabsContent>
+              <TabsContent value="backups">
+                <CloudBackupsTab />
+              </TabsContent>
+            </>
+          )}
         </Tabs>
       </div>
     </div>

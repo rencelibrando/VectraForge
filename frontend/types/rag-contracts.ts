@@ -147,6 +147,19 @@ export interface EmbeddingModelsCatalogResponse {
 export type ChunkingStrategy = "recursive" | "heading" | "sentence" | "fixed_words";
 export type RerankerType = "none" | "cohere" | "jina" | "cross-encoder";
 export type KnowledgeBaseStatus = "ready" | "reindexing";
+export type ReparseMode = "none" | "ocr_only" | "all";
+
+export interface KbIngestionConfig {
+  max_chunks_per_document?: number | null;
+  max_ocr_pages?: number | null;
+}
+
+export interface PlatformGuardrailLimits {
+  default_max_chunks_per_document: number;
+  max_chunks_per_document_ceiling: number;
+  default_max_ocr_pages: number;
+  max_ocr_pages_ceiling: number;
+}
 
 export interface RetrievalConfig {
   top_k: number;
@@ -226,6 +239,7 @@ export interface KnowledgeBase {
   prompt_config: PromptConfig;
   generation_config: GenerationConfig;
   guardrail_config: GuardrailConfig;
+  ingestion_config?: KbIngestionConfig;
   status: KnowledgeBaseStatus;
   reindex_progress: number;
   last_reindex_error: string | null;
@@ -261,6 +275,9 @@ export type KBDocumentStatus =
 
 export interface KBDocumentMetadata {
   warnings?: string[];
+  ocr_engine?: string;
+  ocr_confidence?: number;
+  ocr_page_count?: number;
   [key: string]: unknown;
 }
 
@@ -458,4 +475,123 @@ export interface ApiErrorPayload {
   code?: string;
   message?: string;
   details?: unknown;
+}
+
+// 6. Platform Owner Runtime Settings & Multi-Cloud Backups (Phase 7)
+
+export type EmbeddingDeviceOption = "cpu" | "auto" | "cuda" | "mps";
+
+export interface PlatformRuntimeSettings {
+  embedding_device: EmbeddingDeviceOption;
+  resolved_embedding_device: string;
+  cuda_available: boolean;
+  allow_trust_remote_code_models: boolean;
+  hf_hub_offline: boolean;
+  transformers_offline: boolean;
+  enable_ingestion_worker: boolean;
+  ingestion_worker_running: boolean;
+  active_ingestion_jobs: number;
+  ingestion_max_concurrent: number;
+  default_max_chunks_per_document: number;
+  max_chunks_per_document_ceiling: number;
+  default_max_ocr_pages: number;
+  max_ocr_pages_ceiling: number;
+  max_local_gpu_concurrent: number;
+  max_queue_size: number;
+  queue_timeout_seconds: number;
+  env_defaults: Record<string, unknown>;
+  applied_overrides: Record<string, unknown>;
+}
+
+export interface PlatformAuditLogRecord {
+  id: string;
+  actor_email: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PlatformRuntimeSettingsResponse {
+  settings: PlatformRuntimeSettings;
+  db_overrides: Record<string, unknown> | null;
+  live_telemetry: Record<string, unknown> | null;
+  python_reachable: boolean;
+  recent_audit_logs: PlatformAuditLogRecord[];
+}
+
+export type BackupProviderType =
+  | "cloudflare_r2"
+  | "aws_s3"
+  | "gcs"
+  | "backblaze_b2"
+  | "custom_s3";
+
+export interface BackupProviderCatalogItem {
+  id: BackupProviderType;
+  name: string;
+  description: string;
+  requires_endpoint: boolean;
+  default_region: string;
+  credential_fields: string[];
+}
+
+export interface BackupTarget {
+  id: string;
+  name: string;
+  provider: BackupProviderType;
+  bucket: string;
+  region: string;
+  endpoint_url: string | null;
+  path_prefix: string;
+  force_path_style: boolean;
+  credentials_hint: string | null;
+  retention_max_backups: number;
+  include_storage_files: boolean;
+  schedule_enabled: boolean;
+  schedule_interval_hours: number | null;
+  next_scheduled_run_at: string | null;
+  is_default: boolean;
+  last_tested_at: string | null;
+  last_test_status: "untested" | "ok" | "error";
+  last_test_error: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackupRun {
+  id: string;
+  target_id: string;
+  target_name?: string;
+  target_provider?: BackupProviderType;
+  target_bucket?: string;
+  status: "running" | "completed" | "failed";
+  trigger_type: "manual" | "scheduled";
+  triggered_by: string | null;
+  snapshot_prefix: string | null;
+  schema_bytes: number;
+  data_bytes: number;
+  storage_bytes: number;
+  total_bytes: number;
+  pruned_snapshots: string[];
+  error_message: string | null;
+  started_at: string;
+  completed_at: string | null;
+}
+
+export interface BackupSnapshotFile {
+  key: string;
+  name: string;
+  size_bytes: number;
+}
+
+export interface BackupSnapshot {
+  snapshot_id: string;
+  prefix: string;
+  created_at: string | null;
+  file_count: number;
+  total_bytes: number;
+  files: BackupSnapshotFile[];
 }

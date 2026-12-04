@@ -4,6 +4,8 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { setupProxies } from './src/routes/proxy.js';
+import adminBackupRoutes from './src/routes/adminBackups.js';
+import adminRuntimeRoutes from './src/routes/adminRuntime.js';
 import analyticsRoutes from './src/routes/analytics.js';
 import apiKeyRoutes from './src/routes/apiKeys.js';
 import documentRoutes, { documentPreviewRouter } from './src/routes/documents.js';
@@ -15,6 +17,7 @@ import sessionRoutes from './src/routes/sessions.js';
 import systemRoutes from './src/routes/system.js';
 import v1Routes from './src/routes/v1.js';
 import workspaceRoutes from './src/routes/workspaces.js';
+import { startBackupScheduler, stopBackupScheduler } from './src/services/backups/backupRunner.js';
 import { closeDbPool } from './src/services/db.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -162,6 +165,8 @@ app.use('/api/documents', documentPreviewRouter);
 app.use('/api/profiles', profileRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/system', systemRoutes);
+app.use('/api/admin', adminRuntimeRoutes);
+app.use('/api/admin/backups', adminBackupRoutes);
 app.use('/v1', v1Routes);
 
 app.get('/', (_req, res) => {
@@ -244,6 +249,7 @@ export { app };
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isDirectRun) {
+  startBackupScheduler();
   const server = app.listen(port, () => {
     console.log(
       `${getLocalTimestamp()} [SYSTEM] Backend Node Gateway running on port ${port} (${process.env.TZ})`
@@ -259,6 +265,7 @@ if (isDirectRun) {
   const gracefulShutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopBackupScheduler();
     console.log(`[SYSTEM] Received ${signal}; draining connections and closing DB pool...`);
     const forceTimer = setTimeout(() => {
       console.error('[SYSTEM] Forced shutdown after drain timeout.');

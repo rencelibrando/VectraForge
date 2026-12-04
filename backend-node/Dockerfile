@@ -1,6 +1,8 @@
 # Production Dockerfile for VectraForge Node.js API Gateway
 FROM node:22.14-alpine
 
+RUN apk add --no-cache postgresql17-client
+
 WORKDIR /app
 
 COPY --chown=node:node package*.json ./

@@ -81,7 +81,7 @@ supabase/migrations/
 *.sql
 *.sql.gz
 *.tar.gz
-backups/
+/backups/
 supabase_storage_files/
 
 # Local uploads (keep directory placeholder)
@@ -90,6 +90,11 @@ backend-node/uploads/*
 
 # Load testing credentials cache
 scripts/stress-users.json
+
+# Test suites
+backend-node/test/
+frontend/tests/
+service-rag-python/tests/
 
 # Agent instruction files
 AGENTS.md

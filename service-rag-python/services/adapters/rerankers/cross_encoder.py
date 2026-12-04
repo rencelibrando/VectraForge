@@ -19,13 +19,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
+def _is_offline_mode() -> bool:
+    hf_off = os.getenv("HF_HUB_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+    tr_off = os.getenv("TRANSFORMERS_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+    return hf_off or tr_off
+
+
 def _default_model_loader(model_name: str, device: str) -> Any:
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TQDM_DISABLE", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     from sentence_transformers import CrossEncoder
 
-    return CrossEncoder(model_name, device=device)
+    return CrossEncoder(model_name, device=device, local_files_only=_is_offline_mode())
 
 
 class CrossEncoderReranker(BaseReranker):
@@ -57,6 +63,23 @@ class CrossEncoderReranker(BaseReranker):
         self._models: OrderedDict[str, Any] = OrderedDict()
         self._cache_lock = asyncio.Lock()
         self._locks: Dict[str, asyncio.Lock] = {}
+
+    async def update_runtime_settings(
+        self,
+        *,
+        device: Optional[str] = None,
+        clear_cache: bool = False,
+    ) -> int:
+        """Hot-apply device changes and evict cached local CrossEncoder models."""
+        changed = device is not None and device != self._device
+        if device is not None:
+            self._device = device
+        evicted = 0
+        if changed or clear_cache:
+            async with self._cache_lock:
+                evicted = len(self._models)
+                self._models.clear()
+        return evicted
 
     async def _get_model(self, model_name: str) -> Any:
         async with self._cache_lock:

@@ -13,6 +13,7 @@ Hexagonal & DIP-compliant:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import json
 import logging
@@ -20,21 +21,23 @@ import os
 import random
 import signal
 import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote
 
 import httpx
 from psycopg2 import pool as pg_pool
-from psycopg2.extras import Json, RealDictCursor, execute_values
+from psycopg2.extras import RealDictCursor, execute_values
 
 from core.config import (
     INGESTION_MAX_CONCURRENT,
     MAX_CHUNKS_PER_DOCUMENT,
+    MAX_OCR_PAGES,
     SUPABASE_SERVICE_ROLE_KEY,
     SUPABASE_URL,
 )
 from core.db import close_db_pool, get_db_connection, run_db
-from core.runtime_executors import run_cpu
+from core.runtime_executors import LocalCpuInferenceGate, local_cpu_inference_gate, run_cpu
 from schemas.contracts import (
     DocumentChunk,
     EmbeddingModelSpec,
@@ -102,8 +105,98 @@ _INTERNAL_DOC_META_KEYS = frozenset(
         "embedding_dim",
         "index_version",
         "chunking_strategy",
+        "ocr_engine",
+        "ocr_confidence",
+        "ocr_page_count",
     }
 )
+_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg"})
+_REPARSE_MODES = frozenset({"none", "ocr_only", "all"})
+DEFAULT_MAX_CHUNKS_CEILING = 100_000
+DEFAULT_MAX_OCR_PAGES_CEILING = 500
+
+
+def _extract_ocr_summary(normalized: NormalizedDocument) -> Dict[str, Any]:
+    """Summarize segment-level OCR metadata for persistence on ``kb_documents.metadata``."""
+    ocr_segments = [
+        seg for seg in normalized.segments if seg.metadata.get("ocr_extracted") is True
+    ]
+    if not ocr_segments:
+        return {}
+
+    engines = [
+        str(seg.metadata["ocr_engine"]).strip()
+        for seg in ocr_segments
+        if seg.metadata.get("ocr_engine")
+    ]
+    confidences = [
+        float(seg.metadata["ocr_confidence"])
+        for seg in ocr_segments
+        if isinstance(seg.metadata.get("ocr_confidence"), (int, float))
+    ]
+    summary: Dict[str, Any] = {"ocr_page_count": len(ocr_segments)}
+    if engines:
+        summary["ocr_engine"] = engines[0]
+    if confidences:
+        summary["ocr_confidence"] = round(sum(confidences) / len(confidences), 4)
+    return summary
+
+
+def _should_reparse_document(
+    doc_row: Dict[str, Any],
+    reparse_mode: str,
+    *,
+    has_ocr_chunks: bool = False,
+) -> bool:
+    """Decide whether ``_handle_reindex_kb`` must re-download and re-parse a document."""
+    mode = (reparse_mode or "none").strip().lower()
+    if mode == "all":
+        return True
+    if mode != "ocr_only":
+        return False
+
+    ext = Path(str(doc_row.get("filename") or "")).suffix.lower()
+    if ext in _IMAGE_EXTENSIONS:
+        return True
+    if ext != ".pdf":
+        return False
+
+    meta = doc_row.get("metadata") or {}
+    existing_engine = str(meta.get("ocr_engine") or "").strip().lower()
+    ocr_page_count = int(meta.get("ocr_page_count") or 0)
+    if has_ocr_chunks or ocr_page_count > 0:
+        return True
+    if not existing_engine or existing_engine == "tesseract":
+        return True
+    return False
+
+
+def _invoke_parser(
+    parser: Any,
+    file_bytes: bytes,
+    filename: str,
+    *,
+    document_id: str,
+    workspace_id: str,
+    kb_id: str,
+    mime_type: Optional[str],
+    max_ocr_pages: Optional[int] = None,
+) -> NormalizedDocument:
+    """Call ``parser.parse`` passing ``max_ocr_pages`` when supported by the adapter."""
+    kwargs: Dict[str, Any] = {
+        "document_id": document_id,
+        "workspace_id": workspace_id,
+        "kb_id": kb_id,
+        "mime_type": mime_type,
+    }
+    if max_ocr_pages is not None:
+        try:
+            sig = inspect.signature(parser.parse)
+            if "max_ocr_pages" in sig.parameters:
+                kwargs["max_ocr_pages"] = max_ocr_pages
+        except (TypeError, ValueError):
+            pass
+    return parser.parse(file_bytes, filename, **kwargs)
 
 
 class PermanentIngestionError(RuntimeError):
@@ -207,6 +300,10 @@ class IngestionWorker:
         heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
         max_chunks_per_document: Optional[int] = None,
+        max_ocr_pages: Optional[int] = None,
+        max_chunks_ceiling: int = DEFAULT_MAX_CHUNKS_CEILING,
+        max_ocr_pages_ceiling: int = DEFAULT_MAX_OCR_PAGES_CEILING,
+        cpu_gate: Optional[LocalCpuInferenceGate] = None,
     ) -> None:
         self._pool = connection_pool
         self._vector_store: BaseVectorStore = vector_store or PgVectorStore(
@@ -251,8 +348,18 @@ class IngestionWorker:
             if max_chunks_per_document is not None
             else int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", str(MAX_CHUNKS_PER_DOCUMENT))),
         )
+        self._max_ocr_pages = max(
+            0,
+            max_ocr_pages
+            if max_ocr_pages is not None
+            else int(os.getenv("MAX_OCR_PAGES", str(MAX_OCR_PAGES))),
+        )
+        self._max_chunks_ceiling = max(self._max_chunks_per_doc, int(max_chunks_ceiling))
+        self._max_ocr_pages_ceiling = max(self._max_ocr_pages, int(max_ocr_pages_ceiling))
+        self._cpu_gate = cpu_gate or local_cpu_inference_gate
 
-        self._semaphore = asyncio.Semaphore(self._max_concurrent)
+        self._slot_freed_event = asyncio.Event()
+        self._slot_freed_event.set()
         self._stop_event = asyncio.Event()
         self._wakeup_event = asyncio.Event()
         self._loop_task: Optional[asyncio.Task[None]] = None
@@ -270,6 +377,62 @@ class IngestionWorker:
     @property
     def max_concurrent(self) -> int:
         return self._max_concurrent
+
+    @property
+    def default_max_chunks_per_document(self) -> int:
+        return self._max_chunks_per_doc
+
+    @property
+    def default_max_ocr_pages(self) -> int:
+        return self._max_ocr_pages
+
+    def update_runtime_limits(
+        self,
+        *,
+        max_concurrent: Optional[int] = None,
+        default_max_chunks: Optional[int] = None,
+        max_chunks_ceiling: Optional[int] = None,
+        default_max_ocr_pages: Optional[int] = None,
+        max_ocr_pages_ceiling: Optional[int] = None,
+    ) -> None:
+        """Hot-apply concurrency and default ingestion guardrails without restarting."""
+        if max_concurrent is not None:
+            self._max_concurrent = max(1, min(8, int(max_concurrent)))
+            if len(self._active_tasks) < self._max_concurrent:
+                self._slot_freed_event.set()
+            self._wakeup_event.set()
+        if max_chunks_ceiling is not None:
+            self._max_chunks_ceiling = max(1, int(max_chunks_ceiling))
+        if default_max_chunks is not None:
+            self._max_chunks_per_doc = max(
+                1, min(self._max_chunks_ceiling, int(default_max_chunks))
+            )
+        if max_ocr_pages_ceiling is not None:
+            self._max_ocr_pages_ceiling = max(0, int(max_ocr_pages_ceiling))
+        if default_max_ocr_pages is not None:
+            self._max_ocr_pages = max(
+                0, min(self._max_ocr_pages_ceiling, int(default_max_ocr_pages))
+            )
+
+    def _resolve_kb_guardrails(self, kb_row: Dict[str, Any]) -> tuple[int, int]:
+        """Resolve per-KB max_chunks_per_document and max_ocr_pages clamped to platform ceilings."""
+        ingestion_cfg = kb_row.get("ingestion_config")
+        if not isinstance(ingestion_cfg, dict):
+            ingestion_cfg = {}
+
+        raw_chunks = ingestion_cfg.get("max_chunks_per_document")
+        if raw_chunks is None:
+            effective_chunks = self._max_chunks_per_doc
+        else:
+            effective_chunks = max(1, min(self._max_chunks_ceiling, int(raw_chunks)))
+
+        raw_ocr = ingestion_cfg.get("max_ocr_pages")
+        if raw_ocr is None:
+            effective_ocr = self._max_ocr_pages
+        else:
+            effective_ocr = max(0, min(self._max_ocr_pages_ceiling, int(raw_ocr)))
+
+        return effective_chunks, effective_ocr
 
     def nudge(self) -> None:
         """Immediately wake the polling loop (called after new job enqueue)."""
@@ -331,15 +494,21 @@ class IngestionWorker:
                     await run_db(self._fail_exhausted_expired_jobs_sync)
                     last_expired_sweep = now
 
-                # Only claim a job if concurrency capacity is available
-                await self._semaphore.acquire()
+                # Wait until active task count is below the live max_concurrent bound.
+                while len(self._active_tasks) >= self._max_concurrent and not self._stop_event.is_set():
+                    self._slot_freed_event.clear()
+                    try:
+                        await asyncio.wait_for(
+                            self._slot_freed_event.wait(), timeout=self._poll_interval
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+
                 if self._stop_event.is_set():
-                    self._semaphore.release()
                     break
 
                 job = await run_db(self._claim_next_job_sync)
                 if job is None:
-                    self._semaphore.release()
                     self._wakeup_event.clear()
                     try:
                         await asyncio.wait_for(
@@ -366,7 +535,8 @@ class IngestionWorker:
 
     def _on_job_task_done(self, task: asyncio.Task[None]) -> None:
         self._active_tasks.discard(task)
-        self._semaphore.release()
+        if len(self._active_tasks) < self._max_concurrent:
+            self._slot_freed_event.set()
         if not task.cancelled():
             exc = task.exception()
             if exc is not None:
@@ -905,6 +1075,7 @@ class IngestionWorker:
         chunk_size = int(kb_row["chunk_size"])
         chunk_overlap = int(kb_row["chunk_overlap"])
         chunking_strategy = str(kb_row.get("chunking_strategy") or "recursive")
+        effective_max_chunks, effective_max_ocr_pages = self._resolve_kb_guardrails(kb_row)
 
         # Stage 1: Extracting
         await run_db(
@@ -927,15 +1098,18 @@ class IngestionWorker:
             progress=25,
         )
 
-        normalized: NormalizedDocument = await run_cpu(
-            parser.parse,
-            file_bytes,
-            filename,
-            document_id=document_id,
-            workspace_id=workspace_id,
-            kb_id=kb_id,
-            mime_type=mime_type,
-        )
+        async with self._cpu_gate.acquire(priority="low"):
+            normalized: NormalizedDocument = await run_cpu(
+                _invoke_parser,
+                parser,
+                file_bytes,
+                filename,
+                document_id=document_id,
+                workspace_id=workspace_id,
+                kb_id=kb_id,
+                mime_type=mime_type,
+                max_ocr_pages=effective_max_ocr_pages,
+            )
         # Release raw download bytes immediately after parsing to reduce peak RSS
         file_bytes = b""
 
@@ -987,13 +1161,13 @@ class IngestionWorker:
                 f"Document '{filename}' produced zero indexable chunks."
             )
 
-        # Hard chunk guardrail
-        if len(chunks) > self._max_chunks_per_doc:
+        # Hard chunk guardrail (honors per-KB ingestion_config clamped to platform ceiling)
+        if len(chunks) > effective_max_chunks:
             original_count = len(chunks)
-            chunks = chunks[: self._max_chunks_per_doc]
+            chunks = chunks[:effective_max_chunks]
             warnings.append(
                 f"Document produced {original_count:,} chunks and was capped at "
-                f"MAX_CHUNKS_PER_DOCUMENT ({self._max_chunks_per_doc:,})."
+                f"MAX_CHUNKS_PER_DOCUMENT ({effective_max_chunks:,})."
             )
 
         # Merge user-supplied custom document metadata tags onto every chunk
@@ -1048,6 +1222,7 @@ class IngestionWorker:
         await self._vector_store.upsert_chunks(embedded_chunks)
 
         total_tokens = sum(c.token_count for c in embedded_chunks)
+        ocr_summary = _extract_ocr_summary(normalized)
         updated_meta = {
             **user_tags,
             "warnings": warnings,
@@ -1056,6 +1231,7 @@ class IngestionWorker:
             "embedding_dim": embedding_dim,
             "index_version": index_version,
             "chunking_strategy": chunking_strategy,
+            **ocr_summary,
         }
 
         def finalize_doc_sync() -> None:
@@ -1160,7 +1336,33 @@ class IngestionWorker:
                 conn.commit()
             return str(row[0] or "").strip() if row else ""
 
+        def load_ocr_doc_ids_sync() -> set[str]:
+            with get_db_connection(self._pool) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT document_id::text
+                        FROM public.document_chunks
+                        WHERE workspace_id = %s::uuid
+                          AND kb_id = %s::uuid
+                          AND (metadata->>'ocr_extracted') = 'true'
+                        """,
+                        (workspace_id, kb_id),
+                    )
+                    rows = cur.fetchall()
+                conn.commit()
+            return {str(r[0]) for r in rows if r and r[0]}
+
         kb_row, ready_docs = await run_db(load_kb_and_docs_sync)
+
+        reparse_mode = str(payload.get("reparse") or "none").strip().lower()
+        if reparse_mode not in _REPARSE_MODES:
+            reparse_mode = "none"
+
+        ocr_chunk_doc_ids: set[str] = (
+            await run_db(load_ocr_doc_ids_sync) if reparse_mode == "ocr_only" else set()
+        )
+        effective_max_chunks, effective_max_ocr_pages = self._resolve_kb_guardrails(kb_row)
 
         target_version = int(payload.get("target_version") or (int(kb_row["active_index_version"]) + 1))
         new_model_id = str(payload.get("embedding_model_id") or kb_row["embedding_model_id"])
@@ -1190,7 +1392,8 @@ class IngestionWorker:
         # Clean up any partial chunks from an aborted previous attempt for this target_version
         await self._vector_store.delete_index_version(workspace_id, kb_id, target_version)
 
-        doc_updates: List[tuple[str, int, int]] = []
+        # Each entry: (doc_id, chunk_count, token_count, new_extracted_text_or_none, meta_patch_json)
+        doc_updates: List[tuple[str, int, int, Optional[str], str]] = []
         total_reindexed_tokens = 0
         reindex_started_at = time.monotonic()
         total_docs = len(ready_docs)
@@ -1198,10 +1401,18 @@ class IngestionWorker:
         for idx, doc_row in enumerate(ready_docs):
             doc_id = str(doc_row["id"])
             filename = str(doc_row["filename"])
-            extracted_text = await run_db(load_doc_extracted_text_sync, doc_id)
+            must_reparse = _should_reparse_document(
+                doc_row,
+                reparse_mode,
+                has_ocr_chunks=(doc_id in ocr_chunk_doc_ids),
+            )
+            extracted_text = (
+                "" if must_reparse else await run_db(load_doc_extracted_text_sync, doc_id)
+            )
 
+            reparsed = False
             normalized: NormalizedDocument
-            if extracted_text:
+            if extracted_text and not must_reparse:
                 normalized = NormalizedDocument(
                     document_id=doc_id,
                     workspace_id=workspace_id,
@@ -1215,16 +1426,20 @@ class IngestionWorker:
             else:
                 parser = self._parser_registry.get_for_filename(filename)
                 raw = await self._storage_downloader(str(doc_row["storage_path"]))
-                normalized = await run_cpu(
-                    parser.parse,
-                    raw,
-                    filename,
-                    document_id=doc_id,
-                    workspace_id=workspace_id,
-                    kb_id=kb_id,
-                    mime_type=doc_row.get("mime_type"),
-                )
+                async with self._cpu_gate.acquire(priority="low"):
+                    normalized = await run_cpu(
+                        _invoke_parser,
+                        parser,
+                        raw,
+                        filename,
+                        document_id=doc_id,
+                        workspace_id=workspace_id,
+                        kb_id=kb_id,
+                        mime_type=doc_row.get("mime_type"),
+                        max_ocr_pages=effective_max_ocr_pages,
+                    )
                 raw = b""
+                reparsed = True
 
             chunks = await run_cpu(
                 chunker.chunk,
@@ -1235,8 +1450,14 @@ class IngestionWorker:
                 embedding_model_id=new_model_id,
                 embedding_dim=new_dim,
             )
-            if len(chunks) > self._max_chunks_per_doc:
-                chunks = chunks[: self._max_chunks_per_doc]
+            doc_warnings = list(normalized.warnings)
+            if len(chunks) > effective_max_chunks:
+                original_count = len(chunks)
+                chunks = chunks[:effective_max_chunks]
+                doc_warnings.append(
+                    f"Document produced {original_count:,} chunks and was capped at "
+                    f"MAX_CHUNKS_PER_DOCUMENT ({effective_max_chunks:,})."
+                )
 
             existing_doc_meta = dict(doc_row.get("metadata") or {})
             user_tags = {
@@ -1248,14 +1469,29 @@ class IngestionWorker:
                     for c in chunks
                 ]
 
+            meta_patch: Dict[str, Any] = {
+                "embedding_model_id": new_model_id,
+                "embedding_dim": new_dim,
+                "index_version": target_version,
+                "chunking_strategy": new_strategy,
+            }
+            new_extracted: Optional[str] = None
+            if reparsed:
+                new_extracted = normalized.full_text
+                meta_patch["warnings"] = doc_warnings
+                meta_patch["segment_count"] = len(normalized.segments)
+                meta_patch.update(_extract_ocr_summary(normalized))
+
             if chunks:
                 embedded = await self._embed_chunks_in_batches(chunks, embed_ctx)
                 await self._vector_store.upsert_chunks(embedded)
                 doc_tokens = sum(c.token_count for c in embedded)
                 total_reindexed_tokens += doc_tokens
-                doc_updates.append((doc_id, len(embedded), doc_tokens))
+                doc_updates.append(
+                    (doc_id, len(embedded), doc_tokens, new_extracted, json.dumps(meta_patch))
+                )
             else:
-                doc_updates.append((doc_id, 0, 0))
+                doc_updates.append((doc_id, 0, 0, new_extracted, json.dumps(meta_patch)))
 
             progress = int(((idx + 1) / max(1, total_docs)) * 95)
             if idx == total_docs - 1 or progress - last_reindex_pct >= 5:
@@ -1309,27 +1545,20 @@ class IngestionWorker:
                         ),
                     )
                     if doc_updates:
-                        meta_patch = json.dumps(
-                            {
-                                "embedding_model_id": new_model_id,
-                                "embedding_dim": new_dim,
-                                "index_version": target_version,
-                                "chunking_strategy": new_strategy,
-                            }
-                        )
                         execute_values(
                             cur,
                             """
                             UPDATE public.kb_documents AS d
                             SET chunk_count = v.c_count,
                                 token_count = v.t_count,
+                                extracted_text = COALESCE(v.new_extracted_text, d.extracted_text),
                                 metadata = COALESCE(d.metadata, '{}'::jsonb) || v.meta_patch::jsonb,
                                 updated_at = NOW()
-                            FROM (VALUES %s) AS v(doc_id, c_count, t_count, meta_patch)
+                            FROM (VALUES %s) AS v(doc_id, c_count, t_count, new_extracted_text, meta_patch)
                             WHERE d.id = v.doc_id::uuid
                             """,
-                            [(doc_id, c_count, t_count, meta_patch) for doc_id, c_count, t_count in doc_updates],
-                            template="(%s::uuid, %s::int, %s::int, %s::text)",
+                            doc_updates,
+                            template="(%s::uuid, %s::int, %s::int, %s::text, %s::text)",
                             page_size=250,
                         )
                     cur.execute(

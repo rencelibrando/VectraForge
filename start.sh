@@ -224,8 +224,18 @@ validate_environment() {
     errors=$((errors + 1))
   elif [ -z "$(resolve_uvicorn_bin)" ]; then
     echo -e "${RED}[FAIL] Error: Python uvicorn missing (.venv/bin/uvicorn not found).${RESET}"
-    echo -e "${YELLOW}       Run: cd service-rag-python && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt${RESET}"
+    echo -e "${YELLOW}       Run with Python 3.11-3.13: cd service-rag-python && python3.11 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt${RESET}"
     errors=$((errors + 1))
+  elif [ -x "${ROOT_DIR}/service-rag-python/.venv/bin/python" ]; then
+    local py_ver
+    py_ver="$("${ROOT_DIR}/service-rag-python/.venv/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "")"
+    case "$py_ver" in
+      3.11|3.12|3.13) ;;
+      "") ;;
+      *)
+        echo -e "${YELLOW}[WARN] service-rag-python/.venv uses Python ${py_ver}; OCR backends require Python 3.11-3.13 (matching Dockerfile python:3.11.11-slim).${RESET}"
+        ;;
+    esac
   fi
 
   if [ ! -f "${ROOT_DIR}/.env" ]; then
@@ -743,8 +753,18 @@ launch_tmux() {
     fi
   fi
 
+  local term_cols term_lines
+  term_cols=$(tput cols 2>/dev/null || echo 160)
+  term_lines=$(tput lines 2>/dev/null || echo 44)
+  if ! [[ "$term_cols" =~ ^[0-9]+$ ]] || [ "$term_cols" -lt 120 ]; then
+    term_cols=160
+  fi
+  if ! [[ "$term_lines" =~ ^[0-9]+$ ]] || [ "$term_lines" -lt 32 ]; then
+    term_lines=44
+  fi
+
   local P_FE
-  P_FE=$(tmux new-session -d -P -F "#{pane_id}" -s "$SESSION" -n "VectraForge" "bash '${ROOT_DIR}/start.sh' --stream-log frontend")
+  P_FE=$(tmux new-session -d -x "$term_cols" -y "$term_lines" -P -F "#{pane_id}" -s "$SESSION" -n "VectraForge" "bash '${ROOT_DIR}/start.sh' --stream-log frontend")
 
   tmux set-option -t "$SESSION" -g mouse on
   tmux set-option -t "$SESSION" -g history-limit 50000
@@ -783,16 +803,16 @@ launch_tmux() {
   fi
 
   local P_CTRL
-  P_CTRL=$(tmux split-window -v -l 7 -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --tmux-controller")
+  P_CTRL=$(tmux split-window -v -l 6 -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --tmux-controller")
 
   local P_BE
-  P_BE=$(tmux split-window -h -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log backend")
+  P_BE=$(tmux split-window -h -l 50% -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log backend")
 
   local P_PY
-  P_PY=$(tmux split-window -v -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log python")
+  P_PY=$(tmux split-window -v -l 50% -P -F "#{pane_id}" -t "$P_FE" "bash '${ROOT_DIR}/start.sh' --stream-log python")
 
   local P_TU
-  P_TU=$(tmux split-window -v -P -F "#{pane_id}" -t "$P_BE" "bash '${ROOT_DIR}/start.sh' --stream-log tunnel")
+  P_TU=$(tmux split-window -v -l 50% -P -F "#{pane_id}" -t "$P_BE" "bash '${ROOT_DIR}/start.sh' --stream-log tunnel")
 
   [ -n "$P_FE" ] && tmux select-pane -t "$P_FE" -T "[1] Frontend (Next.js :${FRONTEND_PORT})"
   [ -n "$P_BE" ] && tmux select-pane -t "$P_BE" -T "[2] Backend Gateway (Node :${BACKEND_PORT})"

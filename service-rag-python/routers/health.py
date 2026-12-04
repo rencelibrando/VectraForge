@@ -10,11 +10,14 @@ import time
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from core.config import PLATFORM_LOCAL_LLM_URL, resolve_embedding_device
 from core.db import get_db_pool_stats
 from core.queue_manager import queue_manager
+from schemas.contracts import RuntimeConfigPatch, RuntimeConfigState
+from services.adapters.ocr import get_ocr_runtime_status
+from services.runtime_config import RuntimeConfigManager
 from services.stream_jobs import stream_jobs
 
 router = APIRouter(tags=["health"])
@@ -138,8 +141,42 @@ async def get_system_status(request: Request) -> Dict[str, Any]:
         "max_concurrent": int(worker.max_concurrent) if worker else 0,
     }
     status_data["embedding_device"] = resolve_embedding_device()
+    ocr_status = get_ocr_runtime_status()
+    status_data["ocr"] = ocr_status
+    status_data["ocr_engine"] = ocr_status["ocr_engine"]
+    status_data["ocr_loaded"] = ocr_status["ocr_loaded"]
+    status_data["ocr_languages"] = ocr_status["ocr_languages"]
+    status_data["available_ocr_engines"] = ocr_status["available_ocr_engines"]
     status_data["db_pool"] = get_db_pool_stats()
     status_data["stream_jobs"] = stream_jobs.stats()
     status_data["process_max_rss_mb"] = _process_rss_mb()
     status_data["platform_local_llm"] = await _probe_platform_local_llm()
     return status_data
+
+
+def _get_runtime_config_manager(request: Request) -> RuntimeConfigManager:
+    manager = getattr(request.app.state, "runtime_config_manager", None)
+    if manager is None:
+        manager = RuntimeConfigManager()
+        request.app.state.runtime_config_manager = manager
+    return manager
+
+
+@router.get("/system/runtime-config", response_model=RuntimeConfigState)
+async def get_runtime_config(request: Request) -> RuntimeConfigState:
+    """Return live effective Python runtime settings and env defaults (internal auth required)."""
+    manager = _get_runtime_config_manager(request)
+    return manager.build_state(app=request.app)
+
+
+@router.post("/system/runtime-config", response_model=RuntimeConfigState)
+async def apply_runtime_config(
+    payload: RuntimeConfigPatch,
+    request: Request,
+) -> RuntimeConfigState:
+    """Hot-apply validated runtime config overrides without restarting (internal auth required)."""
+    manager = _get_runtime_config_manager(request)
+    try:
+        return await manager.apply_patch(payload, app=request.app, validate_cuda=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -121,6 +121,15 @@ const PromptPersonaTab = dynamic(
     ),
   }
 );
+
+const IngestionGuardrailsCard = dynamic(
+  () =>
+    import("@/components/knowledge-bases/ingestion-guardrails-card").then(
+      (mod) => mod.IngestionGuardrailsCard
+    ),
+  { ssr: false }
+);
+
 import type {
   ChunkSizeWarning,
   ChunkingStrategy,
@@ -130,12 +139,21 @@ import type {
   KBDocument,
   KnowledgeBase,
   LLMConnection,
+  PlatformGuardrailLimits,
   PromptConfig,
+  ReparseMode,
   RerankerType,
   RetrieveResponse,
   RetrievedChunk,
   SupportedEmbeddingDim,
 } from "@/types/rag-contracts";
+
+const DEFAULT_PLATFORM_GUARDRAIL_LIMITS: PlatformGuardrailLimits = {
+  default_max_chunks_per_document: 2000,
+  max_chunks_per_document_ceiling: 100000,
+  default_max_ocr_pages: 50,
+  max_ocr_pages_ceiling: 500,
+};
 
 const DEFAULT_PROMPT_CONFIG_STATE: PromptConfig = {
   assistant_name: "Knowledge Assistant",
@@ -221,11 +239,14 @@ export default function KnowledgeBaseDetailPage() {
   const params = useParams<{ kbId: string }>();
   const kbId = String(params?.kbId || "");
   const router = useRouter();
-  const { activeWorkspace, activeWorkspaceId, canEdit, refreshKbs } = useWorkspace();
+  const { activeWorkspace, activeWorkspaceId, canEdit, canAdmin, refreshKbs } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<string>("documents");
   const [kb, setKb] = useState<KnowledgeBase | null>(null);
   const [kbWarnings, setKbWarnings] = useState<ChunkSizeWarning[]>([]);
+  const [platformGuardrailLimits, setPlatformGuardrailLimits] = useState<PlatformGuardrailLimits>(
+    DEFAULT_PLATFORM_GUARDRAIL_LIMITS
+  );
   const [loadingKb, setLoadingKb] = useState(true);
   const [kbError, setKbError] = useState<string | null>(null);
 
@@ -312,6 +333,7 @@ export default function KnowledgeBaseDetailPage() {
   const [reindexStrategy, setReindexStrategy] = useState<ChunkingStrategy>("recursive");
   const [reindexChunkSize, setReindexChunkSize] = useState(512);
   const [reindexChunkOverlap, setReindexChunkOverlap] = useState(64);
+  const [reindexReparseMode, setReindexReparseMode] = useState<ReparseMode>("none");
   const [reindexingBusy, setReindexingBusy] = useState(false);
   const [reindexError, setReindexError] = useState<string | null>(null);
 
@@ -394,11 +416,15 @@ export default function KnowledgeBaseDetailPage() {
         const res = await apiFetch<{
           knowledge_base: KnowledgeBase;
           warnings: ChunkSizeWarning[];
+          platform_guardrail_limits?: PlatformGuardrailLimits;
         }>(`/api/kbs/${encodeURIComponent(kbId)}`, {
           workspaceId: activeWorkspaceId,
         });
         setKb(res.knowledge_base);
         setKbWarnings(res.warnings || []);
+        if (res.platform_guardrail_limits) {
+          setPlatformGuardrailLimits(res.platform_guardrail_limits);
+        }
         if (!silent) {
           hydrateFormsFromKb(res.knowledge_base);
         }
@@ -444,10 +470,11 @@ export default function KnowledgeBaseDetailPage() {
     const init = async () => {
       try {
         const [kbRes, docRes, llmRes] = await Promise.all([
-          apiFetch<{ knowledge_base: KnowledgeBase; warnings: ChunkSizeWarning[] }>(
-            `/api/kbs/${encodeURIComponent(kbId)}`,
-            { workspaceId: activeWorkspaceId }
-          ),
+          apiFetch<{
+            knowledge_base: KnowledgeBase;
+            warnings: ChunkSizeWarning[];
+            platform_guardrail_limits?: PlatformGuardrailLimits;
+          }>(`/api/kbs/${encodeURIComponent(kbId)}`, { workspaceId: activeWorkspaceId }),
           apiFetch<{ documents: KBDocument[] }>(
             `/api/kbs/${encodeURIComponent(kbId)}/documents`,
             { workspaceId: activeWorkspaceId }
@@ -459,6 +486,9 @@ export default function KnowledgeBaseDetailPage() {
         if (cancelled) return;
         setKb(kbRes.knowledge_base);
         setKbWarnings(kbRes.warnings || []);
+        if (kbRes.platform_guardrail_limits) {
+          setPlatformGuardrailLimits(kbRes.platform_guardrail_limits);
+        }
         setKbError(null);
         hydrateFormsFromKb(kbRes.knowledge_base);
         setChatConnections(Array.isArray(llmRes?.connections) ? llmRes.connections : []);
@@ -874,6 +904,7 @@ export default function KnowledgeBaseDetailPage() {
           chunking_strategy: reindexStrategy,
           chunk_size: reindexChunkSize,
           chunk_overlap: reindexChunkOverlap,
+          reparse: reindexReparseMode,
         },
       });
       setIsReindexOpen(false);
@@ -2273,6 +2304,21 @@ export default function KnowledgeBaseDetailPage() {
               )}
             </CardFooter>
           </Card>
+
+          {activeWorkspaceId && (
+            <IngestionGuardrailsCard
+              key={`${kb.id}-${kb.ingestion_config?.max_chunks_per_document ?? "def"}-${kb.ingestion_config?.max_ocr_pages ?? "def"}`}
+              kbId={kb.id}
+              workspaceId={activeWorkspaceId}
+              initialConfig={kb.ingestion_config}
+              platformLimits={platformGuardrailLimits}
+              canAdmin={canAdmin}
+              onUpdated={(updatedKb, updatedWarnings) => {
+                setKb(updatedKb);
+                setKbWarnings(updatedWarnings);
+              }}
+            />
+          )}
         </TabsContent>
       </Tabs>
 
@@ -2394,6 +2440,19 @@ export default function KnowledgeBaseDetailPage() {
                   className="rounded-xl h-9 text-xs"
                 />
               </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium">Document Re-Parse Mode</label>
+              <select
+                value={reindexReparseMode}
+                onChange={(e) => setReindexReparseMode(e.target.value as ReparseMode)}
+                className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-xs"
+              >
+                <option value="none">Reuse cached extracted text (fastest, embeddings &amp; chunking only)</option>
+                <option value="ocr_only">Re-OCR scanned PDFs and images with active PaddleOCR engine</option>
+                <option value="all">Re-parse every document from private storage</option>
+              </select>
             </div>
 
             {reindexError && (

@@ -1,4 +1,4 @@
-"""Image OCR parser adapter (``.png``, ``.jpg``, ``.jpeg``) using Pillow + Tesseract."""
+"""Image OCR parser adapter (``.png``, ``.jpg``, ``.jpeg``) using Pillow + ``BaseOcrEngine``."""
 
 from __future__ import annotations
 
@@ -6,35 +6,41 @@ import io
 from pathlib import Path
 from typing import FrozenSet, List, Optional
 
-import pytesseract
 from PIL import Image
 
 from schemas.contracts import ExtractedSegment, NormalizedDocument
+from services.adapters.ocr import get_active_ocr_engine
 from services.adapters.parsers.common import (
+    DEFAULT_MAX_OCR_IMAGE_DIMENSION,
     build_normalized_document,
-    configure_tesseract,
+    downsample_pil_image,
 )
+from services.ports.ocr import BaseOcrEngine, OcrEngineError, OcrEngineUnavailableError
 from services.ports.parser import BaseDocumentParser
 
-MAX_IMAGE_DIMENSION = 2200
-DEFAULT_IMAGE_OCR_TIMEOUT_SECONDS = 25
+MAX_IMAGE_DIMENSION = DEFAULT_MAX_OCR_IMAGE_DIMENSION
 
 
 class ImageOcrParser(BaseDocumentParser):
-    """Downsamples oversized images, normalizes to RGB, and runs bounded Tesseract OCR."""
+    """Downsamples oversized images, normalizes to RGB, and delegates OCR to ``BaseOcrEngine``."""
 
     supported_extensions: FrozenSet[str] = frozenset({".png", ".jpg", ".jpeg"})
 
     def __init__(
         self,
         *,
+        ocr_engine: Optional[BaseOcrEngine] = None,
         max_dimension: int = MAX_IMAGE_DIMENSION,
-        ocr_timeout_seconds: int = DEFAULT_IMAGE_OCR_TIMEOUT_SECONDS,
         max_extracted_chars: Optional[int] = None,
     ) -> None:
+        self._ocr_engine = ocr_engine
         self._max_dimension = max(64, int(max_dimension))
-        self._ocr_timeout = max(1, int(ocr_timeout_seconds))
         self._max_extracted_chars = max_extracted_chars
+
+    def _resolve_ocr_engine(self) -> BaseOcrEngine:
+        if self._ocr_engine is not None:
+            return self._ocr_engine
+        return get_active_ocr_engine()
 
     def parse(
         self,
@@ -55,24 +61,12 @@ class ImageOcrParser(BaseDocumentParser):
         opened_img = Image.open(io.BytesIO(file_bytes))
         img = opened_img
         try:
-            orig_w, orig_h = img.width, img.height
-
-            # Downsample ultra-high-resolution images to bound OCR latency and memory
-            if max(img.width, img.height) > self._max_dimension:
-                scale = self._max_dimension / float(max(img.width, img.height))
-                new_size = (
-                    max(1, int(round(img.width * scale))),
-                    max(1, int(round(img.height * scale))),
-                )
-                resized = img.resize(new_size, Image.Resampling.LANCZOS)
-                if img is not opened_img:
-                    img.close()
+            resized, resize_warn = downsample_pil_image(img, self._max_dimension)
+            if resized is not img:
                 img = resized
-                warnings.append(
-                    f"Downsampled image from {orig_w}x{orig_h} to {new_size[0]}x{new_size[1]} before OCR."
-                )
+            if resize_warn:
+                warnings.append(resize_warn)
 
-            # Normalize transparency / palette images to RGB on a white background
             if img.mode == "RGBA":
                 background = Image.new("RGB", img.size, (255, 255, 255))
                 background.paste(img, mask=img.split()[3])
@@ -85,29 +79,29 @@ class ImageOcrParser(BaseDocumentParser):
                     img.close()
                 img = converted
 
-            tesseract_path = configure_tesseract()
-            if not tesseract_path:
-                warnings.append("Tesseract OCR binary was not found; no text extracted from image.")
-            else:
-                try:
-                    text = pytesseract.image_to_string(
-                        img, timeout=self._ocr_timeout
-                    ).strip()
-                    if text:
-                        segments.append(
-                            ExtractedSegment(
-                                text=text,
-                                metadata={"page_number": 1, "ocr_extracted": True},
-                            )
+            try:
+                engine = self._resolve_ocr_engine()
+                result = engine.recognize(img)
+                warnings.extend(result.warnings)
+                text = result.text.strip()
+                if text:
+                    segments.append(
+                        ExtractedSegment(
+                            text=text,
+                            metadata={
+                                "page_number": 1,
+                                "ocr_extracted": True,
+                                "ocr_engine": result.engine,
+                                "ocr_confidence": result.mean_confidence,
+                            },
                         )
-                    else:
-                        warnings.append("OCR detected no readable text in this image.")
-                except pytesseract.TesseractTimeoutError:
-                    warnings.append(
-                        f"Image OCR timed out after {self._ocr_timeout}s."
                     )
-                except pytesseract.TesseractNotFoundError:
-                    warnings.append("Tesseract OCR binary is unavailable on this host.")
+                elif not result.warnings:
+                    warnings.append("OCR detected no readable text in this image.")
+            except OcrEngineUnavailableError as exc:
+                warnings.append(f"OCR engine unavailable: {exc}")
+            except OcrEngineError as exc:
+                warnings.append(f"Image OCR failed: {exc}")
         finally:
             if img is not opened_img:
                 try:

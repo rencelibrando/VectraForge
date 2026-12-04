@@ -47,7 +47,6 @@ from services.ssrf import (
     SSRFSafeTransport,
     create_ssrf_safe_async_client,
     resolve_and_validate_url_async,
-    validate_outbound_url,
     validate_url_syntax_and_scheme,
 )
 
@@ -138,20 +137,30 @@ def _split_batches(texts: List[str], provider: str) -> List[List[str]]:
     return batches
 
 
+def is_hf_offline_mode() -> bool:
+    """Return True when either HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE is enabled."""
+    hf_off = os.getenv("HF_HUB_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+    tr_off = os.getenv("TRANSFORMERS_OFFLINE", "0").strip().lower() in ("1", "true", "yes")
+    return hf_off or tr_off
+
+
 def _default_local_model_loader(
     model_name: str,
     device: str,
     trust_remote_code: bool,
+    local_files_only: Optional[bool] = None,
 ) -> Any:
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TQDM_DISABLE", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     from sentence_transformers import SentenceTransformer
 
+    offline = is_hf_offline_mode() if local_files_only is None else bool(local_files_only)
     return SentenceTransformer(
         model_name,
         device=device,
         trust_remote_code=trust_remote_code,
+        local_files_only=offline,
     )
 
 
@@ -273,6 +282,42 @@ class EmbeddingRouter(BaseEmbedder):
     def clear_query_cache(self) -> None:
         """Clear all tenant-scoped query embeddings from memory."""
         self._query_cache.clear()
+
+    async def update_runtime_settings(
+        self,
+        *,
+        device: Optional[str] = None,
+        allow_remote_code: Optional[bool] = None,
+        clear_local_cache: bool = False,
+    ) -> int:
+        """Hot-apply embedding device and remote-code policy, evicting cached models when needed."""
+        evicted_count = 0
+        device_changed = False
+        if device is not None and device != self.device:
+            self.device = device
+            device_changed = True
+        if allow_remote_code is not None:
+            self._allow_remote_code_override = bool(allow_remote_code)
+
+        if device_changed or clear_local_cache:
+            async with self._cache_lock:
+                evicted_count = len(self._cache)
+                self._cache.clear()
+            self._query_cache.clear()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+            if evicted_count > 0:
+                logger.info(
+                    "Evicted %d cached local embedding model(s) after runtime config change (device=%s)",
+                    evicted_count,
+                    self.device,
+                )
+        return evicted_count
 
     async def aclose(self) -> None:
         """Close the owned HTTP client and release cached local model references."""

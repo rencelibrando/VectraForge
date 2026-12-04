@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import os
-import shutil
 from typing import List, Optional, Tuple
 
+from PIL import Image
+
+from core.config import (
+    MAX_OCR_PAGES,
+    OCR_DOCUMENT_TIMEOUT_SECONDS,
+    OCR_RENDER_DPI,
+)
 from schemas.contracts import ExtractedSegment, NormalizedDocument
 
 DEFAULT_MAX_EXTRACTED_CHARS = 5_000_000
+DEFAULT_MAX_OCR_IMAGE_DIMENSION = 2200
 
 
 def get_max_extracted_chars(override: Optional[int] = None) -> int:
@@ -20,24 +27,48 @@ def get_max_extracted_chars(override: Optional[int] = None) -> int:
 def get_max_ocr_pages(override: Optional[int] = None) -> int:
     if override is not None:
         return max(0, int(override))
-    return max(0, int(os.getenv("MAX_OCR_PAGES", "50")))
+    return max(0, int(os.getenv("MAX_OCR_PAGES", str(MAX_OCR_PAGES))))
 
 
-def configure_tesseract() -> Optional[str]:
-    """Resolve Tesseract command via ``TESSERACT_CMD`` env var or ``PATH`` (zero hardcoded paths)."""
-    import pytesseract
+def get_ocr_render_dpi(override: Optional[int] = None) -> int:
+    if override is not None:
+        return max(72, min(400, int(override)))
+    return max(72, min(400, int(os.getenv("OCR_RENDER_DPI", str(OCR_RENDER_DPI)))))
 
-    env_cmd = os.getenv("TESSERACT_CMD", "").strip()
-    if env_cmd and os.path.exists(env_cmd):
-        pytesseract.pytesseract.tesseract_cmd = env_cmd
-        return env_cmd
 
-    found = shutil.which("tesseract")
-    if found:
-        pytesseract.pytesseract.tesseract_cmd = found
-        return found
+def get_ocr_document_timeout_seconds(override: Optional[float] = None) -> float:
+    if override is not None:
+        return max(0.0, float(override))
+    return max(
+        0.0,
+        float(os.getenv("OCR_DOCUMENT_TIMEOUT_SECONDS", str(OCR_DOCUMENT_TIMEOUT_SECONDS))),
+    )
 
-    return None
+
+def downsample_pil_image(
+    img: Image.Image,
+    max_dimension: int = DEFAULT_MAX_OCR_IMAGE_DIMENSION,
+) -> Tuple[Image.Image, Optional[str]]:
+    """Downsample oversized images to bound OCR latency and memory.
+
+    Returns ``(image, warning)``. When resized, a newly allocated Image is returned.
+    """
+    cap = max(64, int(max_dimension))
+    orig_w, orig_h = img.width, img.height
+    if max(orig_w, orig_h) <= cap:
+        return img, None
+
+    scale = cap / float(max(orig_w, orig_h))
+    new_size = (
+        max(1, int(round(orig_w * scale))),
+        max(1, int(round(orig_h * scale))),
+    )
+    resized = img.resize(new_size, Image.Resampling.LANCZOS)
+    warning = (
+        f"Downsampled image from {orig_w}x{orig_h} to "
+        f"{new_size[0]}x{new_size[1]} before OCR."
+    )
+    return resized, warning
 
 
 def decode_text_bytes(file_bytes: bytes) -> Tuple[str, Optional[str]]:

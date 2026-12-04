@@ -8,7 +8,6 @@ request correlation middleware, restricted CORS, and modular routers.
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -19,7 +18,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.auth import InternalServiceAuthMiddleware, RequestContextMiddleware
 from core.config import (
     ALLOWED_ORIGINS,
-    ENABLE_INGESTION_WORKER,
     LLM_CONNECT_TIMEOUT_SECONDS,
     LLM_PROVIDER_TIMEOUT_SECONDS,
     LOG_LEVEL,
@@ -39,8 +37,8 @@ from services.adapters.embeddings.router import EmbeddingRouter
 from services.adapters.llm_providers.factory import default_llm_provider_factory
 from services.adapters.pgvector_store import PgVectorStore
 from services.adapters.rerankers import build_default_reranker_registry
-from services.ingestion_worker import IngestionWorker
 from services.pipeline import build_chat_pipeline, build_retrieval_pipeline
+from services.runtime_config import RuntimeConfigManager
 from services.ssrf import DEFAULT_HTTP_LIMITS, create_ssrf_safe_async_client
 
 _resolved_log_level = getattr(logging, LOG_LEVEL, logging.INFO)
@@ -83,20 +81,9 @@ async def lifespan(app: FastAPI):
     app.state.chat_pipeline = build_chat_pipeline()
     app.state.ingestion_worker = None
 
-    worker_enabled = (
-        os.getenv("ENABLE_INGESTION_WORKER", "true" if ENABLE_INGESTION_WORKER else "false")
-        .strip()
-        .lower()
-        == "true"
-    )
-    if worker_enabled:
-        worker = IngestionWorker(
-            vector_store=vector_store,
-            embedder=embedder,
-            embedding_registry=default_embedding_catalog_registry,
-        )
-        await worker.start()
-        app.state.ingestion_worker = worker
+    runtime_config_manager = RuntimeConfigManager()
+    app.state.runtime_config_manager = runtime_config_manager
+    await runtime_config_manager.load_and_apply_startup(app)
 
     try:
         yield

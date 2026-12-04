@@ -250,18 +250,55 @@ class QueryQueueManager:
                 if len(self._recent_latencies) > 50:
                     self._recent_latencies.pop(0)
 
-            while self._waiters and len(self._active_slots) < self.max_concurrent:
-                next_waiter = self._waiters.pop(0)
-                next_ticket = next_waiter["ticket"]
-                self._active_slots[next_ticket] = {
-                    "ticket": next_ticket,
-                    "user_id": next_waiter["user_id"],
-                    "user_name": next_waiter.get("user_name", ""),
-                    "user_email": next_waiter.get("user_email", ""),
-                    "session_id": next_waiter["session_id"],
-                    "started_at": time.time(),
-                }
-                next_waiter["event"].set()
+            self._promote_waiters_locked()
+
+    def _promote_waiters_locked(self) -> int:
+        """Promote queued FIFO waiters while active slots are below max_concurrent."""
+        promoted = 0
+        while self._waiters and len(self._active_slots) < self.max_concurrent:
+            next_waiter = self._waiters.pop(0)
+            next_ticket = next_waiter["ticket"]
+            self._active_slots[next_ticket] = {
+                "ticket": next_ticket,
+                "user_id": next_waiter["user_id"],
+                "user_name": next_waiter.get("user_name", ""),
+                "user_email": next_waiter.get("user_email", ""),
+                "session_id": next_waiter["session_id"],
+                "started_at": time.time(),
+            }
+            next_waiter["event"].set()
+            promoted += 1
+        return promoted
+
+    async def update_limits(
+        self,
+        *,
+        max_concurrent: Optional[int] = None,
+        max_queue_size: Optional[int] = None,
+        queue_timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Hot-apply shared local GPU queue limits and immediately promote waiting tickets."""
+        async with self._lock:
+            if max_concurrent is not None:
+                self.max_concurrent = max(1, int(max_concurrent))
+            if max_queue_size is not None:
+                self.max_queue_size = max(1, int(max_queue_size))
+            if queue_timeout is not None:
+                self.queue_timeout = max(1.0, float(queue_timeout))
+            promoted = self._promote_waiters_locked()
+            logger.info(
+                "Updated local GPU queue limits (max_concurrent=%d, max_queue_size=%d, timeout=%.1fs, promoted=%d)",
+                self.max_concurrent,
+                self.max_queue_size,
+                self.queue_timeout,
+                promoted,
+            )
+            return {
+                "max_concurrent": self.max_concurrent,
+                "max_queue_size": self.max_queue_size,
+                "queue_timeout_sec": self.queue_timeout,
+                "promoted_waiters": promoted,
+            }
 
     @asynccontextmanager
     async def acquire_for_connection(

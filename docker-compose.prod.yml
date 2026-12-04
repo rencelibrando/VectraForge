@@ -107,6 +107,10 @@ services:
   rag-api:
     build:
       context: ./service-rag-python
+      args:
+        OCR_BACKEND: ${OCR_BACKEND:-onnx}
+        OCR_LANGUAGES: ${OCR_LANGUAGES:-en}
+        OCR_MODEL_VARIANT: ${OCR_MODEL_VARIANT:-mobile}
     restart: unless-stopped
     logging: *default-logging
     env_file:
@@ -115,6 +119,10 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHON_DB_POOL_MAX: ${PYTHON_DB_POOL_MAX:-15}
       EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      OCR_ENGINE: ${OCR_ENGINE:-paddleocr_onnx}
+      OCR_LANGUAGES: ${OCR_LANGUAGES:-en}
+      OCR_MODEL_VARIANT: ${OCR_MODEL_VARIANT:-mobile}
+      OCR_ENABLE_MKLDNN: ${OCR_ENABLE_MKLDNN:-false}
       ENABLE_INGESTION_WORKER: "true"
       INGESTION_MAX_CONCURRENT: "2"
       ALLOW_PRIVATE_MODEL_URLS: "false"

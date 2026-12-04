@@ -77,6 +77,114 @@ const DEFAULT_GUARDRAIL_CONFIG = Object.freeze({
   max_query_chars: 4000,
 });
 
+const DEFAULT_PLATFORM_GUARDRAIL_LIMITS = Object.freeze({
+  default_max_chunks_per_document:
+    Number.parseInt(process.env.MAX_CHUNKS_PER_DOCUMENT || '2000', 10) || 2000,
+  max_chunks_per_document_ceiling: 100000,
+  default_max_ocr_pages: Number.parseInt(process.env.MAX_OCR_PAGES || '50', 10) || 50,
+  max_ocr_pages_ceiling: 500,
+});
+
+async function loadPlatformGuardrailLimits() {
+  try {
+    const { rows } = await dbPool.query(
+      `SELECT default_max_chunks_per_document,
+              max_chunks_per_document_ceiling,
+              default_max_ocr_pages,
+              max_ocr_pages_ceiling
+         FROM public.platform_runtime_settings
+        WHERE id = 'default'
+        LIMIT 1`
+    );
+    const row = rows[0] || {};
+    const chunksCeiling = Number(
+      row.max_chunks_per_document_ceiling ??
+        DEFAULT_PLATFORM_GUARDRAIL_LIMITS.max_chunks_per_document_ceiling
+    );
+    const ocrCeiling = Number(
+      row.max_ocr_pages_ceiling ?? DEFAULT_PLATFORM_GUARDRAIL_LIMITS.max_ocr_pages_ceiling
+    );
+    const defaultChunks = Math.min(
+      chunksCeiling,
+      Number(
+        row.default_max_chunks_per_document ??
+          DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_chunks_per_document
+      )
+    );
+    const defaultOcr = Math.min(
+      ocrCeiling,
+      Number(
+        row.default_max_ocr_pages ?? DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_ocr_pages
+      )
+    );
+    return {
+      default_max_chunks_per_document: defaultChunks,
+      max_chunks_per_document_ceiling: chunksCeiling,
+      default_max_ocr_pages: defaultOcr,
+      max_ocr_pages_ceiling: ocrCeiling,
+    };
+  } catch {
+    return { ...DEFAULT_PLATFORM_GUARDRAIL_LIMITS };
+  }
+}
+
+export function mergeAndValidateIngestionConfig(existing, incoming, limits) {
+  const base = isPlainObject(existing) ? { ...existing } : {};
+  if (incoming === undefined || incoming === null) {
+    return { config: base, warnings: [] };
+  }
+  if (!isPlainObject(incoming)) {
+    throw badRequest('ingestion_config must be an object.');
+  }
+
+  const next = { ...base };
+  const warnings = [];
+
+  if ('max_chunks_per_document' in incoming) {
+    if (incoming.max_chunks_per_document === null || incoming.max_chunks_per_document === '') {
+      delete next.max_chunks_per_document;
+    } else {
+      const parsed = assertFiniteNumber(
+        incoming.max_chunks_per_document,
+        'ingestion_config.max_chunks_per_document',
+        { min: 1, max: 10000000, integer: true }
+      );
+      if (parsed > limits.max_chunks_per_document_ceiling) {
+        next.max_chunks_per_document = limits.max_chunks_per_document_ceiling;
+        warnings.push({
+          code: 'MAX_CHUNKS_CLAMPED_TO_CEILING',
+          message: `max_chunks_per_document (${parsed}) exceeded the platform ceiling (${limits.max_chunks_per_document_ceiling}) and was clamped.`,
+        });
+      } else {
+        next.max_chunks_per_document = parsed;
+      }
+    }
+  }
+
+  if ('max_ocr_pages' in incoming) {
+    if (incoming.max_ocr_pages === null || incoming.max_ocr_pages === '') {
+      delete next.max_ocr_pages;
+    } else {
+      const parsed = assertFiniteNumber(
+        incoming.max_ocr_pages,
+        'ingestion_config.max_ocr_pages',
+        { min: 0, max: 100000, integer: true }
+      );
+      if (parsed > limits.max_ocr_pages_ceiling) {
+        next.max_ocr_pages = limits.max_ocr_pages_ceiling;
+        warnings.push({
+          code: 'MAX_OCR_PAGES_CLAMPED_TO_CEILING',
+          message: `max_ocr_pages (${parsed}) exceeded the platform ceiling (${limits.max_ocr_pages_ceiling}) and was clamped.`,
+        });
+      } else {
+        next.max_ocr_pages = parsed;
+      }
+    }
+  }
+
+  return { config: next, warnings };
+}
+
 function badRequest(message, code = 'VALIDATION_ERROR') {
   const err = new Error(message);
   err.status = 400;
@@ -733,6 +841,24 @@ router.post(
         req.body?.guardrail_config
       );
 
+      let ingestionConfig = {};
+      if (req.body?.ingestion_config !== undefined) {
+        if (!['owner', 'admin'].includes(req.workspaceRole)) {
+          return res.status(403).json({
+            error: 'Only workspace owners and admins can customize per-KB ingestion guardrails.',
+            code: 'INGESTION_CONFIG_ADMIN_ONLY',
+          });
+        }
+        const platformLimits = await loadPlatformGuardrailLimits();
+        const validatedIngestion = mergeAndValidateIngestionConfig(
+          {},
+          req.body.ingestion_config,
+          platformLimits
+        );
+        ingestionConfig = validatedIngestion.config;
+        warnings.push(...validatedIngestion.warnings);
+      }
+
       const inserted = await dbPool.query(
         `INSERT INTO public.knowledge_bases (
            workspace_id,
@@ -750,11 +876,12 @@ router.post(
            system_prompt,
            prompt_config,
            generation_config,
-           guardrail_config
+           guardrail_config,
+           ingestion_config
          )
          VALUES (
            $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid,
-           $9, $10, $11, $12::jsonb, $13, $14::jsonb, $15::jsonb, $16::jsonb
+           $9, $10, $11, $12::jsonb, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb
          )
          RETURNING id`,
         [
@@ -774,6 +901,7 @@ router.post(
           JSON.stringify(promptConfig),
           JSON.stringify(generationConfig),
           JSON.stringify(guardrailConfig),
+          JSON.stringify(ingestionConfig),
         ]
       );
 
@@ -818,8 +946,13 @@ router.get('/:kbId', requireAuth, requireWorkspaceRole(null), async (req, res, n
       Number(kb.chunk_size),
       Number(kb.embedding_model_max_tokens)
     );
+    const platformGuardrailLimits = await loadPlatformGuardrailLimits();
 
-    return res.json({ knowledge_base: kb, warnings });
+    return res.json({
+      knowledge_base: kb,
+      warnings,
+      platform_guardrail_limits: platformGuardrailLimits,
+    });
   } catch (err) {
     return next(err);
   }
@@ -974,6 +1107,26 @@ router.patch(
         values.push(JSON.stringify(merged));
       }
 
+      const extraWarnings = [];
+      let platformGuardrailLimits = null;
+      if ('ingestion_config' in body) {
+        if (!['owner', 'admin'].includes(req.workspaceRole)) {
+          return res.status(403).json({
+            error: 'Only workspace owners and admins can customize per-KB ingestion guardrails.',
+            code: 'INGESTION_CONFIG_ADMIN_ONLY',
+          });
+        }
+        platformGuardrailLimits = await loadPlatformGuardrailLimits();
+        const validatedIngestion = mergeAndValidateIngestionConfig(
+          existing.ingestion_config,
+          body.ingestion_config,
+          platformGuardrailLimits
+        );
+        updates.push(`ingestion_config = $${idx++}::jsonb`);
+        values.push(JSON.stringify(validatedIngestion.config));
+        extraWarnings.push(...validatedIngestion.warnings);
+      }
+
       if (updates.length === 0) {
         return res.status(400).json({
           error: 'No valid updatable fields were supplied.',
@@ -999,14 +1152,18 @@ router.patch(
         [kbId, req.workspaceId]
       );
 
-      const warnings = computeChunkSizeWarnings(
-        effectiveChunkSize,
-        Number(existing.embedding_model_max_tokens)
-      );
+      const warnings = [
+        ...computeChunkSizeWarnings(
+          effectiveChunkSize,
+          Number(existing.embedding_model_max_tokens)
+        ),
+        ...extraWarnings,
+      ];
 
       return res.json({
         knowledge_base: refreshed.rows[0],
         warnings,
+        ...(platformGuardrailLimits ? { platform_guardrail_limits: platformGuardrailLimits } : {}),
       });
     } catch (err) {
       return next(err);
@@ -1064,6 +1221,15 @@ router.post(
         body.chunking_strategy || existing.chunking_strategy
       );
 
+      const rawReparse =
+        body.reparse !== undefined ? String(body.reparse).trim().toLowerCase() : 'none';
+      if (!['none', 'ocr_only', 'all'].includes(rawReparse)) {
+        return res.status(400).json({
+          error: "Invalid reparse mode. Expected one of: 'none', 'ocr_only', 'all'.",
+          code: 'INVALID_REPARSE_MODE',
+        });
+      }
+
       const warnings = computeChunkSizeWarnings(
         chunkCfg.chunk_size,
         Number(embeddingSel.model.max_tokens)
@@ -1104,6 +1270,7 @@ router.post(
           chunk_size: chunkCfg.chunk_size,
           chunk_overlap: chunkCfg.chunk_overlap,
           chunking_strategy: chunkCfg.chunking_strategy,
+          reparse: rawReparse,
         };
 
         const jobRes = await client.query(
@@ -1130,6 +1297,7 @@ router.post(
         job_id: jobId,
         kb_id: kbId,
         target_version: targetVersion,
+        reparse: rawReparse,
         status: 'reindexing',
         warnings,
       });

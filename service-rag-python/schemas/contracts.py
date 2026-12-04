@@ -11,6 +11,33 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 SUPPORTED_EMBEDDING_DIMS: FrozenSet[int] = frozenset({384, 512, 768, 1024, 1536, 3072})
 
 
+class OcrLine(BaseModel):
+    """Single recognized text line emitted by a ``BaseOcrEngine`` adapter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    bbox: List[List[float]] = Field(
+        default_factory=list,
+        description="Four-point polygon coordinates [[x1, y1], [x2, y2], [x3, y3], [x4, y4]].",
+    )
+
+
+class OcrResult(BaseModel):
+    """Canonical OCR output emitted by a ``BaseOcrEngine`` adapter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = ""
+    lines: List[OcrLine] = Field(default_factory=list)
+    mean_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    engine: str
+    languages: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    latency_ms: int = Field(default=0, ge=0)
+
+
 class ExtractedSegment(BaseModel):
     """Structured text unit emitted by a ``BaseDocumentParser`` adapter."""
 
@@ -269,6 +296,53 @@ class EmbeddingModelSpec(BaseModel):
                 f"Unsupported dimensions {value}; expected one of {sorted(SUPPORTED_EMBEDDING_DIMS)}"
             )
         return value
+
+
+class RuntimeConfigPatch(BaseModel):
+    """Validated live patch payload for ``POST /system/runtime-config``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reset_to_env_defaults: bool = False
+    embedding_device: Optional[Literal["cpu", "auto", "cuda", "mps"]] = None
+    allow_trust_remote_code_models: Optional[bool] = None
+    hf_hub_offline: Optional[bool] = None
+    transformers_offline: Optional[bool] = None
+    enable_ingestion_worker: Optional[bool] = None
+    ingestion_max_concurrent: Optional[int] = Field(default=None, ge=1, le=8)
+    default_max_chunks_per_document: Optional[int] = Field(default=None, ge=1, le=100000)
+    max_chunks_per_document_ceiling: Optional[int] = Field(default=None, ge=100, le=250000)
+    default_max_ocr_pages: Optional[int] = Field(default=None, ge=0, le=500)
+    max_ocr_pages_ceiling: Optional[int] = Field(default=None, ge=1, le=1000)
+    max_local_gpu_concurrent: Optional[int] = Field(default=None, ge=1, le=32)
+    max_queue_size: Optional[int] = Field(default=None, ge=1, le=500)
+    queue_timeout_seconds: Optional[int] = Field(default=None, ge=10, le=600)
+
+
+class RuntimeConfigState(BaseModel):
+    """Live effective Python runtime settings alongside env defaults and hardware telemetry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    embedding_device: Literal["cpu", "auto", "cuda", "mps"]
+    resolved_embedding_device: str
+    cuda_available: bool
+    allow_trust_remote_code_models: bool
+    hf_hub_offline: bool
+    transformers_offline: bool
+    enable_ingestion_worker: bool
+    ingestion_worker_running: bool
+    active_ingestion_jobs: int = Field(default=0, ge=0)
+    ingestion_max_concurrent: int = Field(ge=1, le=8)
+    default_max_chunks_per_document: int = Field(ge=1)
+    max_chunks_per_document_ceiling: int = Field(ge=100)
+    default_max_ocr_pages: int = Field(ge=0)
+    max_ocr_pages_ceiling: int = Field(ge=1)
+    max_local_gpu_concurrent: int = Field(ge=1)
+    max_queue_size: int = Field(ge=1)
+    queue_timeout_seconds: int = Field(ge=10)
+    env_defaults: Dict[str, Any] = Field(default_factory=dict)
+    applied_overrides: Dict[str, Any] = Field(default_factory=dict)
 
 
 ContextState.model_rebuild()
