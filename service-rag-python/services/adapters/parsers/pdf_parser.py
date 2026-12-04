@@ -12,9 +12,9 @@ from PIL import Image
 from schemas.contracts import ExtractedSegment, NormalizedDocument
 from services.adapters.ocr import get_active_ocr_engine
 from services.adapters.parsers.common import (
-    DEFAULT_MAX_OCR_IMAGE_DIMENSION,
     build_normalized_document,
     downsample_pil_image,
+    get_max_ocr_image_dimension,
     get_max_ocr_pages,
     get_ocr_document_timeout_seconds,
     get_ocr_render_dpi,
@@ -36,14 +36,14 @@ class PdfParser(BaseDocumentParser):
         max_extracted_chars: Optional[int] = None,
         ocr_timeout_seconds: Optional[float] = None,
         ocr_render_dpi: Optional[int] = None,
-        max_ocr_dimension: int = DEFAULT_MAX_OCR_IMAGE_DIMENSION,
+        max_ocr_dimension: Optional[int] = None,
     ) -> None:
         self._ocr_engine = ocr_engine
         self._max_ocr_pages = max_ocr_pages
         self._max_extracted_chars = max_extracted_chars
         self._ocr_timeout = ocr_timeout_seconds
         self._ocr_render_dpi = ocr_render_dpi
-        self._max_ocr_dimension = max(64, int(max_ocr_dimension))
+        self._max_ocr_dimension = max_ocr_dimension
 
     def _resolve_ocr_engine(self) -> BaseOcrEngine:
         if self._ocr_engine is not None:
@@ -109,6 +109,7 @@ class PdfParser(BaseDocumentParser):
             max_ocr_pages if max_ocr_pages is not None else self._max_ocr_pages
         )
         render_dpi = get_ocr_render_dpi(self._ocr_render_dpi)
+        max_ocr_dim = get_max_ocr_image_dimension(self._max_ocr_dimension)
         doc_timeout = get_ocr_document_timeout_seconds(self._ocr_timeout)
 
         ocr_pages_used = 0
@@ -161,14 +162,34 @@ class PdfParser(BaseDocumentParser):
                             raw_img = None
                             ocr_img = None
                             try:
-                                pix = page.get_pixmap(dpi=render_dpi)
+                                # Scale oversized pages during PyMuPDF rasterization to avoid
+                                # rendering a large buffer only to Lanczos-downsample it in Pillow.
+                                rect = page.rect
+                                base_zoom = render_dpi / 72.0
+                                max_page_pt = max(float(rect.width), float(rect.height))
+                                dpi_capped = False
+                                if max_page_pt > 0.0 and (max_page_pt * base_zoom) > max_ocr_dim:
+                                    zoom = max_ocr_dim / max_page_pt
+                                    effective_dpi = max(1, int(round(zoom * 72.0)))
+                                    dpi_capped = True
+                                    warnings.append(
+                                        f"Page {page_num}: Capped OCR render resolution from "
+                                        f"{render_dpi} DPI to {effective_dpi} DPI (max {max_ocr_dim}px)."
+                                    )
+                                else:
+                                    zoom = base_zoom
+
+                                pix = page.get_pixmap(
+                                    matrix=pymupdf.Matrix(zoom, zoom),
+                                    alpha=False,
+                                )
                                 raw_img = Image.frombytes(
                                     "RGB", [pix.width, pix.height], pix.samples
                                 )
                                 ocr_img, resize_warn = downsample_pil_image(
-                                    raw_img, self._max_ocr_dimension
+                                    raw_img, max_ocr_dim
                                 )
-                                if resize_warn:
+                                if resize_warn and not dpi_capped:
                                     warnings.append(f"Page {page_num}: {resize_warn}")
                                 result = resolved_engine.recognize(ocr_img)
                                 for ocr_warn in result.warnings:

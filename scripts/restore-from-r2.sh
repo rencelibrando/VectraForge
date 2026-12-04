@@ -66,7 +66,7 @@ while [ $# -gt 0 ]; do
       echo ""
       echo "Options:"
       echo "  -y, --yes              Skip interactive confirmation prompts"
-      echo "  --corpus-only          Restore only legal corpus tables (preserves local users and chats)"
+      echo "  --corpus-only          Restore only knowledge base corpus tables (preserves users and chats)"
       echo "  --force-schema         Force re-running schema DDL even if tables already exist"
       echo "  --no-backup            Skip pre-restore safety backup of active database"
       echo "  -h, --help             Show this help message"
@@ -104,8 +104,8 @@ if [ "$FORCE_RESTORE" = false ]; then
   echo ""
   echo "Restore Target: PostgreSQL container 'supabase_db_${SUPABASE_PROJECT_ID}'"
   if [ "$CORPUS_ONLY" = true ]; then
-    echo "Restore Scope: Legal Corpus Only (articles, jurisprudence, relations, vector chunks)"
-    echo "Note: Local user accounts, uploaded documents, and chat sessions will be preserved."
+    echo "Restore Scope: Knowledge Base Corpus Only (embedding_models, knowledge_bases, kb_documents, document_chunks, ingestion_jobs)"
+    echo "Note: Local user accounts, workspaces, LLM connections, API keys, and chat sessions will be preserved."
   else
     echo "Restore Scope: Full Disaster Recovery (all public tables, auth users, storage objects)"
   fi
@@ -145,15 +145,23 @@ if [ "$TAKE_BACKUP" = true ]; then
   fi
 fi
 
+count_table() {
+  local table_name="$1"
+  docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c \
+    "SELECT COUNT(*) FROM ${table_name};" 2>/dev/null | tr -d '[:space:]' || echo "0"
+}
+
 # Capture pre-restore baseline metrics
 echo "Recording pre-restore baseline metrics..."
-BEFORE_ARTICLES=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.civil_code_articles;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_CASES=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.jurisprudence_cases;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_RELATIONS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.article_jurisprudence_relations;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_CHUNKS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.document_chunks;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_USERS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM auth.users;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_CHATS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.chat_sessions;" 2>/dev/null | tr -d ' ' || echo "0")
-BEFORE_STORAGE=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM storage.objects;" 2>/dev/null | tr -d ' ' || echo "0")
+BEFORE_WORKSPACES=$(count_table "public.workspaces")
+BEFORE_KBS=$(count_table "public.knowledge_bases")
+BEFORE_DOCS=$(count_table "public.kb_documents")
+BEFORE_CHUNKS=$(count_table "public.document_chunks")
+BEFORE_EMBEDDINGS=$(count_table "public.embedding_models")
+BEFORE_LLMS=$(count_table "public.llm_connections")
+BEFORE_USERS=$(count_table "auth.users")
+BEFORE_CHATS=$(count_table "public.chat_sessions")
+BEFORE_STORAGE=$(count_table "storage.objects")
 START_TIME=$(date +%s)
 
 # Step 1: Download backup archive from Cloudflare R2
@@ -182,19 +190,29 @@ echo "[3/5] Verifying PostgreSQL extensions in database container..."
 docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c \
   "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions; CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\" WITH SCHEMA extensions; CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;"
 
+VECTOR_SCHEMA=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c \
+  "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector' LIMIT 1;" \
+  2>/dev/null | tr -d '[:space:]' || echo "extensions")
+VECTOR_SCHEMA="${VECTOR_SCHEMA:-extensions}"
+
 # Step 4: Restore database schema
 echo "[4/5] Evaluating database schema state..."
-PUBLIC_TABLES_COUNT=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';" 2>/dev/null | tr -d ' ' || echo "0")
+PUBLIC_TABLES_COUNT=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public';" 2>/dev/null | tr -d '[:space:]' || echo "0")
+HAS_DOCUMENT_CHUNKS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT to_regclass('public.document_chunks') IS NOT NULL;" 2>/dev/null | tr -d '[:space:]' || echo "f")
 
-if [ "$PUBLIC_TABLES_COUNT" -gt 0 ] && [ "$FORCE_SCHEMA" = false ]; then
+normalize_vector_schema() {
+  sed -E "s/\"(public|extensions)\"\.\"(vector|halfvec|sparsevec|vector_cosine_ops|vector_l2_ops|vector_ip_ops|halfvec_cosine_ops|halfvec_l2_ops|halfvec_ip_ops)\"/\"${VECTOR_SCHEMA}\".\"\2\"/g"
+}
+
+if [ "$PUBLIC_TABLES_COUNT" -gt 0 ] && [ "$HAS_DOCUMENT_CHUNKS" = "t" ] && [ "$FORCE_SCHEMA" = false ]; then
   echo "      Database schema already active ($PUBLIC_TABLES_COUNT public tables present)."
   echo "      Skipping redundant schema DDL to prevent constraint and relation conflicts."
 else
-  echo "      Applying database schema DDL into PostgreSQL..."
+  echo "      Applying database schema DDL into PostgreSQL (vector schema: ${VECTOR_SCHEMA})..."
   if [ -f "$STAGING_DIR/supabase_schema.sql.gz" ]; then
-    gunzip -c "$STAGING_DIR/supabase_schema.sql.gz" | docker exec -i "$DB_CID" psql -U supabase_admin -d postgres
+    gunzip -c "$STAGING_DIR/supabase_schema.sql.gz" | normalize_vector_schema | docker exec -i "$DB_CID" psql -U supabase_admin -d postgres
   elif [ -f "$STAGING_DIR/supabase_schema.sql" ]; then
-    docker exec -i "$DB_CID" psql -U supabase_admin -d postgres < "$STAGING_DIR/supabase_schema.sql"
+    normalize_vector_schema < "$STAGING_DIR/supabase_schema.sql" | docker exec -i "$DB_CID" psql -U supabase_admin -d postgres
   else
     echo "      Notice: Schema file not found. Skipping schema injection."
   fi
@@ -211,15 +229,14 @@ fi
 echo "[5/5] Restoring database records and vector embeddings..."
 
 if [ "$CORPUS_ONLY" = true ]; then
-  echo "      Truncating existing legal corpus tables to prevent duplicate key conflicts..."
+  echo "      Clearing existing knowledge base corpus tables (preserving users and chats)..."
   docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -c "
     SET session_replication_role = replica;
-    TRUNCATE TABLE 
-      public.article_jurisprudence_relations,
-      public.document_chunks,
-      public.jurisprudence_cases,
-      public.civil_code_articles
-    CASCADE;
+    DELETE FROM public.document_chunks;
+    DELETE FROM public.ingestion_jobs;
+    DELETE FROM public.kb_documents;
+    DELETE FROM public.knowledge_bases;
+    DELETE FROM public.embedding_models;
   "
 else
   echo "      Truncating existing tables to prevent duplicate key conflicts..."
@@ -232,7 +249,7 @@ else
         FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public') LOOP
             EXECUTE 'TRUNCATE TABLE public.' || quote_ident(r.tablename) || ' CASCADE;';
         END LOOP;
-        FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'storage' AND tablename IN ('objects', 'buckets', 's3_multipart_uploads', 's3_multipart_uploads_parts')) LOOP
+        FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'storage' AND tablename NOT IN ('migrations')) LOOP
             EXECUTE 'TRUNCATE TABLE storage.' || quote_ident(r.tablename) || ' CASCADE;';
         END LOOP;
         FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'auth' AND tablename NOT IN ('schema_migrations')) LOOP
@@ -262,7 +279,7 @@ if [ -n "$DATA_FILE" ]; then
       awk '
         BEGIN { in_target = 1; }
         /^COPY / {
-          if ($2 ~ /^"public"\."(civil_code_articles|jurisprudence_cases|article_jurisprudence_relations|document_chunks)"/) {
+          if ($2 ~ /^"public"\."(embedding_models|knowledge_bases|kb_documents|document_chunks|ingestion_jobs)"/) {
             in_target = 1;
           } else {
             in_target = 0;
@@ -292,13 +309,15 @@ fi
 # Post-restore integrity verification and metrics
 echo ""
 echo "Running post-restore integrity and metrics validation..."
-AFTER_ARTICLES=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.civil_code_articles;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_CASES=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.jurisprudence_cases;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_RELATIONS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.article_jurisprudence_relations;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_CHUNKS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.document_chunks;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_USERS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM auth.users;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_CHATS=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM public.chat_sessions;" 2>/dev/null | tr -d ' ' || echo "0")
-AFTER_STORAGE=$(docker exec -i "$DB_CID" psql -U supabase_admin -d postgres -t -c "SELECT COUNT(*) FROM storage.objects;" 2>/dev/null | tr -d ' ' || echo "0")
+AFTER_WORKSPACES=$(count_table "public.workspaces")
+AFTER_KBS=$(count_table "public.knowledge_bases")
+AFTER_DOCS=$(count_table "public.kb_documents")
+AFTER_CHUNKS=$(count_table "public.document_chunks")
+AFTER_EMBEDDINGS=$(count_table "public.embedding_models")
+AFTER_LLMS=$(count_table "public.llm_connections")
+AFTER_USERS=$(count_table "auth.users")
+AFTER_CHATS=$(count_table "public.chat_sessions")
+AFTER_STORAGE=$(count_table "storage.objects")
 
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
@@ -308,13 +327,13 @@ SECONDS=$((ELAPSED % 60))
 echo ""
 echo "Database Rehydration Summary (Snapshot: $TARGET_BACKUP):"
 printf "%-38s | %-16s | %-16s\n" "Entity" "Before Restore" "After Restore"
-printf "%s\n" "---------------------------------------+------------------+-----------------"
-printf "%-38s | %-16s | %-16s\n" "Civil Code Articles" "$BEFORE_ARTICLES" "$AFTER_ARTICLES"
-printf "%-38s | %-16s | %-16s\n" "Jurisprudence Cases" "$BEFORE_CASES" "$AFTER_CASES"
-printf "%-38s | %-16s | %-16s\n" "Article-Case Relations" "$BEFORE_RELATIONS" "$AFTER_RELATIONS"
-printf "%-38s | %-16s | %-16s\n" "Knowledge Graph Vectors / Chunks" "$BEFORE_CHUNKS" "$AFTER_CHUNKS"
+printf "%-38s | %-16s | %-16s\n" "Workspaces" "$BEFORE_WORKSPACES" "$AFTER_WORKSPACES"
+printf "%-38s | %-16s | %-16s\n" "Knowledge Bases" "$BEFORE_KBS" "$AFTER_KBS"
+printf "%-38s | %-16s | %-16s\n" "Documents" "$BEFORE_DOCS" "$AFTER_DOCS"
+printf "%-38s | %-16s | %-16s\n" "Document Chunks (Vectors)" "$BEFORE_CHUNKS" "$AFTER_CHUNKS"
+printf "%-38s | %-16s | %-16s\n" "Embedding Models" "$BEFORE_EMBEDDINGS" "$AFTER_EMBEDDINGS"
+printf "%-38s | %-16s | %-16s\n" "LLM Connections" "$BEFORE_LLMS" "$AFTER_LLMS"
 printf "%-38s | %-16s | %-16s\n" "Storage Objects (Files & Avatars)" "$BEFORE_STORAGE" "$AFTER_STORAGE"
 printf "%-38s | %-16s | %-16s\n" "Auth Users" "$BEFORE_USERS" "$AFTER_USERS"
 printf "%-38s | %-16s | %-16s\n" "Chat Sessions" "$BEFORE_CHATS" "$AFTER_CHATS"
-echo "----------------------------------------------------------------------------"
 echo "Disaster recovery restore completed successfully in ${MINUTES}m ${SECONDS}s."

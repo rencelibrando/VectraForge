@@ -49,7 +49,7 @@ It provides isolated workspaces with role-based access control (RBAC), multi-dim
   - `none`: explicit no-OCR mode.
   - Includes geometric reading-order sorting (`reading_order.py`), split confidence thresholds (`OCR_BOX_MIN_CONFIDENCE=0.30` noise drop vs. `OCR_MIN_CONFIDENCE=0.65` page warning), cooperative `OCR_DOCUMENT_TIMEOUT_SECONDS`, `threading.Semaphore(OCR_MAX_CONCURRENT)`, and `local_cpu_inference_gate` low-priority CPU scheduling.
 - **9 Structured `BaseDocumentParser` Adapters (`ParserRegistry`):**
-  - `.pdf` (PyMuPDF + `OCR_RENDER_DPI=200` / 2200px downsampled `BaseOcrEngine` fallback), `.docx` (document-order XML traversal preserving inline Markdown tables), `.txt` / `.md`, `.csv`, `.xlsx` (read-only per-sheet tables), `.pptx` (slides + speaker notes), `.html`, `.json`, and `.png` / `.jpg` / `.jpeg` (image OCR).
+  - `.pdf` (PyMuPDF + `OCR_RENDER_DPI=200` / `OCR_MAX_IMAGE_DIMENSION=2400` capped `BaseOcrEngine` fallback), `.docx` (document-order XML traversal preserving inline Markdown tables), `.txt` / `.md`, `.csv`, `.xlsx` (read-only per-sheet tables), `.pptx` (slides + speaker notes), `.html`, `.json`, and `.png` / `.jpg` / `.jpeg` (image OCR).
   - Legacy binary `.doc` is explicitly rejected (`400 UNSUPPORTED_DOC_FORMAT`) with guidance to convert to `.docx` or `.pdf`.
 - **4 `tiktoken` (`cl100k_base`) Chunking Strategies (`ChunkerRegistry`):** `recursive` (default), `heading`, `sentence`, and `fixed_words`, preserving `page_number`, `section_heading`, `sheet_name`, `slide_number`, `row_range`, and custom document tags.
 - **Durable Bounded Asyncio Worker (`IngestionWorker`) & Re-OCR Reindex:**

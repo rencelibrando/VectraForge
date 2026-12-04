@@ -82,6 +82,7 @@ OCR_MODEL_DIR = os.getenv("OCR_MODEL_DIR", "").strip()
 OCR_MODEL_VARIANT = os.getenv("OCR_MODEL_VARIANT", "mobile").strip().lower()
 OCR_USE_ANGLE_CLS = os.getenv("OCR_USE_ANGLE_CLS", "false").strip().lower() == "true"
 OCR_RENDER_DPI = max(72, min(400, int(os.getenv("OCR_RENDER_DPI", "200"))))
+OCR_MAX_IMAGE_DIMENSION = max(512, int(os.getenv("OCR_MAX_IMAGE_DIMENSION", "2400")))
 OCR_MIN_CONFIDENCE = max(0.0, min(1.0, float(os.getenv("OCR_MIN_CONFIDENCE", "0.65"))))
 OCR_BOX_MIN_CONFIDENCE = max(0.0, min(1.0, float(os.getenv("OCR_BOX_MIN_CONFIDENCE", "0.30"))))
 OCR_MAX_CONCURRENT = max(1, int(os.getenv("OCR_MAX_CONCURRENT", "1")))

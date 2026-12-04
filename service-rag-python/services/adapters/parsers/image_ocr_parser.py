@@ -14,6 +14,7 @@ from services.adapters.parsers.common import (
     DEFAULT_MAX_OCR_IMAGE_DIMENSION,
     build_normalized_document,
     downsample_pil_image,
+    get_max_ocr_image_dimension,
 )
 from services.ports.ocr import BaseOcrEngine, OcrEngineError, OcrEngineUnavailableError
 from services.ports.parser import BaseDocumentParser
@@ -30,11 +31,11 @@ class ImageOcrParser(BaseDocumentParser):
         self,
         *,
         ocr_engine: Optional[BaseOcrEngine] = None,
-        max_dimension: int = MAX_IMAGE_DIMENSION,
+        max_dimension: Optional[int] = None,
         max_extracted_chars: Optional[int] = None,
     ) -> None:
         self._ocr_engine = ocr_engine
-        self._max_dimension = max(64, int(max_dimension))
+        self._max_dimension = max_dimension
         self._max_extracted_chars = max_extracted_chars
 
     def _resolve_ocr_engine(self) -> BaseOcrEngine:
@@ -61,7 +62,8 @@ class ImageOcrParser(BaseDocumentParser):
         opened_img = Image.open(io.BytesIO(file_bytes))
         img = opened_img
         try:
-            resized, resize_warn = downsample_pil_image(img, self._max_dimension)
+            max_dimension = get_max_ocr_image_dimension(self._max_dimension)
+            resized, resize_warn = downsample_pil_image(img, max_dimension)
             if resized is not img:
                 img = resized
             if resize_warn:

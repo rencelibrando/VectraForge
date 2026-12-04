@@ -10,12 +10,13 @@ from PIL import Image
 from core.config import (
     MAX_OCR_PAGES,
     OCR_DOCUMENT_TIMEOUT_SECONDS,
+    OCR_MAX_IMAGE_DIMENSION,
     OCR_RENDER_DPI,
 )
 from schemas.contracts import ExtractedSegment, NormalizedDocument
 
 DEFAULT_MAX_EXTRACTED_CHARS = 5_000_000
-DEFAULT_MAX_OCR_IMAGE_DIMENSION = 2200
+DEFAULT_MAX_OCR_IMAGE_DIMENSION = OCR_MAX_IMAGE_DIMENSION
 
 
 def get_max_extracted_chars(override: Optional[int] = None) -> int:
@@ -34,6 +35,15 @@ def get_ocr_render_dpi(override: Optional[int] = None) -> int:
     if override is not None:
         return max(72, min(400, int(override)))
     return max(72, min(400, int(os.getenv("OCR_RENDER_DPI", str(OCR_RENDER_DPI)))))
+
+
+def get_max_ocr_image_dimension(override: Optional[int] = None) -> int:
+    if override is not None:
+        return max(64, int(override))
+    return max(
+        64,
+        int(os.getenv("OCR_MAX_IMAGE_DIMENSION", str(DEFAULT_MAX_OCR_IMAGE_DIMENSION))),
+    )
 
 
 def get_ocr_document_timeout_seconds(override: Optional[float] = None) -> float:
