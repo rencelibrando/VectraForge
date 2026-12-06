@@ -994,3 +994,424 @@ export interface EvalComparisonResponse {
   };
   cases: EvalComparisonCaseDiff[];
 }
+
+// Phase 13: Team Pipeline Operations, Query Traces, Evaluations Hub & Presence
+
+export type PipelineJobType = "ingest_document" | "reindex_kb" | "run_eval";
+export type PipelineJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface PipelineJob {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  kb_name: string | null;
+  kb_status?: string | null;
+  document_id: string | null;
+  document_filename: string | null;
+  document_status: string | null;
+  eval_run_id: string | null;
+  eval_run_name: string | null;
+  eval_run_status: string | null;
+  eval_completed_cases: number | null;
+  eval_total_cases: number | null;
+  job_type: PipelineJobType;
+  status: PipelineJobStatus;
+  retryable?: boolean;
+  target_name: string;
+  progress: number | null;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  warnings: string[];
+  actor_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PipelineGpuQueueStatus {
+  active_queries: number;
+  queued_queries: number;
+  max_concurrent: number;
+  offline: boolean;
+}
+
+export interface PipelineJobsSummary {
+  active_count: number;
+  queued_count: number;
+  running_count: number;
+  failed_24h_count: number;
+  retryable_failed_count?: number;
+  gpu_queue: PipelineGpuQueueStatus;
+}
+
+export interface PipelineJobsListResponse {
+  jobs: PipelineJob[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SemanticCacheKbSummary {
+  kb_id: string;
+  kb_name: string;
+  active_entries: number;
+  expired_entries: number;
+  total_hits: number;
+  last_hit_at: string | null;
+}
+
+export interface SemanticCacheSummaryResponse {
+  total_active_entries: number;
+  total_expired_entries: number;
+  total_hits: number;
+  kbs: SemanticCacheKbSummary[];
+}
+
+export type TraceOutcome = "ok" | "abstained" | "guardrail_blocked" | "error";
+
+export interface QueryTraceItem {
+  id: string;
+  workspace_id: string;
+  kb_id: string | null;
+  kb_name: string | null;
+  event_type: "retrieve" | "chat_completion";
+  source: "playground" | "api";
+  api_key_id: string | null;
+  api_key_name: string | null;
+  api_key_prefix: string | null;
+  provider: string | null;
+  model_id: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  latency_ms: number;
+  grounding_score: number | null;
+  stage_timings_ms: Record<string, number> | null;
+  cache_hit: boolean;
+  queried_kb_ids: string[];
+  query_preview: string | null;
+  response_preview: string | null;
+  abstained: boolean;
+  guardrail_blocked: boolean;
+  abstention_reason: string | null;
+  error_code: string | null;
+  outcome: TraceOutcome;
+  session_id: string | null;
+  user_id: string | null;
+  actor_name: string | null;
+  citations_count: number;
+  created_at: string;
+}
+
+export interface QueryTraceDetail extends QueryTraceItem {
+  queried_kbs: Array<{ id: string; name: string }>;
+  session_accessible: boolean;
+}
+
+export interface QueryTracesSummary {
+  total: number;
+  cache_hit_rate_pct: number;
+  abstained_count: number;
+  blocked_count: number;
+  error_count: number;
+  p95_latency_ms: number | null;
+}
+
+export interface QueryTracesListResponse {
+  traces: QueryTraceItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  summary: QueryTracesSummary;
+}
+
+export interface EvalHubScorecardMetrics {
+  run_id: string;
+  name: string;
+  dataset_id: string;
+  dataset_name: string | null;
+  mode: EvalRunMode;
+  completed_at: string;
+  recall_at_k: number | null;
+  mrr: number | null;
+  ndcg: number | null;
+  citation_hit_rate: number | null;
+  abstention_accuracy: number | null;
+  faithfulness: number | null;
+  answer_relevancy: number | null;
+  answer_correctness: number | null;
+  p95_latency_ms: number | null;
+}
+
+export interface EvalHubKbScorecard {
+  kb_id: string;
+  kb_name: string;
+  dataset_count: number;
+  case_count: number;
+  completed_run_count: number;
+  latest_run: EvalHubScorecardMetrics | null;
+  previous_run_id: string | null;
+  deltas: {
+    recall_delta: number | null;
+    mrr_delta: number | null;
+    faithfulness_delta: number | null;
+    correctness_delta: number | null;
+    p95_latency_delta: number | null;
+  };
+}
+
+export interface EvalHubRunItem {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  kb_name: string;
+  dataset_id: string;
+  dataset_name: string | null;
+  name: string;
+  mode: EvalRunMode;
+  status: EvalRunStatus;
+  index_version: number;
+  total_cases: number;
+  completed_cases: number;
+  aggregate_metrics: EvalAggregateMetrics;
+  error_message: string | null;
+  llm_connection_name: string | null;
+  creator_name: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalHubDatasetSummary {
+  id: string;
+  kb_id: string;
+  kb_name: string;
+  name: string;
+  description: string;
+  case_count: number;
+}
+
+export interface EvalHubOverviewResponse {
+  kpis: {
+    total_kbs: number;
+    evaluated_kbs: number;
+    active_runs: number;
+    avg_faithfulness: number | null;
+    avg_recall_at_k: number | null;
+  };
+  kb_scorecards: EvalHubKbScorecard[];
+  runs: EvalHubRunItem[];
+  total_runs: number;
+  limit: number;
+  offset: number;
+  datasets: EvalHubDatasetSummary[];
+}
+
+export interface WorkspaceOnlineMember {
+  user_id: string;
+  full_name: string;
+  avatar_url: string | null;
+  role: WorkspaceRole;
+  current_view: string;
+  last_seen_sec: number;
+  is_current_user: boolean;
+}
+
+export interface WorkspacePresenceResponse {
+  online_count: number;
+  members: WorkspaceOnlineMember[];
+}
+
+export type DocumentFreshnessStatus = "active" | "expiring_soon" | "expired" | "archived";
+
+export interface WorkspaceFreshnessKpis {
+  total_documents: number;
+  ready_count: number;
+  expiring_soon_count: number;
+  expired_count: number;
+  error_count: number;
+  ocr_warnings_count: number;
+  archived_count: number;
+}
+
+export interface WorkspaceDocumentHubRow {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  kb_name: string;
+  filename: string;
+  mime_type: string | null;
+  file_size_bytes: number;
+  status: string;
+  progress: number;
+  chunk_count: number;
+  token_count: number;
+  error_message: string | null;
+  lifecycle_status: "active" | "archived";
+  freshness_status: DocumentFreshnessStatus;
+  effective_date: string | null;
+  expires_at: string | null;
+  detected_language: string | null;
+  tags: Record<string, unknown>;
+  allowed_groups: string[];
+  warnings: string[];
+  uploader_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceDocumentsOverviewResponse {
+  kpis: WorkspaceFreshnessKpis;
+  documents: WorkspaceDocumentHubRow[];
+  total: number;
+  limit: number;
+  offset: number;
+  expiring_days: number;
+}
+
+export type TaxonomyEntryType = "tag_key" | "acl_group";
+
+export interface WorkspaceTaxonomyEntry {
+  id: string;
+  workspace_id: string;
+  entry_type: TaxonomyEntryType;
+  key: string;
+  label: string;
+  description: string;
+  allowed_values: string[];
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BlueprintCategory =
+  | "general"
+  | "support"
+  | "legal"
+  | "engineering"
+  | "compliance"
+  | "hr";
+
+export interface PipelineBlueprint {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  category: BlueprintCategory;
+  config: Record<string, unknown>;
+  source_kb_id: string | null;
+  source_kb_name?: string | null;
+  created_by: string | null;
+  creator_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KbConfigVersion {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  version_number: number;
+  change_summary: string;
+  blueprint_id: string | null;
+  blueprint_name?: string | null;
+  config_snapshot: Record<string, unknown>;
+  created_by: string | null;
+  creator_name?: string | null;
+  created_at: string;
+}
+
+export interface KbConfigDiffChange {
+  path: string;
+  before: unknown;
+  after: unknown;
+  kind: "added" | "removed" | "changed";
+}
+
+export interface KbConfigDiffResponse {
+  from_version: {
+    id: string;
+    version_number: number;
+    change_summary: string;
+    created_at: string;
+  };
+  to_version: {
+    id: string;
+    version_number: number;
+    change_summary: string;
+    created_at: string;
+  };
+  changes: KbConfigDiffChange[];
+}
+
+export type WebhookEventType =
+  | "document.ready"
+  | "document.failed"
+  | "kb.reindexed"
+  | "eval.completed"
+  | "eval.regressed"
+  | "alert.triggered"
+  | "webhook.test";
+
+export interface WorkspaceWebhook {
+  id: string;
+  workspace_id: string;
+  name: string;
+  target_url: string;
+  secret_hint: string;
+  subscribed_events: WebhookEventType[];
+  is_enabled: boolean;
+  last_status_code: number | null;
+  last_delivered_at: string | null;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  workspace_id: string;
+  webhook_id: string;
+  webhook_name?: string;
+  target_url?: string;
+  event_type: string;
+  event_id: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "delivered" | "failed";
+  attempt_count: number;
+  max_attempts: number;
+  http_status: number | null;
+  response_preview: string | null;
+  error_message: string | null;
+  latency_ms: number | null;
+  delivered_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AlertRuleType =
+  | "document_failed"
+  | "document_expiring"
+  | "eval_regressed"
+  | "kb_reindexed"
+  | "rate_limit_spike";
+
+export type AlertChannelType = "webhook" | "slack" | "teams" | "discord" | "email";
+
+export interface WorkspaceAlertRule {
+  id: string;
+  workspace_id: string;
+  name: string;
+  rule_type: AlertRuleType;
+  channel_type: AlertChannelType;
+  webhook_id: string | null;
+  channel_target_hint: string | null;
+  threshold_config: Record<string, unknown>;
+  is_enabled: boolean;
+  last_triggered_at: string | null;
+  trigger_count: number;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}

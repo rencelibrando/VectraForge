@@ -96,12 +96,60 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/analytics/:path*`,
       },
       {
+        source: "/api/jobs",
+        destination: `${backendUrl}/api/jobs`,
+      },
+      {
+        source: "/api/jobs/:path*",
+        destination: `${backendUrl}/api/jobs/:path*`,
+      },
+      {
+        source: "/api/traces",
+        destination: `${backendUrl}/api/traces`,
+      },
+      {
+        source: "/api/traces/:path*",
+        destination: `${backendUrl}/api/traces/:path*`,
+      },
+      {
+        source: "/api/evaluations/:path*",
+        destination: `${backendUrl}/api/evaluations/:path*`,
+      },
+      {
         source: "/api/sessions/:path*",
         destination: `${backendUrl}/api/sessions/:path*`,
       },
       {
         source: "/api/documents/:path*",
         destination: `${backendUrl}/api/documents/:path*`,
+      },
+      {
+        source: "/api/blueprints",
+        destination: `${backendUrl}/api/blueprints`,
+      },
+      {
+        source: "/api/blueprints/:path*",
+        destination: `${backendUrl}/api/blueprints/:path*`,
+      },
+      {
+        source: "/api/webhooks",
+        destination: `${backendUrl}/api/webhooks`,
+      },
+      {
+        source: "/api/webhooks/:segment((?!internal).*)",
+        destination: `${backendUrl}/api/webhooks/:segment`,
+      },
+      {
+        source: "/api/webhooks/:segment((?!internal).*)/:rest*",
+        destination: `${backendUrl}/api/webhooks/:segment/:rest*`,
+      },
+      {
+        source: "/api/alerts",
+        destination: `${backendUrl}/api/alerts`,
+      },
+      {
+        source: "/api/alerts/:path*",
+        destination: `${backendUrl}/api/alerts/:path*`,
       },
       {
         source: "/api/profiles/:path*",

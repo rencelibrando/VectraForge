@@ -93,6 +93,7 @@ from services.segment_store import (
     SupabaseSegmentStore,
     build_segments_storage_path,
 )
+from services.webhook_notifier import detect_eval_regression, emit_workspace_webhook_event
 
 logger = logging.getLogger(__name__)
 
@@ -907,6 +908,7 @@ class IngestionWorker:
                                 error_message = %s,
                                 updated_at = NOW()
                             WHERE id = %s::uuid
+                              AND status IN ('queued', 'extracting', 'chunking', 'embedding')
                             """,
                             (err, str(job["document_id"])),
                         )
@@ -1020,6 +1022,112 @@ class IngestionWorker:
             conn.commit()
         return rowcount is None or rowcount > 0
 
+    def _mark_job_cancelled_sync(self, job: Dict[str, Any]) -> Optional[int]:
+        """Persist cancelled status and rollback KB/doc/eval state only if this worker transitioned the job."""
+        job_id = str(job["id"])
+        job_type = str(job.get("job_type") or "")
+        payload = dict(job.get("payload") or {})
+        target_version_raw = payload.get("target_version")
+        target_version: Optional[int] = None
+        if target_version_raw is not None:
+            try:
+                parsed = int(target_version_raw)
+                if parsed >= 1:
+                    target_version = parsed
+            except (TypeError, ValueError):
+                target_version = None
+
+        version_to_delete: Optional[int] = None
+        with get_db_connection(self._pool) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE public.ingestion_jobs
+                    SET status = 'cancelled',
+                        locked_until = NULL,
+                        last_error = COALESCE(last_error, 'Cancelled by user.'),
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                      AND status IN ('queued', 'running')
+                    """,
+                    (job_id,),
+                )
+                if getattr(cur, "rowcount", 0) <= 0:
+                    conn.commit()
+                    return None
+
+                if job_type == "ingest_document" and job.get("document_id"):
+                    cur.execute(
+                        """
+                        UPDATE public.kb_documents
+                        SET status = 'error',
+                            error_message = COALESCE(error_message, 'Ingestion cancelled by user.'),
+                            updated_at = NOW()
+                        WHERE id = %s::uuid
+                          AND status IN ('queued', 'extracting', 'chunking', 'embedding')
+                        """,
+                        (str(job["document_id"]),),
+                    )
+                elif job_type == "reindex_kb" and job.get("kb_id"):
+                    cur.execute(
+                        """
+                        UPDATE public.knowledge_bases
+                        SET status = 'ready',
+                            reindex_progress = 100,
+                            last_reindex_error = COALESCE(last_reindex_error, 'Re-index cancelled by user.'),
+                            updated_at = NOW()
+                        WHERE id = %s::uuid
+                          AND status = 'reindexing'
+                        RETURNING active_index_version
+                        """,
+                        (str(job["kb_id"]),),
+                    )
+                    kb_row = cur.fetchone() if hasattr(cur, "fetchone") else None
+                    if kb_row is not None and target_version is not None:
+                        if target_version > int(kb_row[0]):
+                            version_to_delete = target_version
+                    elif (
+                        kb_row is None
+                        and getattr(cur, "rowcount", 0) > 0
+                        and target_version is not None
+                    ):
+                        version_to_delete = target_version
+                elif job_type == "run_eval":
+                    eval_run_id = str(payload.get("eval_run_id") or "").strip()
+                    if is_valid_uuid(eval_run_id):
+                        cur.execute(
+                            """
+                            UPDATE public.eval_runs
+                            SET status = 'cancelled',
+                                error_message = COALESCE(error_message, 'Cancelled by user.'),
+                                completed_at = COALESCE(completed_at, NOW()),
+                                updated_at = NOW()
+                            WHERE id = %s::uuid
+                              AND status IN ('queued', 'running')
+                            """,
+                            (eval_run_id,),
+                        )
+            conn.commit()
+        return version_to_delete
+
+    async def _finalize_cancelled_job(self, job: Dict[str, Any]) -> None:
+        """Delete staged re-index chunks and record cancelled status without raising."""
+        try:
+            target_version = await run_db(self._mark_job_cancelled_sync, job)
+            if (
+                str(job.get("job_type") or "") == "reindex_kb"
+                and target_version is not None
+                and job.get("workspace_id")
+                and job.get("kb_id")
+            ):
+                await self._vector_store.delete_index_version(
+                    str(job["workspace_id"]),
+                    str(job["kb_id"]),
+                    target_version,
+                )
+        except Exception as exc:
+            logger.warning("Failed to finalize cancelled job %s: %s", job.get("id"), exc)
+
     def _complete_job_sync(self, job_id: str) -> None:
         sql = """
             UPDATE public.ingestion_jobs
@@ -1028,6 +1136,7 @@ class IngestionWorker:
                 last_error = NULL,
                 updated_at = NOW()
             WHERE id = %s::uuid
+              AND status = 'running'
         """
         with get_db_connection(self._pool) as conn:
             with conn.cursor() as cur:
@@ -1067,6 +1176,7 @@ class IngestionWorker:
                                 error_message = %s,
                                 updated_at = NOW()
                             WHERE id = %s::uuid
+                              AND status IN ('queued', 'extracting', 'chunking', 'embedding')
                             """,
                             (error_message, str(job["document_id"])),
                         )
@@ -1129,6 +1239,7 @@ class IngestionWorker:
                                 error_message = %s,
                                 updated_at = NOW()
                             WHERE id = %s::uuid
+                              AND status IN ('queued', 'extracting', 'chunking', 'embedding')
                             """,
                             (f"Retrying ({attempts}/{max_attempts}): {error_message}", str(job["document_id"])),
                         )
@@ -1178,37 +1289,70 @@ class IngestionWorker:
         try:
             _raise_if_cancelled(active_cancel, f"Job {job_id} cancelled before start.")
             job_type = str(job.get("job_type") or "")
+            post_events: List[Dict[str, Any]] = []
             if job_type == "ingest_document":
-                await self._handle_ingest_document(job, cancel_event=active_cancel)
+                post_events = await self._handle_ingest_document(job, cancel_event=active_cancel) or []
             elif job_type == "reindex_kb":
-                await self._handle_reindex_kb(job, cancel_event=active_cancel)
+                post_events = await self._handle_reindex_kb(job, cancel_event=active_cancel) or []
             elif job_type == "run_eval":
-                await self._handle_run_eval(job)
+                post_events = await self._handle_run_eval(job) or []
             else:
                 raise PermanentIngestionError(f"Unsupported ingestion job_type '{job_type}'.")
             _raise_if_cancelled(active_cancel, f"Job {job_id} cancelled before completion.")
             await run_db(self._complete_job_sync, job_id)
+            for ev in post_events:
+                await emit_workspace_webhook_event(**ev)
         except IngestionCancelledError as exc:
             logger.info("Stopped cancelled job %s: %s", job_id, exc)
+            await self._finalize_cancelled_job(job)
         except asyncio.CancelledError:
             if active_cancel.is_set():
                 logger.info("Cancelled in-flight job %s cleanly.", job_id)
+                await self._finalize_cancelled_job(job)
                 return
             raise
         except PermanentIngestionError as exc:
             if active_cancel.is_set():
                 logger.info("Stopped cancelled job %s cleanly.", job_id)
+                await self._finalize_cancelled_job(job)
                 return
             sanitized = _sanitize_error_message(exc)
             logger.warning("Job %s permanently failed: %s", job_id, sanitized)
-            await run_db(self._requeue_or_fail_job_sync, job, sanitized, permanent=True)
+            final_state = await run_db(self._requeue_or_fail_job_sync, job, sanitized, permanent=True)
+            if final_state == "failed" and str(job.get("job_type") or "") == "ingest_document":
+                await emit_workspace_webhook_event(
+                    workspace_id=str(job.get("workspace_id") or ""),
+                    event_type="document.failed",
+                    title="Document ingestion failed",
+                    summary=f"Document ingestion failed: {sanitized}",
+                    data={
+                        "job_id": job_id,
+                        "kb_id": str(job.get("kb_id") or ""),
+                        "document_id": str(job.get("document_id") or ""),
+                        "error": sanitized,
+                    },
+                )
         except Exception as exc:
             if active_cancel.is_set():
                 logger.info("Stopped cancelled job %s after cooperative abort.", job_id)
+                await self._finalize_cancelled_job(job)
                 return
             sanitized = _sanitize_error_message(exc)
             logger.exception("Job %s failed on attempt %s: %s", job_id, job.get("attempts"), sanitized)
-            await run_db(self._requeue_or_fail_job_sync, job, sanitized, permanent=False)
+            final_state = await run_db(self._requeue_or_fail_job_sync, job, sanitized, permanent=False)
+            if final_state == "failed" and str(job.get("job_type") or "") == "ingest_document":
+                await emit_workspace_webhook_event(
+                    workspace_id=str(job.get("workspace_id") or ""),
+                    event_type="document.failed",
+                    title="Document ingestion failed",
+                    summary=f"Document ingestion failed after retries: {sanitized}",
+                    data={
+                        "job_id": job_id,
+                        "kb_id": str(job.get("kb_id") or ""),
+                        "document_id": str(job.get("document_id") or ""),
+                        "error": sanitized,
+                    },
+                )
         finally:
             heartbeat.cancel()
             try:
@@ -1316,6 +1460,7 @@ class IngestionWorker:
                 error_message = %s,
                 updated_at = NOW()
             WHERE id = %s::uuid
+              AND status IN ('queued', 'extracting', 'chunking', 'embedding')
         """
         with get_db_connection(self._pool) as conn:
             with conn.cursor() as cur:
@@ -2067,6 +2212,8 @@ class IngestionWorker:
 
         quality_metrics_json = json.dumps(quality_metrics.model_dump())
 
+        job_id = str(job.get("id") or "").strip()
+
         def finalize_doc_sync() -> None:
             _raise_if_cancelled(cancel_event, f"Document '{document_id}' cancelled at finalize.")
             with get_db_connection(self._pool) as conn:
@@ -2111,6 +2258,19 @@ class IngestionWorker:
                         """,
                         (workspace_id, kb_id),
                     )
+                    if job_id:
+                        cur.execute(
+                            """
+                            UPDATE public.ingestion_jobs
+                            SET status = 'completed',
+                                locked_until = NULL,
+                                last_error = NULL,
+                                updated_at = NOW()
+                            WHERE id = %s::uuid
+                              AND status = 'running'
+                            """,
+                            (job_id,),
+                        )
                 conn.commit()
 
         await run_db(finalize_doc_sync)
@@ -2137,6 +2297,22 @@ class IngestionWorker:
             embedding_dim,
             total_ms,
         )
+        return [
+            {
+                "workspace_id": workspace_id,
+                "event_type": "document.ready",
+                "title": f"Document indexed: {filename}",
+                "summary": f"{filename} indexed into {total_chunks} chunks ({total_tokens} tokens).",
+                "data": {
+                    "kb_id": kb_id,
+                    "document_id": document_id,
+                    "filename": filename,
+                    "chunk_count": total_chunks,
+                    "token_count": total_tokens,
+                    "duration_ms": total_ms,
+                },
+            }
+        ]
 
     # Handler 2: reindex_kb (zero-downtime index_version swap)
 
@@ -2571,8 +2747,23 @@ class IngestionWorker:
             new_dim,
             total_docs,
         )
+        return [
+            {
+                "workspace_id": workspace_id,
+                "event_type": "kb.reindexed",
+                "title": f"Knowledge Base re-indexed (v{target_version})",
+                "summary": f"Re-indexed {total_docs} document(s) using {new_model_id} ({new_dim}-d).",
+                "data": {
+                    "kb_id": kb_id,
+                    "index_version": target_version,
+                    "embedding_model_id": new_model_id,
+                    "embedding_dim": new_dim,
+                    "document_count": total_docs,
+                },
+            }
+        ]
 
-    async def _handle_run_eval(self, job: Dict[str, Any]) -> None:
+    async def _handle_run_eval(self, job: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Execute an Eval Studio run_eval job with ephemeral config overrides."""
         payload = job.get("payload") or {}
         eval_run_id = str(payload.get("eval_run_id") or "").strip()
@@ -2589,9 +2780,77 @@ class IngestionWorker:
             connection_pool=self._pool,
         )
         try:
-            await executor.execute_run(eval_run_id)
+            result = await executor.execute_run(eval_run_id)
         except LookupError as exc:
             raise PermanentIngestionError(str(exc)) from exc
+
+        events: List[Dict[str, Any]] = []
+        if isinstance(result, dict) and result.get("status") == "completed":
+            workspace_id = str(job.get("workspace_id") or "")
+            kb_id = str(job.get("kb_id") or "")
+            current_metrics = result.get("aggregate_metrics") or {}
+            events.append(
+                {
+                    "workspace_id": workspace_id,
+                    "event_type": "eval.completed",
+                    "title": "Evaluation run completed",
+                    "summary": f"Eval run {eval_run_id} finished.",
+                    "data": {
+                        "kb_id": kb_id,
+                        "eval_run_id": eval_run_id,
+                        "aggregate_metrics": current_metrics,
+                    },
+                }
+            )
+            baseline_metrics = await run_db(
+                self._load_eval_baseline_metrics_sync, workspace_id, eval_run_id
+            )
+            drops = detect_eval_regression(baseline_metrics, current_metrics, threshold=0.05)
+            if drops:
+                drop_summary = ", ".join(
+                    f"{d['metric']} ({d['delta']:+.2f})" for d in drops[:4]
+                )
+                events.append(
+                    {
+                        "workspace_id": workspace_id,
+                        "event_type": "eval.regressed",
+                        "title": "Evaluation regression detected",
+                        "summary": f"Metrics dropped below baseline: {drop_summary}",
+                        "data": {
+                            "kb_id": kb_id,
+                            "eval_run_id": eval_run_id,
+                            "regressions": drops,
+                        },
+                    }
+                )
+        return events
+
+    def _load_eval_baseline_metrics_sync(
+        self, workspace_id: str, eval_run_id: str
+    ) -> Optional[Dict[str, Any]]:
+        if not is_valid_uuid(workspace_id) or not is_valid_uuid(eval_run_id):
+            return None
+        try:
+            with get_db_connection(self._pool) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT b.aggregate_metrics
+                        FROM public.eval_runs r
+                        JOIN public.eval_runs b
+                          ON b.id = r.baseline_run_id AND b.workspace_id = r.workspace_id
+                        WHERE r.id = %s::uuid AND r.workspace_id = %s::uuid
+                        LIMIT 1
+                        """,
+                        (eval_run_id, workspace_id),
+                    )
+                    row = cur.fetchone()
+                conn.commit()
+            if row and isinstance(row[0], dict):
+                return row[0]
+        except Exception:
+            return None
+        return None
 
 
 async def _run_standalone_cli() -> None:

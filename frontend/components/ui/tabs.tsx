@@ -1,81 +1,121 @@
-"use client"
+"use client";
 
-import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
-import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import * as React from "react";
+import {
+  Tabs as TabsPrimitive,
+  TabsIndicator as TabsIndicatorPrimitive,
+  TabsList as TabsListPrimitive,
+  TabsPanel as TabsPanelPrimitive,
+  TabsTab as TabsTabPrimitive,
+} from "@ui-sdk/react/tabs";
+import { cva, type VariantProps } from "class-variance-authority";
+import { cn } from "@/lib/utils";
+
+type BaseTabsProps = Omit<
+  React.ComponentProps<typeof TabsPrimitive>,
+  "onValueChange"
+> & {
+  onValueChange?: (value: string) => void;
+};
 
 function Tabs({
   className,
   orientation = "horizontal",
+  onValueChange,
   ...props
-}: TabsPrimitive.Root.Props) {
+}: BaseTabsProps) {
   return (
-    <TabsPrimitive.Root
-      data-slot="tabs"
-      data-orientation={orientation}
+    <TabsPrimitive
+      orientation={orientation}
+      onValueChange={
+        onValueChange
+          ? (next) => {
+              if (next !== null) {
+                onValueChange(next);
+              }
+            }
+          : undefined
+      }
       className={cn(
-        "group/tabs flex gap-2 data-horizontal:flex-col",
+        "group/tabs flex flex-col gap-4 data-[orientation=vertical]:flex-row",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex max-w-full w-fit items-center justify-start overflow-x-auto flex-nowrap rounded-2xl p-1.5 text-muted-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[orientation=vertical]:h-fit data-[orientation=vertical]:flex-col data-[orientation=vertical]:overflow-visible data-[variant=line]:rounded-none",
+  "group/tabs-list inline-flex max-w-full items-center justify-start overflow-x-auto flex-nowrap text-muted-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[orientation=vertical]:h-fit data-[orientation=vertical]:flex-col data-[orientation=vertical]:overflow-visible",
   {
     variants: {
       variant: {
-        default: "bg-muted/60 dark:bg-muted/30",
-        line: "gap-1 bg-transparent",
+        line: "w-full gap-1 rounded-none border-b border-border bg-transparent p-0",
+        default: "w-full gap-1 rounded-none border-b border-border bg-transparent p-0",
+        pill: "w-fit gap-0.5 rounded-md border border-border bg-muted/60 p-0.5 border-b",
       },
     },
     defaultVariants: {
-      variant: "default",
+      variant: "line",
     },
   }
-)
+);
 
 function TabsList({
   className,
-  variant = "default",
+  variant = "line",
   ...props
-}: TabsPrimitive.List.Props & VariantProps<typeof tabsListVariants>) {
+}: React.ComponentProps<typeof TabsListPrimitive> &
+  VariantProps<typeof tabsListVariants>) {
   return (
-    <TabsPrimitive.List
-      data-slot="tabs-list"
+    <TabsListPrimitive
       data-variant={variant}
       className={cn(tabsListVariants({ variant }), className)}
       {...props}
     />
-  )
+  );
 }
 
-function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
+function TabsTrigger({
+  className,
+  ...props
+}: React.ComponentProps<typeof TabsTabPrimitive>) {
   return (
-    <TabsPrimitive.Tab
-      data-slot="tabs-trigger"
+    <TabsTabPrimitive
       className={cn(
-        "relative inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,box-shadow,opacity] cursor-pointer data-[orientation=vertical]:w-full data-[orientation=vertical]:justify-start hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
-        "group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent dark:group-data-[variant=line]/tabs-list:data-active:border-transparent dark:group-data-[variant=line]/tabs-list:data-active:bg-transparent",
-        "data-active:bg-card data-active:text-foreground data-active:shadow-sm data-active:font-semibold data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm data-[state=active]:font-semibold dark:data-active:bg-card dark:data-active:text-foreground dark:data-active:shadow-sm dark:data-[state=active]:bg-card dark:data-[state=active]:text-foreground dark:data-[state=active]:shadow-sm",
-        "after:absolute after:bg-foreground after:opacity-0 after:transition-opacity data-[orientation=horizontal]:after:inset-x-0 data-[orientation=horizontal]:after:bottom-[-5px] data-[orientation=horizontal]:after:h-0.5 data-[orientation=vertical]:after:inset-y-0 data-[orientation=vertical]:after:-right-1 data-[orientation=vertical]:after:w-0.5 group-data-[variant=line]/tabs-list:data-active:after:opacity-100",
+        "relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[13px] font-medium text-muted-foreground transition-colors outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "h-9 -mb-px rounded-none border-0 border-b-2 border-transparent bg-transparent px-3 data-selected:border-foreground data-selected:text-foreground",
+        "group-data-[variant=pill]/tabs-list:mb-0 group-data-[variant=pill]/tabs-list:h-7 group-data-[variant=pill]/tabs-list:rounded-[5px] group-data-[variant=pill]/tabs-list:border-0 group-data-[variant=pill]/tabs-list:px-2.5 group-data-[variant=pill]/tabs-list:text-xs group-data-[variant=pill]/tabs-list:data-selected:bg-card group-data-[variant=pill]/tabs-list:data-selected:text-foreground",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
-function TabsContent({ className, ...props }: TabsPrimitive.Panel.Props) {
+function TabsContent({
+  className,
+  ...props
+}: React.ComponentProps<typeof TabsPanelPrimitive>) {
   return (
-    <TabsPrimitive.Panel
-      data-slot="tabs-content"
-      className={cn("text-sm outline-none", className)}
+    <TabsPanelPrimitive
+      className={cn("pt-0 text-sm outline-none", className)}
       {...props}
     />
-  )
+  );
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent, tabsListVariants }
+const TabsTab = TabsTrigger;
+const TabsPanel = TabsContent;
+const TabsIndicator = TabsIndicatorPrimitive;
+
+export {
+  Tabs,
+  TabsContent,
+  TabsIndicator,
+  TabsList,
+  TabsPanel,
+  TabsTab,
+  TabsTrigger,
+  tabsListVariants,
+};

@@ -20,7 +20,7 @@ function parseIpv4Octets(ip) {
 function isBlockedIpv4(ip) {
   const octets = parseIpv4Octets(ip);
   if (!octets) return true;
-  const [a, b] = octets;
+  const [a, b, c] = octets;
 
   // 0.0.0.0/8 (unspecified), 10.0.0.0/8 (RFC1918), 127.0.0.0/8 (loopback)
   if (a === 0 || a === 10 || a === 127) return true;
@@ -30,10 +30,100 @@ function isBlockedIpv4(ip) {
   if (a === 169 && b === 254) return true;
   // 172.16.0.0/12 (RFC1918)
   if (a === 172 && b >= 16 && b <= 31) return true;
-  // 192.168.0.0/16 (RFC1918)
+  // 192.0.0.0/24 (IETF protocol assignments), 192.0.2.0/24 (TEST-NET-1), 192.168.0.0/16 (RFC1918)
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
   if (a === 192 && b === 168) return true;
+  // 198.18.0.0/15 (benchmarking), 198.51.100.0/24 (TEST-NET-2)
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  // 203.0.113.0/24 (TEST-NET-3)
+  if (a === 203 && b === 0 && c === 113) return true;
   // 224.0.0.0/4+ (multicast / reserved)
   if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6ToHextets(rawIp) {
+  let ip = rawIp;
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
+
+  // Convert trailing embedded IPv4 dotted-quad into 2 hex groups
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
+    const octets = parseIpv4Octets(ip.slice(lastColon + 1));
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseGroups = (seg) => {
+    if (!seg) return [];
+    const parts = seg.split(':');
+    const out = [];
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      out.push(Number.parseInt(part, 16));
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 2) {
+    const left = parseGroups(doubleColonParts[0]);
+    const right = parseGroups(doubleColonParts[1]);
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    return [...left, ...new Array(missing).fill(0), ...right];
+  }
+
+  const groups = parseGroups(ip);
+  if (!groups || groups.length !== 8) return null;
+  return groups;
+}
+
+function hextetsToIpv4(hi, lo) {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
+function isBlockedIpv6(ip) {
+  const h = parseIpv6ToHextets(ip);
+  if (!h) return true;
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h;
+
+  const firstFiveZero = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0;
+  // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible ::a.b.c.d)
+  if (firstFiveZero && h5 === 0) return true;
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (firstFiveZero && h5 === 0xffff) {
+    return isBlockedIpv4(hextetsToIpv4(h6, h7));
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+    return isBlockedIpv4(hextetsToIpv4(h6, h7));
+  }
+  // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local-use)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return isBlockedIpv4(hextetsToIpv4(h6, h7));
+  }
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) return true;
+  // 100::/64 (discard-only)
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true;
+  // 2001::/32 (Teredo) and 2001:db8::/32 (documentation)
+  if (h0 === 0x2001 && (h1 === 0x0000 || h1 === 0x0db8)) return true;
+  // 2002::/16 (6to4 embedding IPv4 in h1:h2)
+  if (h0 === 0x2002) {
+    return isBlockedIpv4(hextetsToIpv4(h1, h2));
+  }
+  // fc00::/7 (unique local), fe80::/10 (link-local), fec0::/10 (deprecated site-local), ff00::/8 (multicast)
+  if ((h0 & 0xfe00) === 0xfc00) return true;
+  if ((h0 & 0xffc0) === 0xfe80) return true;
+  if ((h0 & 0xffc0) === 0xfec0) return true;
+  if ((h0 & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -52,37 +142,7 @@ export function isPrivateOrRestrictedIp(rawIp) {
     return isBlockedIpv4(ip);
   }
   if (ipVersion === 6) {
-    if (ip === '::' || ip === '::1') return true;
-    // Unwrap IPv6-mapped IPv4 (::ffff:127.0.0.1 or ::ffff:7f00:1)
-    if (ip.startsWith('::ffff:')) {
-      const tail = ip.slice('::ffff:'.length);
-      if (net.isIP(tail) === 4) {
-        return isBlockedIpv4(tail);
-      }
-      const hexParts = tail.split(':');
-      if (hexParts.length === 2) {
-        const hi = Number.parseInt(hexParts[0], 16);
-        const lo = Number.parseInt(hexParts[1], 16);
-        if (Number.isInteger(hi) && Number.isInteger(lo)) {
-          const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-          return isBlockedIpv4(ipv4);
-        }
-      }
-      return true;
-    }
-    // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast
-    if (
-      ip.startsWith('fc') ||
-      ip.startsWith('fd') ||
-      ip.startsWith('fe8') ||
-      ip.startsWith('fe9') ||
-      ip.startsWith('fea') ||
-      ip.startsWith('feb') ||
-      ip.startsWith('ff')
-    ) {
-      return true;
-    }
-    return false;
+    return isBlockedIpv6(ip);
   }
 
   return true;
@@ -139,7 +199,7 @@ export async function validateBackupEndpointUrl(rawUrl, options = {}) {
     throw err;
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host) {
     const err = new Error('endpoint_url is missing a hostname.');
     err.status = 400;

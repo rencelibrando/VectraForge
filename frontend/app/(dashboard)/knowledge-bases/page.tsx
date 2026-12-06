@@ -45,6 +45,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmbeddingModelPicker } from "@/components/knowledge-bases/embedding-model-picker";
 import { CHUNKING_STRATEGY_OPTIONS } from "@/lib/chunking-config";
+import { resolveKbDisplayStatus } from "@/lib/team-ops";
 import type {
   ChunkingStrategy,
   EmbeddingModel,
@@ -179,6 +180,24 @@ export default function KnowledgeBasesPage() {
   const recommendedChunkSize = selectedModel
     ? Math.max(100, Math.min(512, selectedModel.max_tokens - 32))
     : 512;
+
+  const hasActiveKbWork = useMemo(
+    () =>
+      knowledgeBases.some(
+        (kb) => kb.status === "reindexing" || (kb.processing_document_count || 0) > 0
+      ),
+    [knowledgeBases]
+  );
+
+  useEffect(() => {
+    if (!hasActiveKbWork || !activeWorkspaceId) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshKbs();
+      }
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [hasActiveKbWork, activeWorkspaceId, refreshKbs]);
 
   const filteredKbs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -375,8 +394,10 @@ export default function KnowledgeBasesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredKbs.map((kb) => {
-            const isReindexing = kb.status === "reindexing";
-            const procDocs = kb.processing_document_count || 0;
+            const kbDisplay = resolveKbDisplayStatus(kb);
+            const isReindexing = kbDisplay.state === "reindexing";
+            const isIngesting = kbDisplay.state === "ingesting";
+            const procDocs = kbDisplay.processingCount;
             const errDocs = kb.error_document_count || 0;
             return (
               <Card
@@ -400,7 +421,15 @@ export default function KnowledgeBasesPage() {
                         className="bg-gold-soft text-gold border-gold/30 text-[11px] shrink-0"
                       >
                         <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
-                        Re-indexing {kb.reindex_progress}%
+                        Re-indexing {kbDisplay.progress}%
+                      </Badge>
+                    ) : isIngesting ? (
+                      <Badge
+                        variant="outline"
+                        className="bg-blue-soft text-blue-text border-blue-text/30 text-[11px] shrink-0"
+                      >
+                        <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+                        Ingesting ({procDocs})
                       </Badge>
                     ) : (
                       <Badge

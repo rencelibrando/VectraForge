@@ -41,9 +41,11 @@ from services.pipeline import (
 from services.ports.llm import LLMProviderError
 from services.rag_context_loader import (
     ResolvedRagContext,
+    is_guardrail_blocked,
     load_multi_kb_contexts,
     load_rag_context,
     record_usage_event,
+    sanitize_trace_query_preview,
 )
 from services.stream_jobs import StreamJob, stream_jobs
 
@@ -254,6 +256,39 @@ async def _persist_completion_side_effects(
         stage_timings_ms=analytics.stage_timings_ms,
         cache_hit=analytics.cache_hit,
         queried_kb_ids=analytics.queried_kb_ids,
+        query_preview=final_state.sanitized_query or final_state.query,
+        response_preview=final_state.generated_text,
+        abstained=final_state.abstained,
+        guardrail_blocked=is_guardrail_blocked(final_state.abstention_reason),
+        abstention_reason=final_state.abstention_reason,
+        session_id=session_id,
+        user_id=user_id,
+        citations_count=len(final_state.citations),
+    )
+
+
+async def _record_chat_error_trace(
+    *,
+    workspace_id: str,
+    kb_id: str,
+    api_key_id: Optional[str],
+    query: str,
+    error_code: str,
+    session_id: Optional[str],
+    user_id: Optional[str],
+    queried_kb_ids: Optional[List[str]] = None,
+    guardrail_config: Optional[Dict[str, Any]] = None,
+) -> None:
+    await record_usage_event(
+        workspace_id=workspace_id,
+        kb_id=kb_id,
+        event_type="chat_completion",
+        api_key_id=api_key_id,
+        queried_kb_ids=queried_kb_ids or [kb_id],
+        query_preview=sanitize_trace_query_preview(query, guardrail_config),
+        error_code=error_code,
+        session_id=session_id,
+        user_id=user_id,
     )
 
 
@@ -297,18 +332,62 @@ async def _run_streaming_job(
         await job.finish("cancelled")
         raise
     except PipelineInputError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            api_key_id=api_key_id,
+            query=initial_state.sanitized_query or initial_state.query,
+            error_code=exc.code,
+            session_id=session_id,
+            user_id=user_id,
+            queried_kb_ids=[kb_id],
+            guardrail_config=initial_state.guardrail_config,
+        )
         await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
         await job.finish("error")
     except LLMProviderError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            api_key_id=api_key_id,
+            query=initial_state.sanitized_query or initial_state.query,
+            error_code=exc.code,
+            session_id=session_id,
+            user_id=user_id,
+            queried_kb_ids=[kb_id],
+            guardrail_config=initial_state.guardrail_config,
+        )
         await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
         await job.finish("error")
     except KeyError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            api_key_id=api_key_id,
+            query=initial_state.sanitized_query or initial_state.query,
+            error_code="INVALID_RERANKER",
+            session_id=session_id,
+            user_id=user_id,
+            queried_kb_ids=[kb_id],
+            guardrail_config=initial_state.guardrail_config,
+        )
         await job.publish_event(
             ErrorStreamEvent(code="INVALID_RERANKER", message=str(exc)).model_dump()
         )
         await job.finish("error")
     except Exception as exc:
         logger.exception("Unhandled error in RAG chat stream job %s: %s", job.job_id, exc)
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            api_key_id=api_key_id,
+            query=initial_state.sanitized_query or initial_state.query,
+            error_code="INTERNAL_PIPELINE_ERROR",
+            session_id=session_id,
+            user_id=user_id,
+            queried_kb_ids=[kb_id],
+            guardrail_config=initial_state.guardrail_config,
+        )
         await job.publish_event(
             ErrorStreamEvent(
                 code="INTERNAL_PIPELINE_ERROR",
@@ -401,16 +480,49 @@ async def chat_completion(
         try:
             final_state = await pipeline.execute(initial_state, runtime)
         except PipelineInputError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=kb_id,
+                api_key_id=api_key_id,
+                query=initial_state.sanitized_query or initial_state.query,
+                error_code=exc.code,
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=[kb_id],
+                guardrail_config=initial_state.guardrail_config,
+            )
             raise HTTPException(
                 status_code=exc.status_code,
                 detail={"code": exc.code, "error": exc.message},
             ) from exc
         except LLMProviderError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=kb_id,
+                api_key_id=api_key_id,
+                query=initial_state.sanitized_query or initial_state.query,
+                error_code=exc.code,
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=[kb_id],
+                guardrail_config=initial_state.guardrail_config,
+            )
             raise HTTPException(
                 status_code=exc.status_code,
                 detail={"code": exc.code, "error": exc.message},
             ) from exc
         except KeyError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=kb_id,
+                api_key_id=api_key_id,
+                query=initial_state.sanitized_query or initial_state.query,
+                error_code="INVALID_RERANKER",
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=[kb_id],
+                guardrail_config=initial_state.guardrail_config,
+            )
             raise HTTPException(
                 status_code=400,
                 detail={"code": "INVALID_RERANKER", "error": str(exc)},
@@ -565,18 +677,62 @@ async def _run_multi_streaming_job(
         await job.finish("cancelled")
         raise
     except PipelineInputError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            api_key_id=api_key_id,
+            query=payload.query,
+            error_code=exc.code,
+            session_id=payload.session_id,
+            user_id=user_id,
+            queried_kb_ids=[str(c.kb["id"]) for c in contexts],
+            guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
+        )
         await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
         await job.finish("error")
     except LLMProviderError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            api_key_id=api_key_id,
+            query=payload.query,
+            error_code=exc.code,
+            session_id=payload.session_id,
+            user_id=user_id,
+            queried_kb_ids=[str(c.kb["id"]) for c in contexts],
+            guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
+        )
         await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
         await job.finish("error")
     except KeyError as exc:
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            api_key_id=api_key_id,
+            query=payload.query,
+            error_code="INVALID_RERANKER",
+            session_id=payload.session_id,
+            user_id=user_id,
+            queried_kb_ids=[str(c.kb["id"]) for c in contexts],
+            guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
+        )
         await job.publish_event(
             ErrorStreamEvent(code="INVALID_RERANKER", message=str(exc)).model_dump()
         )
         await job.finish("error")
     except Exception as exc:
         logger.exception("Unhandled error in multi-KB chat stream job %s: %s", job.job_id, exc)
+        await _record_chat_error_trace(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            api_key_id=api_key_id,
+            query=payload.query,
+            error_code="INTERNAL_PIPELINE_ERROR",
+            session_id=payload.session_id,
+            user_id=user_id,
+            queried_kb_ids=[str(c.kb["id"]) for c in contexts],
+            guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
+        )
         await job.publish_event(
             ErrorStreamEvent(
                 code="INTERNAL_PIPELINE_ERROR",
@@ -666,6 +822,7 @@ async def chat_multi_kb(
                 user_id=uid,
             )
 
+        all_kb_ids = [str(c.kb["id"]) for c in contexts]
         try:
             final_state = await coordinator.execute(
                 contexts=contexts,
@@ -686,16 +843,49 @@ async def chat_multi_kb(
                 user_email=x_user_email,
             )
         except PipelineInputError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=lead_kb_id,
+                api_key_id=api_key_id,
+                query=payload.query,
+                error_code=exc.code,
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=all_kb_ids,
+                guardrail_config=lead_ctx.kb.get("guardrail_config"),
+            )
             raise HTTPException(
                 status_code=exc.status_code,
                 detail={"code": exc.code, "error": exc.message},
             ) from exc
         except LLMProviderError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=lead_kb_id,
+                api_key_id=api_key_id,
+                query=payload.query,
+                error_code=exc.code,
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=all_kb_ids,
+                guardrail_config=lead_ctx.kb.get("guardrail_config"),
+            )
             raise HTTPException(
                 status_code=exc.status_code,
                 detail={"code": exc.code, "error": exc.message},
             ) from exc
         except KeyError as exc:
+            await _record_chat_error_trace(
+                workspace_id=workspace_id,
+                kb_id=lead_kb_id,
+                api_key_id=api_key_id,
+                query=payload.query,
+                error_code="INVALID_RERANKER",
+                session_id=payload.session_id,
+                user_id=x_user_id,
+                queried_kb_ids=all_kb_ids,
+                guardrail_config=lead_ctx.kb.get("guardrail_config"),
+            )
             raise HTTPException(
                 status_code=400,
                 detail={"code": "INVALID_RERANKER", "error": str(exc)},

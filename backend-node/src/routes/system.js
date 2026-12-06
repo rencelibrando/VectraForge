@@ -1,8 +1,10 @@
 import express from 'express';
 import os from 'os';
 import { verifyBearerTokenCached } from '../middleware/auth.js';
+import { isValidUuid, resolveWorkspaceMembershipRole } from '../middleware/workspaceAuth.js';
 import { getPoolStats } from '../services/db.js';
 import { PresenceService } from '../services/presence.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { getRuntimeMetrics } from '../services/runtimeMetrics.js';
 import { ragFetch } from '../utils/ragClient.js';
 
@@ -73,11 +75,44 @@ router.get('/online-users', async (_req, res) => {
   }
 });
 
-router.post('/heartbeat', async (req, res) => {
+const heartbeatLimiter = createInternalRateLimiter({
+  routeKey: 'system-heartbeat',
+  limitRpm: 120,
+});
+
+router.post('/heartbeat', heartbeatLimiter, async (req, res) => {
   try {
     const user = await extractAuthUser(req);
     if (user) {
-      PresenceService.touch(user, req, req.body?.status || 'Active');
+      const rawWsHeader = req.headers['x-workspace-id'];
+      const candidateWorkspaceId = String(
+        (Array.isArray(rawWsHeader) ? rawWsHeader[0] : rawWsHeader) ||
+          req.body?.workspace_id ||
+          ''
+      ).trim();
+      const touchOptions = {};
+      if (candidateWorkspaceId) {
+        if (isValidUuid(candidateWorkspaceId)) {
+          const role = await resolveWorkspaceMembershipRole(candidateWorkspaceId, user.id);
+          touchOptions.workspaceId = role ? candidateWorkspaceId : null;
+        } else {
+          touchOptions.workspaceId = null;
+        }
+      }
+      const explicitView =
+        typeof req.body?.current_view === 'string' && req.body.current_view.trim()
+          ? req.body.current_view.trim()
+          : null;
+      const rawStatus =
+        typeof req.body?.status === 'string' && req.body.status.trim()
+          ? req.body.status.trim()
+          : null;
+      if (explicitView) {
+        touchOptions.currentView = explicitView;
+      } else if (rawStatus && rawStatus !== 'Active') {
+        touchOptions.currentView = rawStatus;
+      }
+      PresenceService.touch(user, req, explicitView || (rawStatus !== 'Active' ? rawStatus : null), touchOptions);
     }
     const data = await PresenceService.getOnlineUsers();
     res.json({ status: 'ok', onlineCount: data.onlineCount });

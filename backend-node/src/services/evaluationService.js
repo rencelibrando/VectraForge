@@ -13,7 +13,7 @@ import {
   verifyWorkspaceConnection,
 } from '../routes/knowledgeBases.js';
 import { validateMetadataFilterDsl } from '../utils/metadataFilterDsl.js';
-import { nudgeIngestionWorker } from '../utils/ragClient.js';
+import { cancelIngestionJobs, nudgeIngestionWorker } from '../utils/ragClient.js';
 import { escapeCsvCell } from './auditLogger.js';
 import { dbPool } from './db.js';
 
@@ -1120,19 +1120,25 @@ export async function cancelEvalRun({ workspaceId, kbId, runId }) {
         RETURNING *`,
       [runId, workspaceId]
     );
-    await client.query(
+    const cancelledJobsRes = await client.query(
       `UPDATE public.ingestion_jobs
-          SET status = 'completed',
-              last_error = 'Cancelled before worker execution.',
+          SET status = 'cancelled',
+              locked_until = NULL,
+              last_error = 'Cancelled by user.',
               updated_at = NOW()
         WHERE workspace_id = $1::uuid
           AND kb_id = $2::uuid
           AND job_type = 'run_eval'
-          AND status = 'queued'
-          AND payload->>'eval_run_id' = $3`,
+          AND status IN ('queued', 'running')
+          AND payload->>'eval_run_id' = $3
+        RETURNING id`,
       [workspaceId, kbId, runId]
     );
     await client.query('COMMIT');
+    const cancelledJobIds = cancelledJobsRes.rows.map((r) => r.id);
+    if (cancelledJobIds.length > 0) {
+      await cancelIngestionJobs({ workspaceId, kbId, jobIds: cancelledJobIds });
+    }
     return updatedRes.rows[0];
   } catch (err) {
     await client.query('ROLLBACK');

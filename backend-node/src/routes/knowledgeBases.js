@@ -3,6 +3,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
+import { ensureBaselineKbSnapshot, recordKbConfigVersionSnapshot } from '../services/kbVersionService.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { purgeKnowledgeBaseStorageBlobs } from '../services/workspaceCleanup.js';
 import { validateMetadataFilterDsl } from '../utils/metadataFilterDsl.js';
@@ -1519,6 +1520,18 @@ router.post(
         [inserted.rows[0].id, req.workspaceId]
       );
 
+      if (fullRes.rows[0]) {
+        await recordKbConfigVersionSnapshot({
+          workspaceId: req.workspaceId,
+          kbId: inserted.rows[0].id,
+          kbRow: fullRes.rows[0],
+          changeSummary: 'Initial Knowledge Base configuration',
+          userId: req.user?.id || null,
+        }).catch((snapErr) => {
+          console.warn('[KB Versions] Failed to snapshot initial KB config:', snapErr?.message || snapErr);
+        });
+      }
+
       await recordWorkspaceAuditEvent({
         workspaceId: req.workspaceId,
         ...extractAuditActor(req),
@@ -1809,14 +1822,53 @@ router.patch(
 
       values.push(kbId, req.workspaceId);
 
-      await dbPool.query(
-        `UPDATE public.knowledge_bases
-            SET ${updates.join(', ')},
-                updated_at = NOW()
-          WHERE id = $${idx++}::uuid
-            AND workspace_id = $${idx}::uuid`,
-        values
-      );
+      const txClient = await dbPool.connect();
+      let updatedRawRow = null;
+      try {
+        await txClient.query('BEGIN');
+        const lockedRes = await txClient.query(
+          'SELECT * FROM public.knowledge_bases WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE',
+          [kbId, req.workspaceId]
+        );
+        if (lockedRes.rows.length > 0) {
+          await ensureBaselineKbSnapshot({
+            workspaceId: req.workspaceId,
+            kbId,
+            kbRow: lockedRes.rows[0],
+            userId: req.user?.id || null,
+            client: txClient,
+          });
+        }
+
+        const updRes = await txClient.query(
+          `UPDATE public.knowledge_bases
+              SET ${updates.join(', ')},
+                  updated_at = NOW()
+            WHERE id = $${idx++}::uuid
+              AND workspace_id = $${idx}::uuid
+            RETURNING *`,
+          values
+        );
+        updatedRawRow = updRes.rows[0] || null;
+
+        if (updatedRawRow) {
+          const changedKeys = Object.keys(req.body || {}).slice(0, 6).join(', ');
+          await recordKbConfigVersionSnapshot({
+            workspaceId: req.workspaceId,
+            kbId,
+            kbRow: updatedRawRow,
+            changeSummary: changedKeys ? `Updated ${changedKeys}` : 'Updated KB configuration',
+            userId: req.user?.id || null,
+            client: txClient,
+          });
+        }
+        await txClient.query('COMMIT');
+      } catch (txErr) {
+        await txClient.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        txClient.release();
+      }
 
       const refreshed = await dbPool.query(
         `${KB_SELECT_SQL}

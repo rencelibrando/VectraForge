@@ -1,12 +1,34 @@
-import * as React from "react"
-import { cn } from "cn"
+"use client"
 
-function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
+import * as React from "react"
+import { Textarea as TextareaPrimitive } from "@ui-sdk/react/textarea"
+import { cn } from "@/lib/utils"
+
+type TextareaProps = Omit<
+  React.ComponentProps<typeof TextareaPrimitive>,
+  "value" | "defaultValue"
+> & {
+  value?: string | number
+  defaultValue?: string | number
+}
+
+function Textarea({
+  className,
+  value,
+  defaultValue,
+  ...props
+}: TextareaProps) {
+  const normalizedValue =
+    typeof value === "number" ? String(value) : value
+  const normalizedDefault =
+    typeof defaultValue === "number" ? String(defaultValue) : defaultValue
+
   return (
-    <textarea
-      data-slot="textarea"
+    <TextareaPrimitive
+      value={normalizedValue}
+      defaultValue={normalizedDefault}
       className={cn(
-        "flex min-h-20 w-full min-w-0 rounded-lg border border-input bg-transparent px-3 py-2 text-sm text-foreground transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+        "flex min-h-20 w-full min-w-0 rounded-md border border-input bg-card px-3 py-2 text-sm text-foreground transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35 focus-visible:outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-muted/60 disabled:opacity-55 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20",
         className
       )}
       {...props}

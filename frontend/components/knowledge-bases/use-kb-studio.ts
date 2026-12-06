@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
 import {
@@ -95,16 +95,42 @@ const DEFAULT_GUARDRAIL_CONFIG_STATE: GuardrailConfig = {
 };
 
 const IN_PROGRESS_STATUSES = new Set(["queued", "extracting", "chunking", "embedding"]);
+const VALID_STUDIO_TABS = new Set([
+  "documents",
+  "chunks",
+  "prompt",
+  "guardrails",
+  "retrieval",
+  "indexing",
+  "eval",
+]);
 
 /**
  * State container and data orchestrator for Knowledge Base Studio.
  */
 export function useKbStudio(kbId: string) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { activeWorkspace, activeWorkspaceId, activeRole, canEdit, canAdmin, refreshKbs } =
     useWorkspace();
 
-  const [activeTab, setActiveTab] = useState<string>("documents");
+  const urlTabParam = searchParams.get("tab")?.trim() || "";
+  const [tabState, setTabState] = useState<{ urlParam: string; tab: string }>(() => ({
+    urlParam: urlTabParam,
+    tab: VALID_STUDIO_TABS.has(urlTabParam) ? urlTabParam : "documents",
+  }));
+  const activeTab =
+    tabState.urlParam === urlTabParam
+      ? tabState.tab
+      : VALID_STUDIO_TABS.has(urlTabParam)
+        ? urlTabParam
+        : tabState.tab;
+  const setActiveTab = useCallback(
+    (nextTab: string) => {
+      setTabState({ urlParam: urlTabParam, tab: nextTab });
+    },
+    [urlTabParam]
+  );
   const [kb, setKb] = useState<KnowledgeBase | null>(null);
   const [kbWarnings, setKbWarnings] = useState<ChunkSizeWarning[]>([]);
   const [platformGuardrailLimits, setPlatformGuardrailLimits] = useState<PlatformGuardrailLimits>(
@@ -407,12 +433,26 @@ export function useKbStudio(kbId: string) {
     };
   }, [activeWorkspaceId, kbId, hydrateFormsFromKb, router]);
 
+  const inProgressDocCount = useMemo(
+    () => documents.filter((d) => IN_PROGRESS_STATUSES.has(d.status)).length,
+    [documents]
+  );
+
   const hasActiveIngestion = useMemo(
     () =>
       kb?.status === "reindexing" ||
-      documents.some((d) => IN_PROGRESS_STATUSES.has(d.status)),
-    [kb?.status, documents]
+      (kb?.processing_document_count ?? 0) > 0 ||
+      inProgressDocCount > 0,
+    [kb?.status, kb?.processing_document_count, inProgressDocCount]
   );
+
+  const prevHasActiveIngestionRef = useRef(false);
+  useEffect(() => {
+    if (prevHasActiveIngestionRef.current && !hasActiveIngestion) {
+      void refreshKbs();
+    }
+    prevHasActiveIngestionRef.current = hasActiveIngestion;
+  }, [hasActiveIngestion, refreshKbs]);
 
   useEffect(() => {
     if (!hasActiveIngestion) return;
@@ -1167,6 +1207,8 @@ export function useKbStudio(kbId: string) {
     bulkActionBusy,
     patchingChunkId,
     loadingDocs,
+    inProgressDocCount,
+    hasActiveIngestion,
     docSearch,
     setDocSearch,
     uploading,

@@ -32,14 +32,25 @@ export function parseClientDevice(userAgent) {
   return `${browser} (${os})`;
 }
 
+export function sanitizeCurrentView(raw) {
+  if (typeof raw !== 'string') return 'Active';
+  const cleaned = raw
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return cleaned || 'Active';
+}
+
 export class PresenceService {
   /**
    * Touch or register a user's active presence
    */
-  static touch(user, req, action = 'Active') {
+  static touch(user, req, action = null, options = {}) {
     if (!user || !user.id) return;
 
     const userId = user.id;
+    const prev = inMemoryHeartbeats.get(userId) || null;
     const email = user.email || '';
     const fullName =
       user.user_metadata?.full_name ||
@@ -58,6 +69,20 @@ export class PresenceService {
     if (ip.startsWith('::ffff:')) ip = ip.substring(7);
 
     const client = parseClientDevice(req?.headers?.['user-agent']);
+    const hasExplicitView =
+      (options && Object.prototype.hasOwnProperty.call(options, 'currentView') && options.currentView) ||
+      (typeof action === 'string' && action.trim().length > 0);
+    const safeView = hasExplicitView
+      ? sanitizeCurrentView(options?.currentView || action)
+      : prev?.currentView || 'Active';
+
+    let workspaceId = prev?.workspaceId || null;
+    if (options && Object.prototype.hasOwnProperty.call(options, 'workspaceId')) {
+      workspaceId =
+        typeof options.workspaceId === 'string' && options.workspaceId.trim()
+          ? options.workspaceId.trim()
+          : null;
+    }
 
     const now = Date.now();
     if (inMemoryHeartbeats.has(userId)) {
@@ -82,8 +107,79 @@ export class PresenceService {
       ip,
       client,
       lastActive: now,
-      action,
+      action: safeView,
+      workspaceId,
+      currentView: safeView,
     });
+  }
+
+  /**
+   * Get live workspace-scoped online members without exposing IPs or user-agents.
+   */
+  static async getWorkspaceOnlineMembers(workspaceId, currentUserId = null) {
+    if (!workspaceId) {
+      return { online_count: 0, members: [] };
+    }
+    const now = Date.now();
+    const activeByUserId = new Map();
+
+    for (const [userId, record] of inMemoryHeartbeats.entries()) {
+      const elapsedSec = Math.floor((now - record.lastActive) / 1000);
+      if (elapsedSec > 90) {
+        inMemoryHeartbeats.delete(userId);
+        continue;
+      }
+      if (record.workspaceId === workspaceId) {
+        activeByUserId.set(userId, {
+          currentView: record.currentView || record.action || 'Active',
+          lastSeenSec: Math.max(0, elapsedSec),
+          fallbackName: record.fullName || 'Member',
+        });
+      }
+    }
+
+    if (activeByUserId.size === 0) {
+      return { online_count: 0, members: [] };
+    }
+
+    const activeUserIds = Array.from(activeByUserId.keys());
+    const { rows } = await dbPool.query(
+      `SELECT
+         wm.user_id,
+         wm.role,
+         p.full_name,
+         p.avatar_url
+       FROM public.workspace_members wm
+       LEFT JOIN public.profiles p ON p.id = wm.user_id
+       WHERE wm.workspace_id = $1::uuid
+         AND wm.user_id = ANY($2::uuid[])`,
+      [workspaceId, activeUserIds]
+    );
+
+    const members = rows
+      .map((row) => {
+        const hb = activeByUserId.get(row.user_id);
+        return {
+          user_id: row.user_id,
+          full_name: row.full_name || hb?.fallbackName || 'Member',
+          avatar_url: row.avatar_url || null,
+          role: row.role,
+          current_view: hb?.currentView || 'Active',
+          last_seen_sec: hb?.lastSeenSec ?? 0,
+          is_current_user: Boolean(currentUserId && row.user_id === currentUserId),
+        };
+      })
+      .sort((a, b) => {
+        if (a.is_current_user !== b.is_current_user) {
+          return a.is_current_user ? -1 : 1;
+        }
+        return a.last_seen_sec - b.last_seen_sec;
+      });
+
+    return {
+      online_count: members.length,
+      members,
+    };
   }
 
   /**

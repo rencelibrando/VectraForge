@@ -1,144 +1,201 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
-import { cn } from "cn"
+import * as React from "react";
+import {
+  Drawer as DrawerPrimitive,
+  DrawerBackdrop as DrawerBackdropPrimitive,
+  DrawerClose as DrawerClosePrimitive,
+  DrawerContent as DrawerContentPrimitive,
+  DrawerDescription as DrawerDescriptionPrimitive,
+  DrawerTitle as DrawerTitlePrimitive,
+  DrawerTrigger as DrawerTriggerPrimitive,
+  createDrawerController,
+  type DrawerSide,
+} from "@ui-sdk/react/drawer";
+import { XIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
-import { Button } from "@/components/ui/button"
-import { XIcon } from "lucide-react"
-
-function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />
+function extractChildSide(children: React.ReactNode): DrawerSide | undefined {
+  let detected: DrawerSide | undefined;
+  React.Children.forEach(children, (child) => {
+    if (detected || !React.isValidElement(child)) return;
+    const childProps = child.props as {
+      side?: DrawerSide;
+      children?: React.ReactNode;
+    };
+    if (
+      childProps.side === "left" ||
+      childProps.side === "right" ||
+      childProps.side === "top" ||
+      childProps.side === "bottom"
+    ) {
+      detected = childProps.side;
+      return;
+    }
+    if (childProps.children) {
+      detected = extractChildSide(childProps.children);
+    }
+  });
+  return detected;
 }
 
-function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {
-  return <SheetPrimitive.Trigger data-slot="sheet-trigger" {...props} />
-}
-
-function SheetClose({ ...props }: SheetPrimitive.Close.Props) {
-  return <SheetPrimitive.Close data-slot="sheet-close" {...props} />
-}
-
-function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {
-  return <SheetPrimitive.Portal data-slot="sheet-portal" {...props} />
-}
-
-function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
+function Sheet({
+  side,
+  children,
+  ...props
+}: React.ComponentProps<typeof DrawerPrimitive>) {
+  const resolvedSide = side ?? extractChildSide(children) ?? "right";
   return (
-    <SheetPrimitive.Backdrop
-      data-slot="sheet-overlay"
+    <DrawerPrimitive side={resolvedSide} {...props}>
+      {children}
+    </DrawerPrimitive>
+  );
+}
+
+function SheetTrigger(
+  props: React.ComponentProps<typeof DrawerTriggerPrimitive>
+) {
+  return <DrawerTriggerPrimitive {...props} />;
+}
+
+function SheetClose(props: React.ComponentProps<typeof DrawerClosePrimitive>) {
+  return <DrawerClosePrimitive {...props} />;
+}
+
+function SheetPortal({ children }: { children?: React.ReactNode }) {
+  return <>{children}</>;
+}
+
+function SheetOverlay({
+  className,
+  ...props
+}: React.ComponentProps<typeof DrawerBackdropPrimitive>) {
+  return (
+    <DrawerBackdropPrimitive
       className={cn(
-        "fixed inset-0 z-50 bg-background/75 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs",
+        "fixed inset-0 z-50 bg-background/70 supports-backdrop-filter:backdrop-blur-[2px]",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
 function SheetContent({
   className,
   children,
-  side = "right",
+  side: _side,
   showCloseButton = true,
   ...props
-}: SheetPrimitive.Popup.Props & {
-  side?: "top" | "right" | "bottom" | "left"
-  showCloseButton?: boolean
+}: Omit<React.ComponentProps<typeof DrawerContentPrimitive>, "children"> & {
+  children?: React.ReactNode;
+  side?: DrawerSide;
+  showCloseButton?: boolean;
 }) {
-  const hasCustomMaxWidth =
+  const hasCustomWidth =
     typeof className === "string" &&
-    /\b(sm:|md:|lg:|xl:|2xl:)?max-w-/.test(className);
+    /\b(w-|sm:w-|max-w-|sm:max-w-|md:max-w-|lg:max-w-)/.test(className);
 
   return (
-    <SheetPortal>
+    <>
       <SheetOverlay />
-      <SheetPrimitive.Popup
-        data-slot="sheet-content"
-        data-side={side}
+      <DrawerContentPrimitive
+        data-side={_side}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg transition duration-200 ease-in-out data-ending-style:opacity-0 data-starting-style:opacity-0 data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=bottom]:data-ending-style:translate-y-[2.5rem] data-[side=bottom]:data-starting-style:translate-y-[2.5rem] data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:w-3/4 data-[side=left]:border-r data-[side=left]:data-ending-style:translate-x-[-2.5rem] data-[side=left]:data-starting-style:translate-x-[-2.5rem] data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:w-3/4 data-[side=right]:border-l data-[side=right]:data-ending-style:translate-x-[2.5rem] data-[side=right]:data-starting-style:translate-x-[2.5rem] data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:border-b data-[side=top]:data-ending-style:translate-y-[-2.5rem] data-[side=top]:data-starting-style:translate-y-[-2.5rem]",
-          !hasCustomMaxWidth && "data-[side=left]:sm:max-w-md data-[side=right]:sm:max-w-md",
+          "relative flex flex-col gap-4 border-border bg-popover p-0 text-sm text-popover-foreground shadow-lg outline-none",
+          !hasCustomWidth &&
+            "data-[side=left]:w-[min(88vw,22rem)] data-[side=right]:w-[min(92vw,30rem)]",
           className
         )}
         {...props}
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close
-            data-slot="sheet-close"
+          <DrawerClosePrimitive
             render={
               <Button
                 variant="ghost"
-                className="absolute top-3 right-3"
                 size="icon-sm"
+                className="absolute top-3 right-3 z-10 text-muted-foreground hover:text-foreground"
               />
             }
           >
-            <XIcon
-              strokeWidth={1.75}
-            />
+            <XIcon strokeWidth={1.75} />
             <span className="sr-only">Close</span>
-          </SheetPrimitive.Close>
+          </DrawerClosePrimitive>
         )}
-      </SheetPrimitive.Popup>
-    </SheetPortal>
-  )
+      </DrawerContentPrimitive>
+    </>
+  );
 }
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-header"
-      className={cn("flex flex-col gap-0.5 p-4", className)}
+      className={cn(
+        "flex shrink-0 flex-col gap-1 border-b border-border px-5 py-4 pr-11",
+        className
+      )}
       {...props}
     />
-  )
+  );
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-footer"
-      className={cn("mt-auto flex flex-col gap-2 p-4", className)}
-      {...props}
-    />
-  )
-}
-
-function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
-  return (
-    <SheetPrimitive.Title
-      data-slot="sheet-title"
       className={cn(
-        "font-heading text-base font-medium text-foreground",
+        "mt-auto flex shrink-0 flex-col-reverse gap-2 border-t border-border bg-muted/40 px-5 py-3.5 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
     />
-  )
+  );
+}
+
+function SheetTitle({
+  className,
+  ...props
+}: React.ComponentProps<typeof DrawerTitlePrimitive>) {
+  return (
+    <DrawerTitlePrimitive
+      className={cn(
+        "font-heading text-base leading-tight font-semibold tracking-tight text-foreground",
+        className
+      )}
+      {...props}
+    />
+  );
 }
 
 function SheetDescription({
   className,
   ...props
-}: SheetPrimitive.Description.Props) {
+}: React.ComponentProps<typeof DrawerDescriptionPrimitive>) {
   return (
-    <SheetPrimitive.Description
-      data-slot="sheet-description"
-      className={cn("text-sm text-muted-foreground", className)}
+    <DrawerDescriptionPrimitive
+      className={cn(
+        "mt-0 text-xs leading-relaxed text-muted-foreground",
+        className
+      )}
       {...props}
     />
-  )
+  );
 }
 
 export {
   Sheet,
-  SheetTrigger,
   SheetClose,
   SheetContent,
-  SheetHeader,
-  SheetFooter,
-  SheetTitle,
   SheetDescription,
-}
+  SheetFooter,
+  SheetHeader,
+  SheetOverlay,
+  SheetPortal,
+  SheetTitle,
+  SheetTrigger,
+  createDrawerController,
+};

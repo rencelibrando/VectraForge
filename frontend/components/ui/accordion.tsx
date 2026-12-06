@@ -1,71 +1,89 @@
-import { Accordion as AccordionPrimitive } from "@base-ui/react/accordion"
-import { cn } from "cn"
-import { ChevronDownIcon, ChevronUpIcon } from "lucide-react"
+"use client";
 
-function Accordion({ className, ...props }: AccordionPrimitive.Root.Props) {
+import * as React from "react";
+import {
+  Accordion as AccordionPrimitive,
+  AccordionHeader as AccordionHeaderPrimitive,
+  AccordionItem as AccordionItemPrimitive,
+  AccordionPanel as AccordionPanelPrimitive,
+  AccordionTrigger as AccordionTriggerPrimitive,
+} from "@ui-sdk/react/accordion";
+import { ChevronDownIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+function Accordion({
+  className,
+  ...props
+}: React.ComponentProps<typeof AccordionPrimitive>) {
   return (
-    <AccordionPrimitive.Root
-      data-slot="accordion"
-      className={cn("flex w-full flex-col", className)}
+    <AccordionPrimitive
+      className={cn(
+        "flex w-full max-w-none flex-col border-t-0",
+        className
+      )}
       {...props}
     />
-  )
+  );
 }
 
-function AccordionItem({ className, ...props }: AccordionPrimitive.Item.Props) {
+function AccordionItem({
+  className,
+  ...props
+}: React.ComponentProps<typeof AccordionItemPrimitive>) {
   return (
-    <AccordionPrimitive.Item
-      data-slot="accordion-item"
-      className={cn("not-last:border-b", className)}
+    <AccordionItemPrimitive
+      className={cn("border-b border-border last:border-b-0", className)}
       {...props}
     />
-  )
+  );
 }
 
 function AccordionTrigger({
   className,
   children,
   ...props
-}: AccordionPrimitive.Trigger.Props) {
+}: Omit<React.ComponentProps<typeof AccordionTriggerPrimitive>, "children"> & {
+  children?: React.ReactNode;
+}) {
   return (
-    <AccordionPrimitive.Header className="flex">
-      <AccordionPrimitive.Trigger
-        data-slot="accordion-trigger"
+    <AccordionHeaderPrimitive className="flex">
+      <AccordionTriggerPrimitive
         className={cn(
-          "group/accordion-trigger relative flex flex-1 items-start justify-between rounded-lg border border-transparent py-2.5 text-left text-sm font-medium transition-[color,box-shadow,opacity] outline-none hover:underline focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:after:border-ring aria-disabled:pointer-events-none aria-disabled:opacity-50 **:data-[slot=accordion-trigger-icon]:ml-auto **:data-[slot=accordion-trigger-icon]:size-4 **:data-[slot=accordion-trigger-icon]:text-muted-foreground",
+          "group/accordion-trigger relative flex min-h-9 flex-1 cursor-pointer items-center justify-between gap-2 py-2.5 text-left text-[13px] font-medium text-foreground transition-colors outline-none after:hidden hover:text-foreground/80 focus-visible:ring-2 focus-visible:ring-ring/40 data-disabled:pointer-events-none data-disabled:opacity-50",
           className
         )}
         {...props}
       >
         {children}
-        <ChevronDownIcon strokeWidth={1.75} data-slot="accordion-trigger-icon" className="pointer-events-none shrink-0 group-aria-expanded/accordion-trigger:hidden" />
-        <ChevronUpIcon strokeWidth={1.75} data-slot="accordion-trigger-icon" className="pointer-events-none hidden shrink-0 group-aria-expanded/accordion-trigger:inline" />
-      </AccordionPrimitive.Trigger>
-    </AccordionPrimitive.Header>
-  )
+        <ChevronDownIcon
+          strokeWidth={1.75}
+          className="pointer-events-none ml-auto size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-data-open/accordion-trigger:rotate-180"
+        />
+      </AccordionTriggerPrimitive>
+    </AccordionHeaderPrimitive>
+  );
 }
 
 function AccordionContent({
   className,
   children,
   ...props
-}: AccordionPrimitive.Panel.Props) {
+}: React.ComponentProps<typeof AccordionPanelPrimitive>) {
   return (
-    <AccordionPrimitive.Panel
-      data-slot="accordion-content"
-      className="overflow-hidden text-sm data-open:animate-accordion-down data-closed:animate-accordion-up"
+    <AccordionPanelPrimitive
+      className={cn("pb-3 text-xs text-muted-foreground", className)}
       {...props}
     >
-      <div
-        className={cn(
-          "h-(--accordion-panel-height) pt-0 pb-2.5 data-ending-style:h-0 data-starting-style:h-0 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
-          className
-        )}
-      >
-        {children}
-      </div>
-    </AccordionPrimitive.Panel>
-  )
+      {children}
+    </AccordionPanelPrimitive>
+  );
 }
 
-export { Accordion, AccordionItem, AccordionTrigger, AccordionContent }
+export {
+  Accordion,
+  AccordionContent,
+  AccordionHeaderPrimitive as AccordionHeader,
+  AccordionItem,
+  AccordionPanelPrimitive as AccordionPanel,
+  AccordionTrigger,
+};

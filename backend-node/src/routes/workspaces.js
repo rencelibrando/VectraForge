@@ -10,6 +10,8 @@ import {
 } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
+import { PresenceService } from '../services/presence.js';
+import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { purgeWorkspaceStorageBlobs } from '../services/workspaceCleanup.js';
 import { cancelIngestionJobs } from '../utils/ragClient.js';
 
@@ -921,6 +923,27 @@ router.delete(
       } finally {
         client.release();
       }
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+const presenceReadLimiter = createInternalRateLimiter({
+  routeKey: 'workspace-presence',
+  limitRpm: 120,
+});
+
+// GET /api/workspaces/:workspaceId/presence: Tenant-isolated live online members
+router.get(
+  '/:workspaceId/presence',
+  requireAuth,
+  requireWorkspaceRole(null, { paramName: 'workspaceId', allowHeader: false }),
+  presenceReadLimiter,
+  async (req, res, next) => {
+    try {
+      const data = await PresenceService.getWorkspaceOnlineMembers(req.workspaceId, req.user.id);
+      return res.json(data);
     } catch (err) {
       return next(err);
     }

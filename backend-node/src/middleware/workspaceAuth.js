@@ -113,6 +113,43 @@ export function extractWorkspaceId(req, options = {}) {
 }
 
 /**
+ * Resolve a user's verified role within a workspace using the bounded role cache.
+ * Returns null when the user is not a member or identifiers are invalid.
+ *
+ * @param {string} workspaceId
+ * @param {string} userId
+ * @returns {Promise<string | null>}
+ */
+export async function resolveWorkspaceMembershipRole(workspaceId, userId) {
+  if (!isValidUuid(workspaceId) || !isValidUuid(userId)) {
+    return null;
+  }
+  const cleanWorkspaceId = workspaceId.trim();
+  const cleanUserId = userId.trim();
+  const cached = getCachedWorkspaceRole(cleanWorkspaceId, cleanUserId);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { rows } = await dbPool.query(
+    `SELECT role
+       FROM public.workspace_members
+      WHERE workspace_id = $1::uuid
+        AND user_id = $2::uuid
+      LIMIT 1`,
+    [cleanWorkspaceId, cleanUserId]
+  );
+
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const role = rows[0].role;
+  setCachedWorkspaceRole(cleanWorkspaceId, cleanUserId, role);
+  return role;
+}
+
+/**
  * Express middleware verifying that `req.user` is a member of the resolved workspace
  * and (optionally) holds one of the specified RBAC roles.
  *
@@ -152,26 +189,12 @@ export function requireWorkspaceRole(allowedRoles = null, options = {}) {
         });
       }
 
-      let memberRole = getCachedWorkspaceRole(workspaceId, userId);
-      if (memberRole === undefined) {
-        const { rows } = await dbPool.query(
-          `SELECT role
-             FROM public.workspace_members
-            WHERE workspace_id = $1::uuid
-              AND user_id = $2::uuid
-            LIMIT 1`,
-          [workspaceId, userId]
-        );
-
-        if (rows.length === 0) {
-          return res.status(403).json({
-            error: 'You do not have access to this workspace.',
-            code: 'WORKSPACE_ACCESS_DENIED',
-          });
-        }
-
-        memberRole = rows[0].role;
-        setCachedWorkspaceRole(workspaceId, userId, memberRole);
+      const memberRole = await resolveWorkspaceMembershipRole(workspaceId, userId);
+      if (!memberRole) {
+        return res.status(403).json({
+          error: 'You do not have access to this workspace.',
+          code: 'WORKSPACE_ACCESS_DENIED',
+        });
       }
       if (normalizedRoles && !normalizedRoles.includes(memberRole)) {
         return res.status(403).json({

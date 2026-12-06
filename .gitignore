@@ -96,5 +96,3 @@ backend-node/test/
 frontend/tests/
 service-rag-python/tests/
 
-# Agent instruction files
-AGENTS.md

@@ -29,9 +29,11 @@ from services.pipeline import (
 )
 from services.ports.llm import LLMProviderError
 from services.rag_context_loader import (
+    is_guardrail_blocked,
     load_multi_kb_contexts,
     load_rag_context,
     record_usage_event,
+    sanitize_trace_query_preview,
 )
 
 router = APIRouter(tags=["retrieve"])
@@ -83,11 +85,13 @@ async def retrieve_chunks(
     x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
     x_kb_id: Optional[str] = Header(default=None, alias="x-kb-id"),
     x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
+    x_user_id: Optional[str] = Header(default=None, alias="x-user-id"),
 ) -> RetrieveResponse:
     """Execute the composable retrieval-only pipeline against a workspace Knowledge Base."""
     workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
     kb_id = (payload.kb_id or x_kb_id or "").strip()
     api_key_id = (payload.api_key_id or x_api_key_id or "").strip() or None
+    user_id = (x_user_id or "").strip() or None
 
     if not workspace_id or not kb_id:
         raise HTTPException(
@@ -184,19 +188,56 @@ async def retrieve_chunks(
         rewrite_llm=ctx.rewrite_llm,
     )
 
+    safe_error_query = sanitize_trace_query_preview(payload.query, kb.get("guardrail_config"))
     try:
         final_state = await pipeline.execute(initial_state, runtime)
     except PipelineInputError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=ctx.embedding_spec.provider,
+            model_id=ctx.embedding_spec.model_name,
+            queried_kb_ids=[kb_id],
+            query_preview=safe_error_query,
+            error_code=exc.code,
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "error": exc.message},
         ) from exc
     except KeyError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=ctx.embedding_spec.provider,
+            model_id=ctx.embedding_spec.model_name,
+            queried_kb_ids=[kb_id],
+            query_preview=safe_error_query,
+            error_code="INVALID_RERANKER",
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=400,
             detail={"code": "INVALID_RERANKER", "error": str(exc)},
         ) from exc
     except LLMProviderError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=ctx.embedding_spec.provider,
+            model_id=ctx.embedding_spec.model_name,
+            queried_kb_ids=[kb_id],
+            query_preview=safe_error_query,
+            error_code=exc.code,
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "error": exc.message},
@@ -215,6 +256,12 @@ async def retrieve_chunks(
         stage_timings_ms=final_state.stage_timings_ms,
         cache_hit=final_state.cache_hit,
         queried_kb_ids=[kb_id],
+        query_preview=final_state.sanitized_query or final_state.query,
+        abstained=final_state.abstained,
+        guardrail_blocked=is_guardrail_blocked(final_state.abstention_reason),
+        abstention_reason=final_state.abstention_reason,
+        user_id=user_id,
+        citations_count=len(final_state.citations),
     )
 
     return RetrieveResponse(
@@ -241,10 +288,12 @@ async def retrieve_multi_kb(
     request: Request,
     x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
     x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
+    x_user_id: Optional[str] = Header(default=None, alias="x-user-id"),
 ) -> RetrieveResponse:
     """Execute federated hybrid retrieval across up to 8 Knowledge Bases in a workspace."""
     workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
     api_key_id = (x_api_key_id or "").strip() or None
+    user_id = (x_user_id or "").strip() or None
     if not workspace_id:
         raise HTTPException(
             status_code=400,
@@ -278,6 +327,13 @@ async def retrieve_multi_kb(
     )
     coordinator = FederatedRetrievalCoordinator()
 
+    lead_ctx = contexts[0]
+    lead_kb_id = str(lead_ctx.kb["id"])
+    all_kb_ids = [str(c.kb["id"]) for c in contexts]
+    safe_multi_query = sanitize_trace_query_preview(
+        payload.query, lead_ctx.kb.get("guardrail_config")
+    )
+
     try:
         final_state = await coordinator.execute(
             contexts=contexts,
@@ -291,23 +347,57 @@ async def retrieve_multi_kb(
             acl_groups=validated_acl,
         )
     except PipelineInputError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=lead_ctx.embedding_spec.provider,
+            model_id=lead_ctx.embedding_spec.model_name,
+            queried_kb_ids=all_kb_ids,
+            query_preview=safe_multi_query,
+            error_code=exc.code,
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "error": exc.message},
         ) from exc
     except LLMProviderError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=lead_ctx.embedding_spec.provider,
+            model_id=lead_ctx.embedding_spec.model_name,
+            queried_kb_ids=all_kb_ids,
+            query_preview=safe_multi_query,
+            error_code=exc.code,
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "error": exc.message},
         ) from exc
     except KeyError as exc:
+        await record_usage_event(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            event_type="retrieve",
+            api_key_id=api_key_id,
+            provider=lead_ctx.embedding_spec.provider,
+            model_id=lead_ctx.embedding_spec.model_name,
+            queried_kb_ids=all_kb_ids,
+            query_preview=safe_multi_query,
+            error_code="INVALID_RERANKER",
+            user_id=user_id,
+        )
         raise HTTPException(
             status_code=400,
             detail={"code": "INVALID_RERANKER", "error": str(exc)},
         ) from exc
 
-    lead_ctx = contexts[0]
-    lead_kb_id = str(lead_ctx.kb["id"])
     await record_usage_event(
         workspace_id=workspace_id,
         kb_id=lead_kb_id,
@@ -321,6 +411,12 @@ async def retrieve_multi_kb(
         stage_timings_ms=final_state.stage_timings_ms,
         cache_hit=final_state.cache_hit,
         queried_kb_ids=final_state.queried_kb_ids,
+        query_preview=final_state.sanitized_query or final_state.query,
+        abstained=final_state.abstained,
+        guardrail_blocked=is_guardrail_blocked(final_state.abstention_reason),
+        abstention_reason=final_state.abstention_reason,
+        user_id=user_id,
+        citations_count=len(final_state.citations),
     )
 
     return RetrieveResponse(

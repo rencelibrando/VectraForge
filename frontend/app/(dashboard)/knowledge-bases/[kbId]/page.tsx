@@ -1,5 +1,6 @@
 "use client";
 
+import { Suspense } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -33,6 +34,7 @@ import { useKbStudio } from "@/components/knowledge-bases/use-kb-studio";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { resolveKbDisplayStatus } from "@/lib/team-ops";
 
 const GuardrailsSafetyTab = dynamic(
   () =>
@@ -82,7 +84,7 @@ const KbEvalStudioTab = dynamic(
   }
 );
 
-export default function KnowledgeBaseDetailPage() {
+function KnowledgeBaseDetailContent() {
   const params = useParams<{ kbId: string }>();
   const kbId = String(params?.kbId || "");
   const studio = useKbStudio(kbId);
@@ -122,7 +124,9 @@ export default function KnowledgeBaseDetailPage() {
   }
 
   const { kb } = studio;
-  const isReindexing = kb.status === "reindexing";
+  const kbDisplay = resolveKbDisplayStatus(kb, studio.inProgressDocCount);
+  const isReindexing = kbDisplay.state === "reindexing";
+  const isIngesting = kbDisplay.state === "ingesting";
   const modelMaxTokens = kb.embedding_model_max_tokens || 512;
 
   return (
@@ -147,7 +151,15 @@ export default function KnowledgeBaseDetailPage() {
                 className="bg-gold-soft text-gold border-gold/30 text-[11px]"
               >
                 <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
-                Re-indexing {kb.reindex_progress}%
+                Re-indexing {kbDisplay.progress}%
+              </Badge>
+            ) : isIngesting ? (
+              <Badge
+                variant="outline"
+                className="bg-blue-soft text-blue-text border-blue-text/30 text-[11px]"
+              >
+                <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+                Ingesting ({kbDisplay.processingCount})
               </Badge>
             ) : (
               <Badge
@@ -543,5 +555,22 @@ export default function KnowledgeBaseDetailPage() {
         onSave={studio.handleUpdateDocumentMetadata}
       />
     </PageShell>
+  );
+}
+
+export default function KnowledgeBaseDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <PageShell width="wide">
+          <div className="py-20 flex items-center justify-center text-muted-foreground gap-2">
+            <Loader2 className="w-5 h-5 animate-spin text-primary" aria-hidden="true" />
+            <span className="text-sm">Loading Knowledge Base Studio…</span>
+          </div>
+        </PageShell>
+      }
+    >
+      <KnowledgeBaseDetailContent />
+    </Suspense>
   );
 }

@@ -176,6 +176,7 @@ export async function buildWorkspaceAnalyticsOverview({
         END AS norm_grounding
       FROM public.usage_events
       WHERE workspace_id = $1::uuid
+        AND error_code IS NULL
         AND (
           $2::uuid IS NULL
           OR kb_id = $2::uuid

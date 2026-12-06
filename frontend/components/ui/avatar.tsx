@@ -1,40 +1,51 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { Avatar as AvatarPrimitive } from "@base-ui/react/avatar"
-import { cn } from "cn"
-import { apiUrl } from "@/lib/config"
+import * as React from "react";
+import {
+  Avatar as AvatarPrimitive,
+  AvatarFallback as AvatarFallbackPrimitive,
+  AvatarImage as AvatarImagePrimitive,
+} from "@ui-sdk/react/avatar";
+import { apiUrl } from "@/lib/config";
+import { cn } from "@/lib/utils";
 
 function Avatar({
   className,
   size = "default",
   ...props
-}: AvatarPrimitive.Root.Props & {
-  size?: "default" | "sm" | "lg"
+}: React.ComponentProps<typeof AvatarPrimitive> & {
+  size?: "default" | "sm" | "lg";
 }) {
   const hasCustomSize =
     typeof className === "string" &&
-    (className.includes("size-") || className.includes("w-") || className.includes("h-"));
+    (className.includes("size-") ||
+      className.includes("w-") ||
+      className.includes("h-"));
 
   return (
-    <AvatarPrimitive.Root
-      data-slot="avatar"
+    <AvatarPrimitive
       data-size={size}
       className={cn(
-        "group/avatar relative flex shrink-0 rounded-full select-none overflow-hidden bg-muted",
+        "group/avatar relative flex shrink-0 overflow-hidden rounded-full bg-muted select-none",
         !hasCustomSize && "size-8",
         !hasCustomSize && "data-[size=lg]:size-10 data-[size=sm]:size-6",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
-export function normalizeAvatarSrc(rawSrc?: string | Blob | null | undefined): string | undefined {
+export function normalizeAvatarSrc(
+  rawSrc?: string | Blob | null | undefined
+): string | undefined {
   if (!rawSrc) return undefined;
   if (typeof rawSrc !== "string") {
-    if (typeof window !== "undefined" && typeof Blob !== "undefined" && rawSrc instanceof Blob) {
+    if (
+      typeof window !== "undefined" &&
+      typeof Blob !== "undefined" &&
+      rawSrc instanceof Blob
+    ) {
       try {
         return URL.createObjectURL(rawSrc);
       } catch {
@@ -44,17 +55,16 @@ export function normalizeAvatarSrc(rawSrc?: string | Blob | null | undefined): s
     return undefined;
   }
   const trimmed = rawSrc.trim();
-  if (!trimmed || trimmed === "null" || trimmed === "undefined") return undefined;
+  if (!trimmed || trimmed === "null" || trimmed === "undefined") {
+    return undefined;
+  }
 
   if (typeof window !== "undefined") {
-    // If URL contains /avatars/:userId (Supabase storage avatar path),
-    // route through backend avatar proxy for production accessibility
     const match = trimmed.match(/\/avatars\/([^/?#]+)/);
     if (match && match[1]) {
       return apiUrl(`/api/profiles/avatar/${match[1]}`);
     }
 
-    // Upgrade http:// to https:// on HTTPS pages (prevent mixed content for external URLs)
     if (
       window.location.protocol === "https:" &&
       trimmed.startsWith("http://") &&
@@ -68,7 +78,12 @@ export function normalizeAvatarSrc(rawSrc?: string | Blob | null | undefined): s
   return trimmed;
 }
 
-function AvatarImage({ className, src, ...props }: AvatarPrimitive.Image.Props) {
+function AvatarImage({
+  className,
+  src,
+  onError,
+  ...props
+}: React.ComponentProps<typeof AvatarImagePrimitive>) {
   const normalizedSrc = React.useMemo(() => normalizeAvatarSrc(src), [src]);
   const [fallbackOverride, setFallbackOverride] = React.useState<{
     source: string;
@@ -80,30 +95,30 @@ function AvatarImage({ className, src, ...props }: AvatarPrimitive.Image.Props) 
       ? fallbackOverride.fallback
       : normalizedSrc;
 
-  // base-ui probes the image via `new window.Image()` before mounting the DOM <img>.
-  // The DOM onError never fires when the probe fails, so use onLoadingStatusChange
-  // to redirect failed Supabase avatar loads through the backend proxy.
-  const handleLoadingStatusChange = React.useCallback(
-    (status: "idle" | "loading" | "loaded" | "error") => {
-      if (status !== "error" || !normalizedSrc) return;
+  const handleError = React.useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement, Event>) => {
+      onError?.(event);
+      if (!normalizedSrc) return;
       if (fallbackOverride && fallbackOverride.source === normalizedSrc) return;
-      // Extract userId from Supabase storage paths like /avatars/UUID/avatar.png
       const match = normalizedSrc.match(/\/avatars\/([^/?#]+)/);
-      if (match && match[1] && !normalizedSrc.includes("/api/profiles/avatar/")) {
+      if (
+        match &&
+        match[1] &&
+        !normalizedSrc.includes("/api/profiles/avatar/")
+      ) {
         setFallbackOverride({
           source: normalizedSrc,
           fallback: apiUrl(`/api/profiles/avatar/${match[1]}`),
         });
       }
     },
-    [fallbackOverride, normalizedSrc]
+    [fallbackOverride, normalizedSrc, onError]
   );
 
   return (
-    <AvatarPrimitive.Image
-      data-slot="avatar-image"
+    <AvatarImagePrimitive
       src={currentSrc}
-      onLoadingStatusChange={handleLoadingStatusChange}
+      onError={handleError}
       loading="eager"
       decoding="async"
       className={cn(
@@ -112,23 +127,22 @@ function AvatarImage({ className, src, ...props }: AvatarPrimitive.Image.Props) 
       )}
       {...props}
     />
-  )
+  );
 }
 
 function AvatarFallback({
   className,
   ...props
-}: AvatarPrimitive.Fallback.Props) {
+}: React.ComponentProps<typeof AvatarFallbackPrimitive>) {
   return (
-    <AvatarPrimitive.Fallback
-      data-slot="avatar-fallback"
+    <AvatarFallbackPrimitive
       className={cn(
-        "flex size-full items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground group-data-[size=sm]/avatar:text-xs select-none",
+        "flex size-full items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground select-none group-data-[size=sm]/avatar:text-[10px]",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
 function AvatarBadge({ className, ...props }: React.ComponentProps<"span">) {
@@ -136,7 +150,7 @@ function AvatarBadge({ className, ...props }: React.ComponentProps<"span">) {
     <span
       data-slot="avatar-badge"
       className={cn(
-        "absolute right-0 bottom-0 z-10 inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground bg-blend-color ring-2 ring-background select-none",
+        "absolute right-0 bottom-0 z-10 inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground ring-2 ring-background select-none",
         "group-data-[size=sm]/avatar:size-2 group-data-[size=sm]/avatar:[&>svg]:hidden",
         "group-data-[size=default]/avatar:size-2.5 group-data-[size=default]/avatar:[&>svg]:size-2",
         "group-data-[size=lg]/avatar:size-3 group-data-[size=lg]/avatar:[&>svg]:size-2",
@@ -144,7 +158,7 @@ function AvatarBadge({ className, ...props }: React.ComponentProps<"span">) {
       )}
       {...props}
     />
-  )
+  );
 }
 
 function AvatarGroup({ className, ...props }: React.ComponentProps<"div">) {
@@ -157,7 +171,7 @@ function AvatarGroup({ className, ...props }: React.ComponentProps<"div">) {
       )}
       {...props}
     />
-  )
+  );
 }
 
 function AvatarGroupCount({
@@ -168,19 +182,19 @@ function AvatarGroupCount({
     <div
       data-slot="avatar-group-count"
       className={cn(
-        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3",
+        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs text-muted-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-3.5",
         className
       )}
       {...props}
     />
-  )
+  );
 }
 
 export {
   Avatar,
-  AvatarImage,
+  AvatarBadge,
   AvatarFallback,
   AvatarGroup,
   AvatarGroupCount,
-  AvatarBadge,
-}
+  AvatarImage,
+};

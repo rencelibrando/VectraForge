@@ -32,6 +32,7 @@ from services.adapters.llm_providers.factory import (
 from services.crypto import decrypt_secret
 from services.memory import is_valid_uuid
 from services.pipeline.base import PipelineInputError
+from services.pipeline.pii import redact_pii
 from services.ports.llm import BaseLLMProvider, LLMConnectionConfig
 
 logger = logging.getLogger(__name__)
@@ -553,6 +554,55 @@ async def load_rag_context(
     )
 
 
+GUARDRAIL_BLOCK_REASONS = frozenset({"blocked_keyword", "nli_grounding_failed"})
+
+
+def truncate_trace_preview(text: Optional[str], max_chars: int = 500) -> Optional[str]:
+    """Strip surrounding whitespace and cap a trace preview to max_chars."""
+    if text is None:
+        return None
+    cleaned = str(text).strip()
+    if not cleaned:
+        return None
+    limit = max(1, int(max_chars))
+    if len(cleaned) <= limit:
+        return cleaned
+    if limit <= 3:
+        return cleaned[:limit]
+    return cleaned[: limit - 3].rstrip() + "..."
+
+
+def is_guardrail_blocked(abstention_reason: Optional[str]) -> bool:
+    """Return True when abstention_reason matches an active guardrail block stage."""
+    return (abstention_reason or "").strip().lower() in GUARDRAIL_BLOCK_REASONS
+
+
+def sanitize_trace_query_preview(
+    raw_query: Optional[str],
+    guardrail_config: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Apply KB input PII redaction (if enabled) before persisting a query trace preview."""
+    if not raw_query:
+        return None
+    text = str(raw_query)
+    pii_cfg = (
+        guardrail_config.get("pii_redaction")
+        if isinstance(guardrail_config, dict)
+        else None
+    )
+    if (
+        isinstance(pii_cfg, dict)
+        and bool(pii_cfg.get("enabled"))
+        and bool(pii_cfg.get("redact_input", True))
+    ):
+        entities = pii_cfg.get("entities") or ["email", "phone", "credit_card", "ssn_id"]
+        try:
+            text, _ = redact_pii(text, list(entities))
+        except Exception:
+            pass
+    return truncate_trace_preview(text, max_chars=500)
+
+
 def record_usage_event_sync(
     *,
     workspace_id: str,
@@ -568,17 +618,34 @@ def record_usage_event_sync(
     stage_timings_ms: Optional[Dict[str, int]] = None,
     cache_hit: bool = False,
     queried_kb_ids: Optional[List[str]] = None,
+    query_preview: Optional[str] = None,
+    response_preview: Optional[str] = None,
+    abstained: bool = False,
+    guardrail_blocked: bool = False,
+    abstention_reason: Optional[str] = None,
+    error_code: Optional[str] = None,
+    session_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    citations_count: int = 0,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
     """Insert a usage_events telemetry row for retrieve or chat_completion."""
     if not is_valid_uuid(workspace_id) or not is_valid_uuid(kb_id):
         return
     valid_key_id = api_key_id if is_valid_uuid(api_key_id) else None
+    valid_session_id = session_id if is_valid_uuid(session_id) else None
+    valid_user_id = user_id if is_valid_uuid(user_id) else None
     valid_queried_ids = (
         [kid for kid in queried_kb_ids if is_valid_uuid(kid)]
         if queried_kb_ids
         else None
     )
+    safe_query_preview = truncate_trace_preview(query_preview, max_chars=500)
+    safe_response_preview = truncate_trace_preview(response_preview, max_chars=500)
+    safe_abstention_reason = (
+        str(abstention_reason).strip()[:120] if abstention_reason else None
+    )
+    safe_error_code = str(error_code).strip()[:120] if error_code else None
     sql = """
         INSERT INTO public.usage_events (
             workspace_id,
@@ -593,9 +660,21 @@ def record_usage_event_sync(
             grounding_score,
             stage_timings_ms,
             cache_hit,
-            queried_kb_ids
+            queried_kb_ids,
+            query_preview,
+            response_preview,
+            abstained,
+            guardrail_blocked,
+            abstention_reason,
+            error_code,
+            session_id,
+            user_id,
+            citations_count
         )
-        VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::uuid[])
+        VALUES (
+            %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s,
+            %s::jsonb, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s::uuid, %s::uuid, %s
+        )
     """
     try:
         with get_db_connection(connection_pool) as conn:
@@ -618,6 +697,15 @@ def record_usage_event_sync(
                         Json(stage_timings_ms) if stage_timings_ms is not None else None,
                         bool(cache_hit),
                         valid_queried_ids or None,
+                        safe_query_preview,
+                        safe_response_preview,
+                        bool(abstained),
+                        bool(guardrail_blocked),
+                        safe_abstention_reason or None,
+                        safe_error_code or None,
+                        valid_session_id,
+                        valid_user_id,
+                        max(0, int(citations_count)),
                     ),
                 )
             conn.commit()
@@ -640,6 +728,15 @@ async def record_usage_event(
     stage_timings_ms: Optional[Dict[str, int]] = None,
     cache_hit: bool = False,
     queried_kb_ids: Optional[List[str]] = None,
+    query_preview: Optional[str] = None,
+    response_preview: Optional[str] = None,
+    abstained: bool = False,
+    guardrail_blocked: bool = False,
+    abstention_reason: Optional[str] = None,
+    error_code: Optional[str] = None,
+    session_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    citations_count: int = 0,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
     """Async wrapper around record_usage_event_sync."""
@@ -658,5 +755,14 @@ async def record_usage_event(
         stage_timings_ms=stage_timings_ms,
         cache_hit=cache_hit,
         queried_kb_ids=queried_kb_ids,
+        query_preview=query_preview,
+        response_preview=response_preview,
+        abstained=abstained,
+        guardrail_blocked=guardrail_blocked,
+        abstention_reason=abstention_reason,
+        error_code=error_code,
+        session_id=session_id,
+        user_id=user_id,
+        citations_count=citations_count,
         connection_pool=connection_pool,
     )

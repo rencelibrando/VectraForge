@@ -6,18 +6,26 @@ import dotenv from 'dotenv';
 import { setupProxies } from './src/routes/proxy.js';
 import adminBackupRoutes from './src/routes/adminBackups.js';
 import adminRuntimeRoutes from './src/routes/adminRuntime.js';
+import alertRoutes from './src/routes/alerts.js';
 import analyticsRoutes from './src/routes/analytics.js';
 import apiKeyRoutes from './src/routes/apiKeys.js';
 import auditLogRoutes from './src/routes/auditLogs.js';
+import blueprintRoutes from './src/routes/blueprints.js';
 import documentRoutes, { documentPreviewRouter } from './src/routes/documents.js';
+import documentsHubRoutes from './src/routes/documentsHub.js';
 import evaluationRoutes from './src/routes/evaluations.js';
+import evaluationsHubRoutes from './src/routes/evaluationsHub.js';
+import jobsRoutes from './src/routes/jobs.js';
+import kbVersionRoutes from './src/routes/kbVersions.js';
 import knowledgeBaseRoutes from './src/routes/knowledgeBases.js';
 import llmConnectionRoutes from './src/routes/llmConnections.js';
 import modelRoutes from './src/routes/models.js';
 import profileRoutes from './src/routes/profiles.js';
 import sessionRoutes from './src/routes/sessions.js';
 import systemRoutes from './src/routes/system.js';
+import tracesRoutes from './src/routes/traces.js';
 import v1Routes from './src/routes/v1.js';
+import webhookRoutes from './src/routes/webhooks.js';
 import workspaceRoutes from './src/routes/workspaces.js';
 import { startBackupScheduler, stopBackupScheduler } from './src/services/backups/backupRunner.js';
 import { closeDbPool } from './src/services/db.js';
@@ -90,6 +98,8 @@ app.use((req, res, next) => {
           pathname === '/api/system/heartbeat' ||
           pathname === '/api/system/offline' ||
           pathname === '/api/system/queue' ||
+          pathname === '/api/jobs/summary' ||
+          /^\/api\/workspaces\/[0-9a-f-]+\/presence$/i.test(pathname) ||
           pathname === '/health' ||
           pathname === '/') &&
           status < 400))
@@ -159,12 +169,20 @@ setupProxies(app);
 app.use('/api/workspaces/:workspaceId/audit-logs', auditLogRoutes);
 app.use('/api/workspaces', workspaceRoutes);
 app.use('/api/kbs', knowledgeBaseRoutes);
+app.use('/api/kbs/:kbId/versions', kbVersionRoutes);
 app.use('/api/kbs/:kbId/documents', documentRoutes);
 app.use('/api/kbs/:kbId', evaluationRoutes);
+app.use('/api/blueprints', blueprintRoutes);
+app.use('/api/webhooks', webhookRoutes);
+app.use('/api/alerts', alertRoutes);
 app.use('/api/models', modelRoutes);
 app.use('/api/llm-connections', llmConnectionRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/analytics', analyticsRoutes);
+app.use('/api/jobs', jobsRoutes);
+app.use('/api/traces', tracesRoutes);
+app.use('/api/evaluations', evaluationsHubRoutes);
+app.use('/api/documents', documentsHubRoutes);
 app.use('/api/documents', documentPreviewRouter);
 app.use('/api/profiles', profileRoutes);
 app.use('/api/sessions', sessionRoutes);
