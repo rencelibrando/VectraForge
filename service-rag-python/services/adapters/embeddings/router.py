@@ -319,6 +319,18 @@ class EmbeddingRouter(BaseEmbedder):
                 )
         return evicted_count
 
+    async def evict_local_model(self, model_name: str) -> bool:
+        """Evict a single cached local embedding model from memory if loaded."""
+        clean = (model_name or "").strip()
+        if not clean:
+            return False
+        async with self._cache_lock:
+            removed = self._cache.pop(clean, None) is not None
+        if removed:
+            self._query_cache.clear()
+            logger.info("Evicted local embedding model '%s' from memory cache", clean)
+        return removed
+
     async def aclose(self) -> None:
         """Close the owned HTTP client and release cached local model references."""
         if self._owns_http and not self._http.is_closed:

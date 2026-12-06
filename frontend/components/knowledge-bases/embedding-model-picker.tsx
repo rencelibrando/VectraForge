@@ -5,8 +5,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
+  CloudDownload,
   Cpu,
   Globe,
+  HardDrive,
   Search,
   Server,
   ShieldAlert,
@@ -179,6 +181,25 @@ export function EmbeddingModelPicker({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {model.deployment_type === "local" &&
+                      typeof model.is_downloaded === "boolean" &&
+                      (model.is_downloaded ? (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] h-5 px-1.5 bg-green-soft text-green border-green/30"
+                        >
+                          <HardDrive className="w-3 h-3 mr-1" aria-hidden="true" />
+                          Downloaded
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] h-5 px-1.5 bg-muted text-muted-foreground border-border"
+                        >
+                          <CloudDownload className="w-3 h-3 mr-1" aria-hidden="true" />
+                          Not Downloaded
+                        </Badge>
+                      ))}
                     {model.is_ready ? (
                       <Badge
                         variant="outline"

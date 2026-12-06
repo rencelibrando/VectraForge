@@ -336,6 +336,8 @@ class RuntimeConfigManager:
                     vector_store=getattr(state_obj, "vector_store", None),
                     embedder=getattr(state_obj, "embedder", None),
                     embedding_registry=getattr(state_obj, "embedding_catalog", None),
+                    reranker_registry=getattr(state_obj, "reranker_registry", None),
+                    llm_factory=getattr(state_obj, "llm_factory", None),
                     max_concurrent=int(eff["ingestion_max_concurrent"]),
                     max_chunks_per_document=int(eff["default_max_chunks_per_document"]),
                     max_ocr_pages=int(eff["default_max_ocr_pages"]),

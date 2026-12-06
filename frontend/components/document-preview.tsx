@@ -5,7 +5,12 @@ import { AlertCircle, Download, FileText, Loader2, RefreshCw } from "lucide-reac
 import { Button } from "@/components/ui/button";
 import { apiFetch, apiFetchRaw } from "@/lib/api-client";
 import { sanitizePreviewHtml } from "@/lib/sanitize-html";
-import { apiUrl } from "@/lib/config";
+import {
+  classifyPreviewKind,
+  getFilePreviewUrl,
+  getPreviewTokenEndpoint,
+  resolveSignedPreviewUrl,
+} from "@/lib/document-preview-utils";
 import type { KBDocument, KBDocumentStatus } from "@/types/rag-contracts";
 
 export type DocumentStatus =
@@ -20,6 +25,7 @@ export interface UserDocument {
   kb_id?: string;
   workspace_id?: string;
   filename: string;
+  mime_type?: string | null;
   file_url?: string;
   status: DocumentStatus;
   progress?: number;
@@ -36,31 +42,11 @@ export type PreviewableDocument = Pick<
   "id" | "kb_id" | "workspace_id" | "filename" | "mime_type" | "file_url"
 > & { extracted_text?: string };
 
+export { getFilePreviewUrl };
+
 export function formatDocDisplayName(text?: string): string {
   if (!text) return "Untitled Document";
   return text.replace(/\.txt$/i, "");
-}
-
-export function getFilePreviewUrl(
-  doc: Pick<UserDocument, "id" | "kb_id" | "file_url"> | null | undefined
-): string {
-  if (!doc) return "";
-  if (doc.kb_id && doc.id) {
-    return `/api/kbs/${encodeURIComponent(doc.kb_id)}/documents/${encodeURIComponent(doc.id)}/file`;
-  }
-  if (doc.id) {
-    return `/api/documents/${encodeURIComponent(doc.id)}/file`;
-  }
-  return doc.file_url || "";
-}
-
-function getPreviewTokenEndpoint(
-  doc: Pick<UserDocument, "id" | "kb_id">
-): string {
-  if (doc.kb_id) {
-    return `/api/kbs/${encodeURIComponent(doc.kb_id)}/documents/${encodeURIComponent(doc.id)}/preview-token`;
-  }
-  return `/api/documents/${encodeURIComponent(doc.id)}/preview-token`;
 }
 
 async function downloadAuthenticatedFile(
@@ -316,10 +302,14 @@ export function DocumentPreview({
     file_url: doc.file_url,
   });
 
-  const isImage = Boolean(filename.match(/\.(jpeg|jpg|png|webp)$/i));
-  const isDocx = Boolean(filename.match(/\.docx$/i));
-  const isTextLike = Boolean(filename.match(/\.(txt|md|csv|json|html)$/i));
-  const isPdf = Boolean(filename.match(/\.pdf$/i));
+  const previewKind = classifyPreviewKind({
+    filename,
+    mime_type: "mime_type" in doc ? doc.mime_type : null,
+  });
+  const isImage = previewKind === "image";
+  const isDocx = previewKind === "docx";
+  const isTextLike = previewKind === "text";
+  const isPdf = previewKind === "pdf";
   const needsSignedUrl = isImage || isPdf;
 
   const [signedUrl, setSignedUrl] = useState<string | null>(null);
@@ -345,8 +335,7 @@ export function DocumentPreview({
           workspaceId: effectiveWorkspaceId || undefined,
         });
         if (!cancelled) {
-          const resolved = res.url.startsWith("http") ? res.url : apiUrl(res.url);
-          setSignedUrl(resolved);
+          setSignedUrl(resolveSignedPreviewUrl(res.url));
           setTokenError(null);
           setTokenLoadedKey(tokenReqKey);
         }

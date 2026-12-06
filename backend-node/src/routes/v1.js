@@ -17,7 +17,12 @@ import {
   requireApiKeyScope,
 } from '../middleware/apiKeyAuth.js';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { dbPool } from '../services/db.js';
+import {
+  bulkDocumentAction,
+  updateDocumentMetadata,
+} from '../services/documentLifecycleService.js';
 import {
   deleteKbDocument,
   documentUploadMiddleware,
@@ -27,9 +32,15 @@ import {
   unlinkTempFiles,
 } from '../services/documentService.js';
 import { listWorkspaceEmbeddingModels } from '../services/embeddingCatalog.js';
+import {
+  resolveTargetKbIds,
+  validateAclGroups,
+  validateMetadataFilterDsl,
+} from '../utils/metadataFilterDsl.js';
 import { ragFetch } from '../utils/ragClient.js';
 import {
   assertKbInWorkspace,
+  assertKbsInWorkspace,
   assertOptionalChatConnection,
   forwardUpstreamError,
   pipeSseResponse,
@@ -164,6 +175,19 @@ router.post(
         includeInternalFileUrl: false,
       });
 
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'document.uploaded',
+        resourceType: 'document',
+        resourceId: results.length === 1 ? results[0]?.id || results[0]?.document_id || kb.id : kb.id,
+        summary: `Uploaded ${results.length} document(s) via /v1 API into ${kb.name}`,
+        diffMetadata: {
+          kb_id: kb.id,
+          filenames: results.map((r) => r.filename),
+        },
+      });
+
       if (uploadedFiles.length === 1 && !(req.files && req.files.files && !req.files.file)) {
         const single = results[0];
         return res.status(single.deduplicated ? 200 : 202).json(single);
@@ -209,6 +233,8 @@ router.get(
         progress: doc.progress,
         chunk_count: doc.chunk_count,
         token_count: doc.token_count,
+        detected_language: doc.detected_language,
+        quality_metrics: doc.quality_metrics,
         error_message: doc.error_message,
         metadata: doc.metadata,
         warnings: doc.warnings,
@@ -216,6 +242,50 @@ router.get(
         updated_at: doc.updated_at,
         document: doc,
       });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+// PATCH /v1/kbs/:kbId/documents/:documentId/metadata — Zero-re-embedding metadata update
+router.patch(
+  '/kbs/:kbId/documents/:documentId/metadata',
+  requireApiKeyScope('documents:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const out = await updateDocumentMetadata({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        docId: req.params.documentId,
+        patch: req.body,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+// POST /v1/kbs/:kbId/documents/bulk — Bulk retry, delete, archive, activate, or tag documents
+router.post(
+  '/kbs/:kbId/documents/bulk',
+  requireApiKeyScope('documents:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const out = await bulkDocumentAction({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        documentIds: body.document_ids,
+        action: body.action,
+        tags: body.tags,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
     } catch (err) {
       return next(err);
     }
@@ -233,6 +303,15 @@ router.delete(
         workspaceId: req.workspaceId,
         kbId: req.params.kbId,
         docId: req.params.documentId,
+      });
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'document.deleted',
+        resourceType: 'document',
+        resourceId: result.id,
+        summary: `Deleted document ${result.id} via /v1 API`,
+        diffMetadata: { kb_id: req.params.kbId, document_id: result.id },
       });
       return res.json(result);
     } catch (err) {
@@ -260,12 +339,8 @@ router.post(
       if (!query) {
         return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
       }
-      if (body.metadata_filter !== undefined && body.metadata_filter !== null && !isPlainObject(body.metadata_filter)) {
-        return res.status(400).json({
-          error: 'metadata_filter must be a JSON object.',
-          code: 'INVALID_METADATA_FILTER',
-        });
-      }
+      const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+      const validatedAcl = validateAclGroups(body.acl_groups);
 
       await assertKbInWorkspace(req.workspaceId, kbId);
 
@@ -274,6 +349,9 @@ router.post(
         kb_id: kbId,
         api_key_id: req.apiKey.id,
         query,
+        metadata_filter: validatedFilter,
+        acl_groups: validatedAcl,
+        bypass_cache: Boolean(body.bypass_cache),
       };
       if (body.top_k !== undefined) forwardBody.top_k = body.top_k;
       if (body.min_similarity !== undefined) forwardBody.min_similarity = body.min_similarity;
@@ -281,7 +359,6 @@ router.post(
       if (body.fts_weight !== undefined) forwardBody.fts_weight = body.fts_weight;
       if (body.rrf_k !== undefined) forwardBody.rrf_k = body.rrf_k;
       if (body.reranker !== undefined) forwardBody.reranker = body.reranker;
-      if (body.metadata_filter !== undefined) forwardBody.metadata_filter = body.metadata_filter;
 
       const upstream = await ragFetch('/retrieve', {
         method: 'POST',
@@ -345,12 +422,8 @@ router.post(
       if (!query) {
         return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
       }
-      if (body.metadata_filter !== undefined && body.metadata_filter !== null && !isPlainObject(body.metadata_filter)) {
-        return res.status(400).json({
-          error: 'metadata_filter must be a JSON object.',
-          code: 'INVALID_METADATA_FILTER',
-        });
-      }
+      const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+      const validatedAcl = validateAclGroups(body.acl_groups);
       if (body.history !== undefined && !Array.isArray(body.history)) {
         return res.status(400).json({
           error: 'history must be an array of { role, content } turns.',
@@ -394,7 +467,9 @@ router.post(
         llm_connection_id: llmConnectionId,
         stream: wantsStream,
         include_citations: includeCitations,
-        metadata_filter: body.metadata_filter ?? null,
+        metadata_filter: validatedFilter,
+        acl_groups: validatedAcl,
+        bypass_cache: Boolean(body.bypass_cache),
         history: Array.isArray(body.history) ? body.history : [],
       };
 
@@ -439,5 +514,210 @@ router.post(
     }
   }
 );
+
+export function assertApiKeyAllowsEveryKb(apiKey, kbIds) {
+  const allowed = apiKey?.allowed_kb_ids;
+  if (!Array.isArray(allowed)) return;
+  for (const id of kbIds) {
+    if (!allowed.includes(id)) {
+      throw createHttpError(
+        403,
+        `This API key is not authorized to access Knowledge Base '${id}'.`,
+        'KB_ACCESS_DENIED'
+      );
+    }
+  }
+}
+
+// POST /v1/retrieve — Single or Federated Multi-KB Retrieval
+router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) => {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on('close', onClose);
+
+  try {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    if (!query) {
+      return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
+    }
+    const targetKbIds = resolveTargetKbIds(body);
+    assertApiKeyAllowsEveryKb(req.apiKey, targetKbIds);
+
+    const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+    const validatedAcl = validateAclGroups(body.acl_groups);
+
+    await assertKbsInWorkspace(req.workspaceId, targetKbIds);
+
+    const isMulti = targetKbIds.length > 1;
+    const forwardBody = isMulti
+      ? {
+          workspace_id: req.workspaceId,
+          kb_ids: targetKbIds,
+          query,
+          top_k: body.top_k ?? undefined,
+          metadata_filter: validatedFilter,
+          acl_groups: validatedAcl,
+          bypass_cache: Boolean(body.bypass_cache),
+        }
+      : {
+          workspace_id: req.workspaceId,
+          kb_id: targetKbIds[0],
+          api_key_id: req.apiKey.id,
+          query,
+          top_k: body.top_k ?? undefined,
+          min_similarity: body.min_similarity ?? undefined,
+          vector_weight: body.vector_weight ?? undefined,
+          fts_weight: body.fts_weight ?? undefined,
+          rrf_k: body.rrf_k ?? undefined,
+          reranker: body.reranker ?? undefined,
+          metadata_filter: validatedFilter,
+          acl_groups: validatedAcl,
+          bypass_cache: Boolean(body.bypass_cache),
+        };
+
+    const upstream = await ragFetch(isMulti ? '/retrieve/multi' : '/retrieve', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-workspace-id': req.workspaceId,
+        'x-kb-id': targetKbIds[0],
+        'x-api-key-id': req.apiKey.id,
+      },
+      body: JSON.stringify(forwardBody),
+      signal: controller.signal,
+      timeoutMs: 30000,
+      requestId: req.requestId,
+    });
+
+    if (!upstream.ok) {
+      return await forwardUpstreamError(upstream, res);
+    }
+    const data = await upstream.json();
+    return res.json(data);
+  } catch (err) {
+    if (err?.name === 'AbortError' || res.writableEnded) return;
+    if (err?.status) return next(err);
+    console.error('[v1 Federated Retrieve Error]:', err.message);
+    return res.status(503).json({
+      error: 'The VectraForge RAG engine is currently unavailable. Please try again shortly.',
+      code: 'RAG_SERVICE_UNAVAILABLE',
+    });
+  } finally {
+    res.off('close', onClose);
+  }
+});
+
+// POST /v1/chat — Single or Federated Multi-KB Chat (SSE default or JSON stream:false)
+router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on('close', onClose);
+
+  try {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const llmConnectionId =
+      typeof body.llm_connection_id === 'string' && body.llm_connection_id.trim()
+        ? body.llm_connection_id.trim()
+        : null;
+    if (!query) {
+      return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
+    }
+    if (body.history !== undefined && !Array.isArray(body.history)) {
+      return res.status(400).json({
+        error: 'history must be an array of { role, content } turns.',
+        code: 'INVALID_HISTORY',
+      });
+    }
+
+    const targetKbIds = resolveTargetKbIds(body);
+    assertApiKeyAllowsEveryKb(req.apiKey, targetKbIds);
+
+    const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+    const validatedAcl = validateAclGroups(body.acl_groups);
+
+    await Promise.all([
+      assertKbsInWorkspace(req.workspaceId, targetKbIds),
+      assertOptionalChatConnection(req.workspaceId, llmConnectionId),
+    ]);
+
+    const leadKbId = targetKbIds[0];
+    const scopedSessionId = await ensureScopedApiSession({
+      workspaceId: req.workspaceId,
+      kbId: leadKbId,
+      sessionId: body.session_id,
+      llmConnectionId,
+      queryPreview: query,
+    });
+
+    const isMulti = targetKbIds.length > 1;
+    const wantsStream = body.stream !== false;
+    const includeCitations = body.include_citations !== false;
+
+    const forwardHeaders = {
+      'Content-Type': 'application/json',
+      'x-workspace-id': req.workspaceId,
+      'x-kb-id': leadKbId,
+      'x-api-key-id': req.apiKey.id,
+      'x-cancel-on-disconnect': 'true',
+    };
+    if (llmConnectionId) forwardHeaders['x-llm-connection-id'] = llmConnectionId;
+
+    const forwardBody = {
+      workspace_id: req.workspaceId,
+      ...(isMulti ? { kb_ids: targetKbIds } : { kb_id: leadKbId }),
+      api_key_id: req.apiKey.id,
+      query,
+      session_id: scopedSessionId,
+      llm_connection_id: llmConnectionId,
+      stream: wantsStream,
+      include_citations: includeCitations,
+      metadata_filter: validatedFilter,
+      acl_groups: validatedAcl,
+      bypass_cache: Boolean(body.bypass_cache),
+      history: Array.isArray(body.history) ? body.history : [],
+    };
+
+    const upstream = await ragFetch(isMulti ? '/chat/multi' : '/chat', {
+      method: 'POST',
+      headers: forwardHeaders,
+      body: JSON.stringify(forwardBody),
+      signal: controller.signal,
+      timeoutMs: 300000,
+      requestId: req.requestId,
+    });
+
+    if (!upstream.ok) {
+      return await forwardUpstreamError(upstream, res);
+    }
+
+    const contentType = upstream.headers.get('content-type') || '';
+    if (wantsStream && contentType.includes('text/event-stream')) {
+      await pipeSseResponse(upstream, req, res);
+      return;
+    }
+
+    const data = await upstream.json();
+    return res.status(upstream.status).json(data);
+  } catch (err) {
+    if (err?.name === 'AbortError' || res.writableEnded) return;
+    if (err?.status) return next(err);
+    console.error('[v1 Federated Chat Error]:', err.message);
+    if (!res.headersSent) {
+      return res.status(503).json({
+        error: 'The VectraForge RAG engine is currently unavailable. Please try again shortly.',
+        code: 'RAG_SERVICE_UNAVAILABLE',
+      });
+    }
+    if (!res.writableEnded) res.end();
+  } finally {
+    res.off('close', onClose);
+  }
+});
 
 export default router;

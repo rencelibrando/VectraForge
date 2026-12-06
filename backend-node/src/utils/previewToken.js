@@ -87,3 +87,60 @@ export function verifyPreviewToken(token, expectedDocId) {
     return { valid: false, reason: 'INVALID_PAYLOAD' };
   }
 }
+
+function parseExplicitFrameAncestors(allowedOriginsRaw) {
+  if (!allowedOriginsRaw || typeof allowedOriginsRaw !== 'string') return [];
+  const valid = new Set();
+  for (const part of allowedOriginsRaw.split(',')) {
+    const candidate = part.trim();
+    if (!candidate || candidate === '*') continue;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        valid.add(parsed.origin);
+      }
+    } catch (_) {
+      // Ignore invalid origin entries
+    }
+  }
+  return Array.from(valid);
+}
+
+/**
+ * Computes framing headers so authorized inline PDF/image previews can embed inside
+ * configured frontend origins without permitting wildcard third-party clickjacking.
+ */
+export function buildDocumentPreviewFramePolicy({ allowedOriginsRaw = '', isDownload = false } = {}) {
+  const allowedOrigins = parseExplicitFrameAncestors(allowedOriginsRaw);
+  if (!isDownload && allowedOrigins.length > 0) {
+    return {
+      removeXFrameOptions: true,
+      xFrameOptions: null,
+      contentSecurityPolicy: `frame-ancestors 'self' ${allowedOrigins.join(' ')}`,
+    };
+  }
+  return {
+    removeXFrameOptions: false,
+    xFrameOptions: 'SAMEORIGIN',
+    contentSecurityPolicy: "frame-ancestors 'self'",
+  };
+}
+
+export function applyDocumentPreviewFrameHeaders(res, { isDownload = false } = {}) {
+  const allowedOriginsRaw = [
+    process.env.ALLOWED_ORIGINS,
+    process.env.FRONTEND_URL,
+    process.env.APP_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+  ]
+    .filter(Boolean)
+    .join(',');
+  const policy = buildDocumentPreviewFramePolicy({ allowedOriginsRaw, isDownload });
+  if (policy.removeXFrameOptions) {
+    res.removeHeader('X-Frame-Options');
+  } else if (policy.xFrameOptions) {
+    res.setHeader('X-Frame-Options', policy.xFrameOptions);
+  }
+  res.setHeader('Content-Security-Policy', policy.contentSecurityPolicy);
+  return policy;
+}

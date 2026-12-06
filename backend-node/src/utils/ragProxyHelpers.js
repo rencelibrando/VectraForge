@@ -38,6 +38,40 @@ export async function assertKbInWorkspace(workspaceId, kbId) {
 }
 
 /**
+ * Verify that all requested KB UUIDs belong to `workspaceId`.
+ *
+ * @param {string} workspaceId
+ * @param {string[]} kbIds
+ */
+export async function assertKbsInWorkspace(workspaceId, kbIds) {
+  if (!Array.isArray(kbIds) || kbIds.length === 0) {
+    const err = new Error('At least one Knowledge Base ID is required.');
+    err.status = 400;
+    err.code = 'INVALID_KB_ID';
+    throw err;
+  }
+  for (const id of kbIds) {
+    if (!isValidUuid(id)) {
+      const err = new Error(`Invalid KB UUID '${id}'.`);
+      err.status = 400;
+      err.code = 'INVALID_KB_ID';
+      throw err;
+    }
+  }
+  const { rows } = await dbPool.query(
+    `SELECT id FROM public.knowledge_bases
+      WHERE workspace_id = $1::uuid AND id = ANY($2::uuid[])`,
+    [workspaceId, kbIds]
+  );
+  if (rows.length !== kbIds.length) {
+    const err = new Error('One or more requested Knowledge Bases were not found in this workspace.');
+    err.status = 404;
+    err.code = 'KB_NOT_FOUND';
+    throw err;
+  }
+}
+
+/**
  * Verify that an optional `llmConnectionId` belongs to `workspaceId` with purpose `'chat'`.
  *
  * @param {string} workspaceId

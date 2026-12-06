@@ -72,8 +72,19 @@ ALLOW_TRUST_REMOTE_CODE_MODELS = (
 )
 ENABLE_INGESTION_WORKER = os.getenv("ENABLE_INGESTION_WORKER", "true").strip().lower() == "true"
 INGESTION_MAX_CONCURRENT = int(os.getenv("INGESTION_MAX_CONCURRENT", "2"))
+INGESTION_UPSERT_WINDOW_SIZE = max(
+    50, min(1000, int(os.getenv("INGESTION_UPSERT_WINDOW_SIZE", "250")))
+)
+EMBED_CLOUD_MAX_CONCURRENT = max(
+    1, min(6, int(os.getenv("EMBED_CLOUD_MAX_CONCURRENT", "3")))
+)
+CONTEXTUAL_ENRICH_MAX_CONCURRENT = max(
+    1, min(8, int(os.getenv("CONTEXTUAL_ENRICH_MAX_CONCURRENT", "3")))
+)
 MAX_CHUNKS_PER_DOCUMENT = int(os.getenv("MAX_CHUNKS_PER_DOCUMENT", "2000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "50"))
+MAX_EVAL_CASES_PER_RUN = max(1, min(1000, int(os.getenv("MAX_EVAL_CASES_PER_RUN", "200"))))
+EVAL_CASE_CONCURRENCY = max(1, min(8, int(os.getenv("EVAL_CASE_CONCURRENCY", "2"))))
 
 # OCR Engine Configuration (Phase 6: Pluggable PaddleOCR ONNX / Native)
 OCR_ENGINE = os.getenv("OCR_ENGINE", "paddleocr_onnx").strip().lower()

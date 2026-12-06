@@ -14,6 +14,7 @@ import {
   requirePlatformOwner,
 } from '../middleware/platformOwnerAuth.js';
 import { dbPool } from '../services/db.js';
+import { invalidateEmbeddingCatalogCache } from '../services/embeddingCatalog.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { ragFetch } from '../utils/ragClient.js';
 
@@ -373,6 +374,7 @@ router.patch(
         values
       );
       const updatedRow = rows[0];
+      invalidateEmbeddingCatalogCache();
 
       await recordPlatformAuditLog({
         userId: req.user.id,
@@ -427,6 +429,7 @@ router.post(
         [req.user.id]
       );
       const resetRow = rows[0];
+      invalidateEmbeddingCatalogCache();
 
       let liveSettings = null;
       let liveApplied = false;

@@ -109,6 +109,7 @@ export default function ModelsPage() {
     null
   );
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [isPlatformOwner, setIsPlatformOwner] = useState(false);
 
   const [search, setSearch] = useState("");
   const [purposeFilter, setPurposeFilter] = useState<"all" | LLMConnectionPurpose>("all");
@@ -132,17 +133,21 @@ export default function ModelsPage() {
     setConnectionsError(null);
 
     try {
-      const [connRes, embRes] = await Promise.all([
+      const [connRes, embRes, adminRes] = await Promise.all([
         apiFetch<{ connections: LLMConnection[] }>("/api/llm-connections", {
           workspaceId: activeWorkspaceId,
         }),
         apiFetch<EmbeddingModelsCatalogResponse>("/api/models/embeddings", {
           workspaceId: activeWorkspaceId,
         }),
+        apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
+          skipWorkspace: true,
+        }).catch(() => ({ is_platform_owner: false })),
       ]);
       setConnections(Array.isArray(connRes?.connections) ? connRes.connections : []);
       setCatalogModels(Array.isArray(embRes?.models) ? embRes.models : []);
       setCatalogRuntime(embRes?.runtime || null);
+      setIsPlatformOwner(Boolean(adminRes?.is_platform_owner));
     } catch (err) {
       setConnectionsError(
         err instanceof Error ? err.message : "Failed to load model connections."
@@ -640,6 +645,8 @@ export default function ModelsPage() {
             runtime={catalogRuntime}
             loading={loadingCatalog}
             canEdit={canEdit}
+            isPlatformOwner={isPlatformOwner}
+            onModelDownloaded={loadData}
           />
         </TabsContent>
       </Tabs>

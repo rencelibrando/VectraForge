@@ -701,6 +701,105 @@ export function DashboardAnalyticsSection({
               )}
             </ChartCard>
           </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <ChartCard
+              title="Semantic Cache Efficiency"
+              description="Cached retrieval & chat answers served without re-running LLM inference"
+              icon={<Database className="w-4 h-4 text-primary" />}
+              ariaLabel="Semantic cache hit rate summary"
+            >
+              <div className="space-y-3 flex-1 flex flex-col justify-center">
+                <div className="rounded-xl border border-border/70 bg-muted/25 px-3.5 py-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] text-muted-foreground">Cache Hit Rate</p>
+                    <p className="text-2xl font-bold text-foreground tabular-nums">
+                      {data.summary.cache_hit_rate !== null &&
+                      data.summary.cache_hit_rate !== undefined
+                        ? `${data.summary.cache_hit_rate}%`
+                        : "-"}
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="bg-green-soft text-green border-green/30 font-mono text-[11px]">
+                    {(data.summary.cache_hits ?? 0).toLocaleString()} hits
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Out of {data.summary.total_queries.toLocaleString()} total queries in the selected window.
+                </p>
+                <div className="pt-2 border-t border-border/70 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-muted-foreground">Document Freshness</span>
+                  <div className="flex items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={
+                        (data.summary.expired_documents ?? 0) > 0
+                          ? "bg-destructive-soft text-destructive border-destructive/30 text-[10px]"
+                          : "text-[10px]"
+                      }
+                    >
+                      {(data.summary.expired_documents ?? 0).toLocaleString()} expired
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className={
+                        (data.summary.expiring_soon_documents ?? 0) > 0
+                          ? "bg-gold-soft text-gold border-gold/30 text-[10px]"
+                          : "text-[10px]"
+                      }
+                    >
+                      {(data.summary.expiring_soon_documents ?? 0).toLocaleString()} expiring soon
+                    </Badge>
+                  </div>
+                </div>
+              </div>
+            </ChartCard>
+
+            <ChartCard
+              title="Stage Latency Breakdown"
+              description="Per-stage p50 and p95 latency across traced RAG executions"
+              icon={<BarChart3 className="w-4 h-4 text-primary" />}
+              ariaLabel="Pipeline stage latency breakdown"
+              className="lg:col-span-2"
+            >
+              {!data.stage_latency_breakdown || data.stage_latency_breakdown.length === 0 ? (
+                <ChartEmptyState
+                  icon={<BarChart3 className="w-7 h-7" />}
+                  title="No stage timings captured yet"
+                  description="Run retrieval or chat queries to inspect stage-by-stage embed, search, rerank, and streaming latency percentiles."
+                  actionLabel="Open Playground"
+                  onAction={() => router.push("/playground")}
+                  compact
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {data.stage_latency_breakdown.slice(0, 8).map((item) => {
+                    const maxP95 = Math.max(
+                      1,
+                      ...(data.stage_latency_breakdown || []).map((s) => s.p95_ms)
+                    );
+                    const pct = Math.min(100, Math.max(4, Math.round((item.p95_ms / maxP95) * 100)));
+                    return (
+                      <div key={item.stage} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono text-[11px] text-foreground">{item.stage}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            p50 {item.p50_ms}ms &middot; p95 {item.p95_ms}ms ({item.sample_count} samples)
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-primary/80 transition-[width]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </ChartCard>
+          </div>
         </div>
       )}
     </section>

@@ -19,6 +19,7 @@ from schemas.contracts import (
     ContextState,
     ErrorStreamEvent,
     JobStreamEvent,
+    MultiKbChatRequest,
     RagAnalytics,
     RagStreamEvent,
 )
@@ -26,13 +27,24 @@ from services import memory as session_memory
 from services.adapters.embeddings.router import EmbeddingRouter
 from services.adapters.pgvector_store import PgVectorStore
 from services.adapters.rerankers import default_reranker_registry
+from services.metadata_filter_dsl import (
+    MetadataFilterError,
+    normalize_and_validate_filter,
+    validate_acl_groups,
+)
 from services.pipeline import (
+    FederatedRetrievalCoordinator,
     PipelineInputError,
     PipelineRuntime,
     build_chat_pipeline,
 )
 from services.ports.llm import LLMProviderError
-from services.rag_context_loader import ResolvedRagContext, load_rag_context, record_usage_event
+from services.rag_context_loader import (
+    ResolvedRagContext,
+    load_multi_kb_contexts,
+    load_rag_context,
+    record_usage_event,
+)
 from services.stream_jobs import StreamJob, stream_jobs
 
 logger = logging.getLogger(__name__)
@@ -62,6 +74,8 @@ class ChatRequest(BaseModel):
     stream: bool = True
     include_citations: bool = True
     metadata_filter: Optional[Dict[str, Any]] = None
+    acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
+    bypass_cache: bool = False
     history: List[ChatHistoryTurn] = Field(default_factory=list)
     api_key_id: Optional[str] = None
 
@@ -91,6 +105,13 @@ def _build_analytics(state: ContextState) -> RagAnalytics:
         pii_redacted=bool(state.redacted_entities),
         abstained=state.abstained,
         abstention_reason=state.abstention_reason,
+        stage_timings_ms=dict(state.stage_timings_ms or {}),
+        cache_hit=bool(state.cache_hit),
+        rewritten_query=state.rewritten_query,
+        expanded_queries=list(state.expanded_queries or []),
+        queried_kb_ids=list(state.queried_kb_ids or ([state.kb_id] if state.kb_id else [])),
+        queue_wait_ms=state.queue_wait_ms,
+        ttft_ms=state.ttft_ms,
     )
 
 
@@ -100,8 +121,10 @@ def _build_initial_state(
     workspace_id: str,
     kb_id: str,
     ctx: ResolvedRagContext,
+    acl_groups: Optional[List[str]] = None,
 ) -> ContextState:
     kb = ctx.kb
+    r_cfg = dict(kb.get("retrieval_config") or {})
     return ContextState(
         workspace_id=workspace_id,
         kb_id=kb_id,
@@ -117,12 +140,16 @@ def _build_initial_state(
         mode="chat",
         query=payload.query,
         metadata_filter=payload.metadata_filter,
+        acl_groups=acl_groups,
+        bypass_cache=bool(payload.bypass_cache),
+        exclude_expired_documents=bool(r_cfg.get("exclude_expired_documents", True)),
         system_prompt=str(kb.get("system_prompt") or ""),
-        retrieval_config=dict(kb.get("retrieval_config") or {}),
+        retrieval_config=r_cfg,
         prompt_config=dict(kb.get("prompt_config") or {}),
         generation_config=dict(kb.get("generation_config") or {}),
         guardrail_config=dict(kb.get("guardrail_config") or {}),
         include_citations=payload.include_citations,
+        queried_kb_ids=[kb_id],
     )
 
 
@@ -134,9 +161,11 @@ def _build_runtime(
     user_id: str,
     user_name: str,
     user_email: str,
+    acl_groups: Optional[List[str]] = None,
     emit: Any = None,
 ) -> PipelineRuntime:
     vector_store = getattr(request.app.state, "vector_store", None) or PgVectorStore()
+    semantic_cache = getattr(request.app.state, "semantic_cache", None)
     embedder = getattr(request.app.state, "embedder", None) or EmbeddingRouter()
     reranker_registry = (
         getattr(request.app.state, "reranker_registry", None) or default_reranker_registry
@@ -170,6 +199,11 @@ def _build_runtime(
         reranker_api_key=ctx.reranker_api_key,
         reranker_model_id=ctx.reranker_model_id,
         reranker_base_url=ctx.reranker_base_url,
+        semantic_cache=semantic_cache,
+        bypass_cache=bool(payload.bypass_cache),
+        acl_groups=acl_groups,
+        queried_kb_ids=[str(ctx.kb["id"])],
+        rewrite_llm=ctx.rewrite_llm,
         primary_llm=ctx.primary_llm,
         fallback_llm=ctx.fallback_llm,
         queue_manager=queue_manager,
@@ -217,6 +251,9 @@ async def _persist_completion_side_effects(
         output_tokens=analytics.output_tokens,
         latency_ms=analytics.latency_ms,
         grounding_score=analytics.grounding_score,
+        stage_timings_ms=analytics.stage_timings_ms,
+        cache_hit=analytics.cache_hit,
+        queried_kb_ids=analytics.queried_kb_ids,
     )
 
 
@@ -307,6 +344,15 @@ async def chat_completion(
             detail={"code": "MISSING_SCOPE", "error": "workspace_id and kb_id are required."},
         )
 
+    try:
+        normalize_and_validate_filter(payload.metadata_filter)
+        validated_acl = validate_acl_groups(payload.acl_groups)
+    except MetadataFilterError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+
     embedding_registry = getattr(request.app.state, "embedding_catalog", None)
     llm_factory = getattr(request.app.state, "llm_factory", None)
 
@@ -331,6 +377,7 @@ async def chat_completion(
         workspace_id=workspace_id,
         kb_id=kb_id,
         ctx=ctx,
+        acl_groups=validated_acl,
     )
 
     if not payload.stream:
@@ -349,6 +396,7 @@ async def chat_completion(
             user_id=x_user_id,
             user_name=decoded_name,
             user_email=x_user_email,
+            acl_groups=validated_acl,
         )
         try:
             final_state = await pipeline.execute(initial_state, runtime)
@@ -414,6 +462,7 @@ async def chat_completion(
         user_id=x_user_id,
         user_name=decoded_name,
         user_email=x_user_email,
+        acl_groups=validated_acl,
         emit=emit_to_job,
     )
     job.task = asyncio.create_task(
@@ -429,6 +478,286 @@ async def chat_completion(
             api_key_id=api_key_id,
         ),
         name=f"rag-chat-{job.job_id}",
+    )
+
+    return StreamingResponse(
+        job.subscribe(after=-1),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+async def _run_multi_streaming_job(
+    *,
+    job: StreamJob,
+    coordinator: FederatedRetrievalCoordinator,
+    contexts: List[ResolvedRagContext],
+    payload: MultiKbChatRequest,
+    vector_store: Any,
+    embedder: Any,
+    reranker_registry: Any,
+    acl_groups: Optional[List[str]],
+    workspace_id: str,
+    lead_kb_id: str,
+    user_id: str,
+    user_name: str,
+    user_email: str,
+    api_key_id: Optional[str],
+    emit_to_job: Any,
+) -> None:
+    try:
+        if payload.session_id:
+            await session_memory.save_user_message(
+                workspace_id=workspace_id,
+                kb_id=lead_kb_id,
+                session_id=payload.session_id,
+                content=payload.query,
+                user_id=user_id if user_id not in ("", "anon") else None,
+            )
+
+        async def load_session_ctx(
+            ws_id: str,
+            kb_id: str,
+            sess_id: Optional[str],
+            max_turns: int,
+            uid: Optional[str],
+        ) -> tuple[List[Dict[str, str]], Optional[str]]:
+            return await session_memory.load_session_context(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                session_id=sess_id,
+                max_turns=max_turns,
+                user_id=uid,
+            )
+
+        final_state = await coordinator.execute(
+            contexts=contexts,
+            query=payload.query,
+            mode="chat",
+            vector_store=vector_store,
+            embedder=embedder,
+            reranker_registry=reranker_registry,
+            metadata_filter=payload.metadata_filter,
+            acl_groups=acl_groups,
+            include_citations=payload.include_citations,
+            session_id=payload.session_id,
+            client_history=list(payload.history or []),
+            queue_manager=queue_manager,
+            session_context_loader=load_session_ctx,
+            user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
+            emit=emit_to_job,
+        )
+        analytics = _build_analytics(final_state)
+        await job.publish_event(AnalyticsStreamEvent(data=analytics).model_dump())
+        await _persist_completion_side_effects(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            session_id=payload.session_id,
+            user_id=user_id,
+            api_key_id=api_key_id,
+            final_state=final_state,
+            analytics=analytics,
+        )
+        await job.finish("completed")
+    except asyncio.CancelledError:
+        await job.finish("cancelled")
+        raise
+    except PipelineInputError as exc:
+        await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
+        await job.finish("error")
+    except LLMProviderError as exc:
+        await job.publish_event(ErrorStreamEvent(code=exc.code, message=exc.message).model_dump())
+        await job.finish("error")
+    except KeyError as exc:
+        await job.publish_event(
+            ErrorStreamEvent(code="INVALID_RERANKER", message=str(exc)).model_dump()
+        )
+        await job.finish("error")
+    except Exception as exc:
+        logger.exception("Unhandled error in multi-KB chat stream job %s: %s", job.job_id, exc)
+        await job.publish_event(
+            ErrorStreamEvent(
+                code="INTERNAL_PIPELINE_ERROR",
+                message="The RAG pipeline encountered an unexpected error. Please try again.",
+            ).model_dump()
+        )
+        await job.finish("error")
+
+
+@router.post("/chat/multi")
+async def chat_multi_kb(
+    payload: MultiKbChatRequest,
+    request: Request,
+    x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
+    x_llm_connection_id: Optional[str] = Header(default=None, alias="x-llm-connection-id"),
+    x_user_id: str = Header(default="anon", alias="x-user-id"),
+    x_user_name: str = Header(default="", alias="x-user-name"),
+    x_user_email: str = Header(default="", alias="x-user-email"),
+    x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
+    x_cancel_on_disconnect: Optional[str] = Header(default=None, alias="x-cancel-on-disconnect"),
+) -> Any:
+    """Execute federated multi-KB chat across up to 8 KBs in SSE or JSON mode."""
+    workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
+    llm_conn_id = (payload.llm_connection_id or x_llm_connection_id or "").strip() or None
+    api_key_id = (payload.api_key_id or x_api_key_id or "").strip() or None
+    decoded_name = unquote(x_user_name) if x_user_name else ""
+
+    if not workspace_id:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "MISSING_SCOPE", "error": "workspace_id is required."},
+        )
+
+    try:
+        normalize_and_validate_filter(payload.metadata_filter)
+        validated_acl = validate_acl_groups(payload.acl_groups)
+        contexts = await load_multi_kb_contexts(
+            workspace_id=workspace_id,
+            kb_ids=payload.kb_ids,
+            llm_connection_id=llm_conn_id,
+            require_chat_llm=True,
+            embedding_registry=getattr(request.app.state, "embedding_catalog", None),
+            llm_factory=getattr(request.app.state, "llm_factory", None),
+        )
+    except MetadataFilterError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+    except PipelineInputError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+
+    lead_ctx = contexts[0]
+    lead_kb_id = str(lead_ctx.kb["id"])
+    vector_store = getattr(request.app.state, "vector_store", None) or PgVectorStore()
+    embedder = getattr(request.app.state, "embedder", None) or EmbeddingRouter()
+    reranker_registry = (
+        getattr(request.app.state, "reranker_registry", None) or default_reranker_registry
+    )
+    coordinator = FederatedRetrievalCoordinator()
+
+    if not payload.stream:
+        if payload.session_id:
+            await session_memory.save_user_message(
+                workspace_id=workspace_id,
+                kb_id=lead_kb_id,
+                session_id=payload.session_id,
+                content=payload.query,
+                user_id=x_user_id if x_user_id not in ("", "anon") else None,
+            )
+
+        async def load_session_ctx_json(
+            ws_id: str,
+            kb_id: str,
+            sess_id: Optional[str],
+            max_turns: int,
+            uid: Optional[str],
+        ) -> tuple[List[Dict[str, str]], Optional[str]]:
+            return await session_memory.load_session_context(
+                workspace_id=ws_id,
+                kb_id=kb_id,
+                session_id=sess_id,
+                max_turns=max_turns,
+                user_id=uid,
+            )
+
+        try:
+            final_state = await coordinator.execute(
+                contexts=contexts,
+                query=payload.query,
+                mode="chat",
+                vector_store=vector_store,
+                embedder=embedder,
+                reranker_registry=reranker_registry,
+                metadata_filter=payload.metadata_filter,
+                acl_groups=validated_acl,
+                include_citations=payload.include_citations,
+                session_id=payload.session_id,
+                client_history=list(payload.history or []),
+                queue_manager=queue_manager,
+                session_context_loader=load_session_ctx_json,
+                user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
+            )
+        except PipelineInputError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "error": exc.message},
+            ) from exc
+        except LLMProviderError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "error": exc.message},
+            ) from exc
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_RERANKER", "error": str(exc)},
+            ) from exc
+
+        analytics = _build_analytics(final_state)
+        await _persist_completion_side_effects(
+            workspace_id=workspace_id,
+            kb_id=lead_kb_id,
+            session_id=payload.session_id,
+            user_id=x_user_id,
+            api_key_id=api_key_id,
+            final_state=final_state,
+            analytics=analytics,
+        )
+        citation_style = str((lead_ctx.kb.get("prompt_config") or {}).get("citation_style") or "")
+        out_citations = (
+            final_state.citations
+            if payload.include_citations and citation_style.lower() != "hidden"
+            else []
+        )
+        return ChatJsonResponse(
+            answer=final_state.generated_text,
+            citations=out_citations,
+            rag_analytics=analytics,
+            session_id=payload.session_id,
+        )
+
+    is_ephemeral = not bool((payload.session_id or "").strip())
+    explicit_cancel = (x_cancel_on_disconnect or "").strip().lower() in ("1", "true", "yes")
+    cancel_on_disconnect = is_ephemeral or explicit_cancel
+    session_key = (payload.session_id or "").strip() or f"ephemeral_{uuid.uuid4().hex}"
+    job = stream_jobs.create(
+        session_key,
+        x_user_id or "anon",
+        workspace_id=workspace_id,
+        cancel_on_disconnect=cancel_on_disconnect,
+    )
+    await job.publish_event(JobStreamEvent(job_id=job.job_id).model_dump())
+
+    async def emit_to_job(event: RagStreamEvent) -> None:
+        await job.publish_event(event.model_dump())
+
+    job.task = asyncio.create_task(
+        _run_multi_streaming_job(
+            job=job,
+            coordinator=coordinator,
+            contexts=contexts,
+            payload=payload,
+            vector_store=vector_store,
+            embedder=embedder,
+            reranker_registry=reranker_registry,
+            acl_groups=validated_acl,
+            workspace_id=workspace_id,
+            lead_kb_id=lead_kb_id,
+            user_id=x_user_id,
+            user_name=decoded_name,
+            user_email=x_user_email,
+            api_key_id=api_key_id,
+            emit_to_job=emit_to_job,
+        ),
+        name=f"rag-multi-chat-{job.job_id}",
     )
 
     return StreamingResponse(

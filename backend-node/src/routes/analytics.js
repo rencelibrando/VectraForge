@@ -106,6 +106,17 @@ export async function buildWorkspaceAnalyticsOverview({
         COUNT(*) FILTER (WHERE d.status = 'ready')::int AS ready_documents,
         COUNT(*) FILTER (WHERE d.status IN ('queued', 'extracting', 'chunking', 'embedding'))::int AS processing_documents,
         COUNT(*) FILTER (WHERE d.status = 'error')::int AS error_documents,
+        COUNT(*) FILTER (
+          WHERE d.lifecycle_status = 'active'
+            AND d.expires_at IS NOT NULL
+            AND d.expires_at <= NOW()
+        )::int AS expired_documents,
+        COUNT(*) FILTER (
+          WHERE d.lifecycle_status = 'active'
+            AND d.expires_at IS NOT NULL
+            AND d.expires_at > NOW()
+            AND d.expires_at <= NOW() + INTERVAL '30 days'
+        )::int AS expiring_soon_documents,
         COALESCE(SUM(d.chunk_count) FILTER (WHERE d.status = 'ready'), 0)::int AS chunk_count
       FROM public.kb_documents d
       JOIN scoped_kbs k ON k.id = d.kb_id
@@ -126,6 +137,8 @@ export async function buildWorkspaceAnalyticsOverview({
         COALESCE(dc.ready_documents, 0)::int AS ready_documents,
         COALESCE(dc.processing_documents, 0)::int AS processing_documents,
         COALESCE(dc.error_documents, 0)::int AS error_documents,
+        COALESCE(dc.expired_documents, 0)::int AS expired_documents,
+        COALESCE(dc.expiring_soon_documents, 0)::int AS expiring_soon_documents,
         COALESCE(dc.chunk_count, 0)::int AS chunk_count
       FROM scoped_kbs k
       LEFT JOIN doc_counts dc ON dc.kb_id = k.id
@@ -152,6 +165,9 @@ export async function buildWorkspaceAnalyticsOverview({
         input_tokens,
         output_tokens,
         latency_ms,
+        stage_timings_ms,
+        cache_hit,
+        queried_kb_ids,
         created_at,
         CASE
           WHEN grounding_score IS NULL THEN NULL
@@ -160,7 +176,11 @@ export async function buildWorkspaceAnalyticsOverview({
         END AS norm_grounding
       FROM public.usage_events
       WHERE workspace_id = $1::uuid
-        AND ($2::uuid IS NULL OR kb_id = $2::uuid)
+        AND (
+          $2::uuid IS NULL
+          OR kb_id = $2::uuid
+          OR (queried_kb_ids IS NOT NULL AND $2::uuid = ANY(queried_kb_ids))
+        )
         AND ($3::int IS NULL OR created_at >= NOW() - make_interval(days => $3::int))
         AND (
           $4::text = 'all'
@@ -173,6 +193,7 @@ export async function buildWorkspaceAnalyticsOverview({
         COUNT(*) FILTER (WHERE event_type IN ('retrieve', 'chat_completion'))::int AS total_queries,
         COUNT(*) FILTER (WHERE event_type IN ('retrieve', 'chat_completion') AND api_key_id IS NULL)::int AS playground_queries,
         COUNT(*) FILTER (WHERE event_type IN ('retrieve', 'chat_completion') AND api_key_id IS NOT NULL)::int AS api_queries,
+        COUNT(*) FILTER (WHERE event_type IN ('retrieve', 'chat_completion') AND cache_hit IS TRUE)::int AS cache_hits,
         ROUND((PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY latency_ms)
           FILTER (WHERE event_type IN ('retrieve', 'chat_completion') AND latency_ms > 0))::numeric)::int AS p50_latency_ms,
         ROUND((PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms)
@@ -185,6 +206,27 @@ export async function buildWorkspaceAnalyticsOverview({
         COUNT(*) FILTER (WHERE norm_grounding IS NOT NULL AND norm_grounding >= 60 AND norm_grounding < 80)::int AS medium_grounding,
         COUNT(*) FILTER (WHERE norm_grounding IS NOT NULL AND norm_grounding < 60)::int AS low_grounding
       FROM filtered
+    ),
+    stage_rows AS (
+      SELECT
+        kv.key AS stage,
+        (kv.value)::numeric AS ms
+      FROM filtered f
+      CROSS JOIN LATERAL jsonb_each_text(COALESCE(f.stage_timings_ms, '{}'::jsonb)) kv
+      WHERE f.event_type IN ('retrieve', 'chat_completion')
+        AND f.stage_timings_ms IS NOT NULL
+        AND kv.value ~ '^\d+$'
+    ),
+    stage_agg AS (
+      SELECT
+        stage,
+        ROUND((PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY ms))::numeric)::int AS p50_ms,
+        ROUND((PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ms))::numeric)::int AS p95_ms,
+        ROUND(AVG(ms))::int AS avg_ms,
+        COUNT(*)::int AS sample_count
+      FROM stage_rows
+      GROUP BY stage
+      ORDER BY p95_ms DESC, stage ASC
     ),
     per_kb_agg AS (
       SELECT
@@ -275,7 +317,8 @@ export async function buildWorkspaceAnalyticsOverview({
       (SELECT row_to_json(summary_agg) FROM summary_agg) AS summary,
       COALESCE((SELECT json_agg(per_kb_agg) FROM per_kb_agg), '[]'::json) AS per_kb,
       COALESCE((SELECT json_agg(timeline_rows) FROM timeline_rows), '[]'::json) AS timeline,
-      COALESCE((SELECT json_agg(token_rows) FROM token_rows), '[]'::json) AS tokens_by_model
+      COALESCE((SELECT json_agg(token_rows) FROM token_rows), '[]'::json) AS tokens_by_model,
+      COALESCE((SELECT json_agg(stage_agg) FROM stage_agg), '[]'::json) AS stage_latency_breakdown
   `;
 
   // Query 3: Recent documents and recent playground sessions feeds combined
@@ -353,6 +396,8 @@ export async function buildWorkspaceAnalyticsOverview({
   let readyDocuments = 0;
   let processingDocuments = 0;
   let errorDocuments = 0;
+  let expiredDocuments = 0;
+  let expiringSoonDocuments = 0;
   let totalChunks = 0;
   let nliEnabledKbs = 0;
   const dimSet = new Set();
@@ -367,6 +412,8 @@ export async function buildWorkspaceAnalyticsOverview({
       const readyCount = Number(row.ready_documents || 0);
       const procCount = Number(row.processing_documents || 0);
       const errCount = Number(row.error_documents || 0);
+      const expCount = Number(row.expired_documents || 0);
+      const expSoonCount = Number(row.expiring_soon_documents || 0);
       const chunkCount = Number(row.chunk_count || 0);
       const qStats = perKbMap.get(String(row.kb_id)) || {};
 
@@ -374,6 +421,8 @@ export async function buildWorkspaceAnalyticsOverview({
       readyDocuments += readyCount;
       processingDocuments += procCount;
       errorDocuments += errCount;
+      expiredDocuments += expCount;
+      expiringSoonDocuments += expSoonCount;
       totalChunks += chunkCount;
       if (row.embedding_dim) dimSet.add(Number(row.embedding_dim));
 
@@ -408,6 +457,8 @@ export async function buildWorkspaceAnalyticsOverview({
 
   const ingestionHealth = {
     success_rate_percent: ingestionSuccessRate,
+    expired_documents: expiredDocuments,
+    expiring_soon_documents: expiringSoonDocuments,
     stages: [
       {
         key: 'ready',
@@ -513,6 +564,20 @@ export async function buildWorkspaceAnalyticsOverview({
     created_at: row.created_at,
   }));
 
+  const stageLatencyRows = Array.isArray(usageConsolidatedRow.stage_latency_breakdown)
+    ? usageConsolidatedRow.stage_latency_breakdown
+    : [];
+  const stageLatencyBreakdown = stageLatencyRows.map((row) => ({
+    stage: String(row.stage || ''),
+    p50_ms: Number(row.p50_ms || 0),
+    p95_ms: Number(row.p95_ms || 0),
+    avg_ms: Number(row.avg_ms || 0),
+    sample_count: Number(row.sample_count || 0),
+  }));
+
+  const totalQueriesCount = Number(usage.total_queries || 0);
+  const cacheHitsCount = Number(usage.cache_hits || 0);
+
   return {
     workspace_id: workspaceId,
     days: daysKey,
@@ -527,11 +592,16 @@ export async function buildWorkspaceAnalyticsOverview({
       ready_documents: readyDocuments,
       processing_documents: processingDocuments,
       error_documents: errorDocuments,
+      expired_documents: expiredDocuments,
+      expiring_soon_documents: expiringSoonDocuments,
       total_chunks: totalChunks,
       embedding_dims: [...dimSet].sort((a, b) => a - b),
-      total_queries: Number(usage.total_queries || 0),
+      total_queries: totalQueriesCount,
       playground_queries: Number(usage.playground_queries || 0),
       api_queries: Number(usage.api_queries || 0),
+      cache_hits: cacheHitsCount,
+      cache_hit_rate:
+        totalQueriesCount > 0 ? Math.round((cacheHitsCount / totalQueriesCount) * 1000) / 10 : null,
       p50_latency_ms:
         usage.p50_latency_ms !== null && usage.p50_latency_ms !== undefined
           ? Number(usage.p50_latency_ms)
@@ -547,6 +617,7 @@ export async function buildWorkspaceAnalyticsOverview({
       avg_grounding_score: groundingDistribution.avg_score,
       nli_enabled_kbs: nliEnabledKbs,
     },
+    stage_latency_breakdown: stageLatencyBreakdown,
     query_timeline: queryTimeline,
     tokens_by_model: tokensByModel,
     ingestion_health: ingestionHealth,

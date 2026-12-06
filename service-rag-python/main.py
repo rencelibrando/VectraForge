@@ -27,6 +27,7 @@ from core.runtime_executors import configure_cpu_runtime, shutdown_cpu_executor
 from routers import (
     chat_router,
     health_router,
+    ingest_ops_router,
     ingest_router,
     models_router,
     retrieve_router,
@@ -37,6 +38,7 @@ from services.adapters.embeddings.router import EmbeddingRouter
 from services.adapters.llm_providers.factory import default_llm_provider_factory
 from services.adapters.pgvector_store import PgVectorStore
 from services.adapters.rerankers import build_default_reranker_registry
+from services.adapters.semantic_cache import PgSemanticCache
 from services.pipeline import build_chat_pipeline, build_retrieval_pipeline
 from services.runtime_config import RuntimeConfigManager
 from services.ssrf import DEFAULT_HTTP_LIMITS, create_ssrf_safe_async_client
@@ -68,6 +70,7 @@ async def lifespan(app: FastAPI):
     default_llm_provider_factory.set_default_http_client(shared_http_client)
 
     vector_store = PgVectorStore()
+    semantic_cache = PgSemanticCache()
     embedder = EmbeddingRouter(http_client=shared_http_client)
     reranker_registry = build_default_reranker_registry(http_client=shared_http_client)
 
@@ -75,6 +78,7 @@ async def lifespan(app: FastAPI):
     app.state.embedding_catalog = default_embedding_catalog_registry
     app.state.llm_factory = default_llm_provider_factory
     app.state.vector_store = vector_store
+    app.state.semantic_cache = semantic_cache
     app.state.embedder = embedder
     app.state.reranker_registry = reranker_registry
     app.state.retrieval_pipeline = build_retrieval_pipeline()
@@ -144,6 +148,7 @@ def create_app() -> FastAPI:
     application.include_router(health_router)
     application.include_router(models_router)
     application.include_router(ingest_router)
+    application.include_router(ingest_ops_router)
     application.include_router(retrieve_router)
     application.include_router(chat_router)
     application.include_router(streams_router)

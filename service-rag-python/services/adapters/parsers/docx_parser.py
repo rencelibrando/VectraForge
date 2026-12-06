@@ -18,26 +18,35 @@ from docx.text.paragraph import Paragraph
 
 from schemas.contracts import ExtractedSegment, NormalizedDocument
 from services.adapters.parsers.common import build_normalized_document
+from services.adapters.preprocessors.tabular_serializer import (
+    escape_table_cell,
+    serialize_table,
+)
 from services.ports.parser import BaseDocumentParser
 
 
-def _format_table_markdown(table: Table) -> str:
-    rows_md: List[str] = []
-    col_count = 0
+def _format_table(
+    table: Table,
+    *,
+    tabular_mode: str = "markdown_table",
+    title: Optional[str] = None,
+) -> str:
+    rows: List[List[str]] = []
     for row in table.rows:
-        cells = [
-            " ".join(c.text.split()).replace("|", "\\|")
-            for c in row.cells
-        ]
+        cells = [escape_table_cell(c.text) for c in row.cells]
         if any(cells):
-            col_count = max(col_count, len(cells))
-            rows_md.append("| " + " | ".join(cells) + " |")
-    if not rows_md:
+            rows.append(cells)
+    if not rows:
         return ""
-    if len(rows_md) > 1 and col_count > 0:
-        header_sep = "| " + " | ".join(["---"] * col_count) + " |"
-        rows_md.insert(1, header_sep)
-    return "\n".join(rows_md)
+    header = rows[0]
+    data_rows = rows[1:]
+    effective_title = title if tabular_mode == "row_kv_records" else None
+    return serialize_table(
+        header,
+        data_rows,
+        mode=tabular_mode,
+        title=effective_title,
+    )
 
 
 def _heading_level(paragraph: Paragraph) -> Optional[int]:
@@ -70,9 +79,11 @@ class DocxParser(BaseDocumentParser):
         workspace_id: str = "",
         kb_id: str = "",
         mime_type: Optional[str] = None,
+        tabular_mode: str = "markdown_table",
     ) -> NormalizedDocument:
         warnings: List[str] = []
         segments: List[ExtractedSegment] = []
+        tables_extracted = 0
 
         document = docx.Document(io.BytesIO(file_bytes))
 
@@ -104,9 +115,14 @@ class DocxParser(BaseDocumentParser):
                     current_blocks.append(text)
             elif isinstance(child, CT_Tbl):
                 table = Table(child, document)
-                table_md = _format_table_markdown(table)
-                if table_md:
-                    current_blocks.append(table_md)
+                table_rendered = _format_table(
+                    table,
+                    tabular_mode=tabular_mode,
+                    title=current_heading,
+                )
+                if table_rendered:
+                    tables_extracted += 1
+                    current_blocks.append(table_rendered)
 
         flush_section()
 
@@ -120,4 +136,5 @@ class DocxParser(BaseDocumentParser):
             segments=segments,
             warnings=warnings,
             max_chars=self._max_extracted_chars,
+            metadata={"tables_extracted": tables_extracted},
         )

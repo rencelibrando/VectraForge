@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import tiktoken
 
-from schemas.contracts import DocumentChunk, ExtractedSegment, NormalizedDocument
+from schemas.contracts import (
+    ChunkRole,
+    DocumentChunk,
+    ExtractedSegment,
+    NormalizedDocument,
+)
 
 DEFAULT_ENCODING_NAME = "cl100k_base"
 
@@ -81,8 +86,14 @@ def build_document_chunk(
     embedding_model_id: str,
     embedding_dim: int,
     token_count: int | None = None,
+    chunk_role: ChunkRole = "standard",
+    parent_chunk_id: Optional[str] = None,
+    embed_content: Optional[str] = None,
+    content_hash: Optional[str] = None,
+    chunk_id: Optional[str] = None,
 ) -> DocumentChunk:
     clean_content = content.strip()
+    clean_embed = embed_content.strip() if isinstance(embed_content, str) and embed_content.strip() else None
     meta = dict(metadata)
     if doc.filename and "filename" not in meta:
         meta["filename"] = doc.filename
@@ -94,13 +105,17 @@ def build_document_chunk(
     )
 
     return DocumentChunk(
-        chunk_id=f"{doc.document_id}_v{index_version}_c{chunk_index}",
+        chunk_id=chunk_id or f"{doc.document_id}_v{index_version}_c{chunk_index}",
         workspace_id=doc.workspace_id,
         kb_id=doc.kb_id,
         document_id=doc.document_id,
         index_version=index_version,
         chunk_index=chunk_index,
+        chunk_role=chunk_role,
+        parent_chunk_id=parent_chunk_id,
         content=clean_content,
+        embed_content=clean_embed,
+        content_hash=content_hash,
         token_count=resolved_tokens,
         metadata=meta,
         embedding_model_id=embedding_model_id,

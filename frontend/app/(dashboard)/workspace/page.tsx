@@ -2,27 +2,29 @@
 
 import React, { Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Building2, Loader2, Sparkles, Users } from "lucide-react";
+import { Building2, Loader2, ScrollText, Sparkles, Users } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import { PageHeader, PageShell } from "@/components/layout/page-shell";
 import { WorkspaceAiDefaultsTab } from "@/components/settings/workspace-ai-defaults-tab";
+import { WorkspaceAuditLogsTab } from "@/components/settings/workspace-audit-logs-tab";
 import { WorkspaceIdentityTab } from "@/components/settings/workspace-identity-tab";
 import { WorkspaceTeamTab } from "@/components/settings/workspace-team-tab";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-type WorkspaceTabId = "workspace" | "ai-defaults" | "team";
+type WorkspaceTabId = "workspace" | "ai-defaults" | "team" | "audit-logs";
 
 const WORKSPACE_TABS = new Set<WorkspaceTabId>([
   "workspace",
   "ai-defaults",
   "team",
+  "audit-logs",
 ]);
 
 function WorkspaceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { activeWorkspace, activeRole } = useWorkspace();
+  const { activeWorkspace, activeRole, canAdmin } = useWorkspace();
 
   const rawTab = (searchParams.get("tab") || "workspace") as WorkspaceTabId;
   const activeTab: WorkspaceTabId = WORKSPACE_TABS.has(rawTab)
@@ -68,6 +70,12 @@ function WorkspaceContent() {
             <Users className="w-4 h-4" aria-hidden="true" />
             Team &amp; Access
           </TabsTrigger>
+          {canAdmin && (
+            <TabsTrigger value="audit-logs">
+              <ScrollText className="w-4 h-4" aria-hidden="true" />
+              Audit Logs
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="workspace">
@@ -80,6 +88,10 @@ function WorkspaceContent() {
 
         <TabsContent value="team">
           <WorkspaceTeamTab />
+        </TabsContent>
+
+        <TabsContent value="audit-logs">
+          <WorkspaceAuditLogsTab />
         </TabsContent>
       </Tabs>
     </PageShell>

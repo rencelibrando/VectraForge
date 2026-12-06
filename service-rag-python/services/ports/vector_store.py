@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from schemas.contracts import DocumentChunk, RetrievedChunk
 
@@ -13,7 +13,7 @@ class BaseVectorStore(ABC):
 
     @abstractmethod
     async def upsert_chunks(self, chunks: List[DocumentChunk]) -> int:
-        """Upsert embedded document chunks and return the number of rows written."""
+        """Upsert document chunks (allowing ``embedding=None`` for parent chunks) and return rows written."""
         ...
 
     @abstractmethod
@@ -31,6 +31,8 @@ class BaseVectorStore(ABC):
         fts_weight: float = 0.7,
         rrf_k: int = 60,
         metadata_filter: Optional[Dict[str, Any]] = None,
+        acl_groups: Optional[List[str]] = None,
+        exclude_expired_documents: bool = True,
     ) -> List[RetrievedChunk]:
         """Run tenant-scoped hybrid semantic + lexical retrieval for an index version."""
         ...
@@ -47,4 +49,54 @@ class BaseVectorStore(ABC):
         self, workspace_id: str, kb_id: str, index_version: int
     ) -> int:
         """Delete all chunks for a specific KB index_version (used for swap cleanup or rollback)."""
+        ...
+
+    @abstractmethod
+    async def lookup_embeddings_by_hashes(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        embedding_model_id: str,
+        embedding_dim: int,
+        content_hashes: Sequence[str],
+    ) -> Dict[str, List[float]]:
+        """Look up reusable embeddings keyed by ``content_hash`` within the same KB & model."""
+        ...
+
+    @abstractmethod
+    async def fetch_chunks_by_ids(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        index_version: int,
+        chunk_ids: Sequence[str],
+    ) -> Dict[str, DocumentChunk]:
+        """Fetch stored ``DocumentChunk`` rows (e.g., parent chunks) by ID."""
+        ...
+
+    @abstractmethod
+    async def fetch_neighbor_chunks(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        index_version: int,
+        pairs: Sequence[Tuple[str, int]],
+    ) -> Dict[Tuple[str, int], DocumentChunk]:
+        """Batch-fetch standard/child neighbor chunks keyed by ``(document_id, chunk_index)``."""
+        ...
+
+    @abstractmethod
+    async def delete_stale_document_chunks(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        document_id: str,
+        index_version: int,
+        keep_chunk_ids: Sequence[str],
+    ) -> int:
+        """Delete old chunks for a document/version not in ``keep_chunk_ids`` after staged replacement."""
         ...

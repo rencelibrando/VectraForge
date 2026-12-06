@@ -28,8 +28,11 @@ import { useChat, type PlaygroundMessage } from "@/context/chat-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { PageShell } from "@/components/layout/page-shell";
 import { SelectField } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { FILTER_OPERATOR_OPTIONS } from "@/lib/retrieval-config";
+import type { MetadataFilterOperator } from "@/types/rag-contracts";
 import { ChatMessageItem } from "@/components/playground/chat-message-item";
 import { QueryHistoryPanel } from "@/components/playground/query-history-panel";
 import { RetrievalResultsView } from "@/components/playground/retrieval-results-view";
@@ -46,6 +49,14 @@ const DocumentPreview = dynamic(
       </div>
     ),
   }
+);
+
+const SaveToEvalDialog = dynamic(
+  () =>
+    import("@/components/knowledge-bases/eval-studio/save-to-eval-dialog").then(
+      (mod) => mod.SaveToEvalDialog
+    ),
+  { ssr: false }
 );
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -74,6 +85,13 @@ function PlaygroundContent() {
     setMode,
     selectedKbId,
     setSelectedKbId,
+    extraKbIds,
+    setExtraKbIds,
+    activeKbIds,
+    bypassCache,
+    setBypassCache,
+    aclGroupsInput,
+    setAclGroupsInput,
     selectedKb,
     selectedLlmId,
     setSelectedLlmId,
@@ -107,7 +125,12 @@ function PlaygroundContent() {
   );
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [multiKbOpen, setMultiKbOpen] = useState(false);
   const [previewCitation, setPreviewCitation] = useState<CitationItem | null>(null);
+  const [evalTargetTurn, setEvalTargetTurn] = useState<{
+    question: string;
+    msg: PlaygroundMessage;
+  } | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef<boolean>(true);
@@ -418,8 +441,26 @@ function PlaygroundContent() {
                   )}
                 </div>
 
-                {/* Metadata Filter Toggle */}
+                {/* Metadata Filter, Multi-KB & Cache Controls */}
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {knowledgeBases.length > 1 && (
+                    <Button
+                      type="button"
+                      variant={activeKbIds.length > 1 || multiKbOpen ? "secondary" : "outline"}
+                      size="sm"
+                      onClick={() => setMultiKbOpen((prev) => !prev)}
+                      className="h-8.5 px-2.5 text-xs rounded-xl cursor-pointer"
+                    >
+                      <Database className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+                      Multi-KB
+                      {activeKbIds.length > 1 && (
+                        <Badge variant="default" className="ml-1.5 text-[10px] px-1.5 py-0 h-4">
+                          {activeKbIds.length}
+                        </Badge>
+                      )}
+                    </Button>
+                  )}
+
                   <Button
                     type="button"
                     variant={activeFilterCount > 0 ? "secondary" : "outline"}
@@ -438,28 +479,102 @@ function PlaygroundContent() {
                 </div>
               </div>
 
-      {/* Collapsible Metadata Filter Bar */}
-      {filterOpen && (
+      {/* Collapsible Multi-KB Federated Picker */}
+      {multiKbOpen && knowledgeBases.length > 1 && (
         <div className="px-4 py-2.5 border-b border-border bg-muted/15 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <p className="text-[11px] font-medium text-foreground">
-              JSONB Metadata Filter (exact key/value match merged with KB default filter)
+              Federated Multi-KB Search (primary KB plus up to 7 additional KBs)
             </p>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setMetadataFilters((prev) => [...prev, { key: "", value: "" }])}
-              className="h-6 px-2 text-[11px] cursor-pointer"
-            >
-              <Plus className="w-3 h-3 mr-1" />
-              Add Filter
-            </Button>
+            {extraKbIds.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setExtraKbIds([])}
+                className="h-6 px-2 text-[11px] cursor-pointer"
+              >
+                Reset to single KB
+              </Button>
+            )}
           </div>
+          <div className="flex flex-wrap gap-1.5">
+            {knowledgeBases.map((kb) => {
+              const isPrimary = kb.id === selectedKbId;
+              const isSelected = activeKbIds.includes(kb.id);
+              return (
+                <button
+                  key={kb.id}
+                  type="button"
+                  disabled={isPrimary}
+                  onClick={() => {
+                    if (isPrimary) return;
+                    setExtraKbIds((prev) => {
+                      if (prev.includes(kb.id)) return prev.filter((id) => id !== kb.id);
+                      if (activeKbIds.length >= 8) return prev;
+                      return [...prev, kb.id];
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                    isSelected
+                      ? "bg-primary/10 text-primary border-primary/40 font-medium"
+                      : "bg-background text-muted-foreground border-border hover:text-foreground"
+                  } ${isPrimary ? "opacity-85 cursor-default" : "cursor-pointer"}`}
+                >
+                  <span>{kb.name}</span>
+                  <span className="font-mono text-[10px] opacity-75">({kb.embedding_dim}d)</span>
+                  {isPrimary && <span className="text-[9px] uppercase">Primary</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Metadata Filter, ACL & Cache Bar */}
+      {filterOpen && (
+        <div className="px-4 py-2.5 border-b border-border bg-muted/15 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-medium text-foreground">
+              Metadata Filter DSL, ACL Groups &amp; Cache Override
+            </p>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-[11px] text-foreground cursor-pointer">
+                <Switch
+                  checked={bypassCache}
+                  onCheckedChange={setBypassCache}
+                  size="sm"
+                />
+                <span>Bypass Semantic Cache</span>
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  setMetadataFilters((prev) => [...prev, { key: "", op: "$eq", value: "" }])
+                }
+                className="h-6 px-2 text-[11px] cursor-pointer"
+              >
+                <Plus className="w-3 h-3 mr-1" />
+                Add Filter
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={aclGroupsInput}
+              onChange={(e) => setAclGroupsInput(e.target.value)}
+              placeholder="Optional ACL groups (comma-separated, e.g. hr,managers)"
+              aria-label="Caller ACL groups"
+              className="h-7.5 max-w-sm text-xs rounded-lg"
+            />
+          </div>
+
           {metadataFilters.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">
-              No request filters set. Click &ldquo;Add Filter&rdquo; to scope retrieval (e.g.
-              department = HR).
+              No request filters set. Click &ldquo;Add Filter&rdquo; to narrow results with DSL operators.
             </p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -475,6 +590,21 @@ function PlaygroundContent() {
                     placeholder="key (e.g. department)"
                     className="h-7.5 w-32 text-xs rounded-lg"
                   />
+                  <div className="w-32">
+                    <SelectField
+                      size="sm"
+                      ariaLabel={`Filter operator ${idx + 1}`}
+                      value={pair.op || "$eq"}
+                      onValueChange={(val) =>
+                        setMetadataFilters((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, op: val as MetadataFilterOperator } : item
+                          )
+                        )
+                      }
+                      options={FILTER_OPERATOR_OPTIONS}
+                    />
+                  </div>
                   <Input
                     value={pair.value}
                     onChange={(e) =>
@@ -484,7 +614,7 @@ function PlaygroundContent() {
                         )
                       )
                     }
-                    placeholder="value (e.g. HR)"
+                    placeholder="value"
                     className="h-7.5 w-32 text-xs rounded-lg"
                   />
                   <Button
@@ -611,16 +741,36 @@ function PlaygroundContent() {
                 </div>
               )}
 
-              {messages.map((msg) => (
-                <ChatMessageItem
-                  key={msg.id}
-                  msg={msg}
-                  isSelected={activeTurn?.id === msg.id}
-                  statusMessage={msg.isStreaming ? statusMessage : null}
-                  onSelectTurn={setSelectedTurnId}
-                  onOpenSources={handleOpenSources}
-                />
-              ))}
+              {messages.map((msg, idx) => {
+                let precedingQuestion = "";
+                if (msg.role === "assistant") {
+                  for (let j = idx - 1; j >= 0; j -= 1) {
+                    if (messages[j].role === "user") {
+                      precedingQuestion = messages[j].content;
+                      break;
+                    }
+                  }
+                }
+                return (
+                  <ChatMessageItem
+                    key={msg.id}
+                    msg={msg}
+                    isSelected={activeTurn?.id === msg.id}
+                    statusMessage={msg.isStreaming ? statusMessage : null}
+                    onSelectTurn={setSelectedTurnId}
+                    onOpenSources={handleOpenSources}
+                    onSaveToEval={
+                      selectedKbId && msg.role === "assistant" && !msg.error
+                        ? (targetMsg) =>
+                            setEvalTargetTurn({
+                              question: precedingQuestion,
+                              msg: targetMsg,
+                            })
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           )}
 
@@ -723,6 +873,19 @@ function PlaygroundContent() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {selectedKbId && evalTargetTurn && (
+        <SaveToEvalDialog
+          open={Boolean(evalTargetTurn)}
+          onOpenChange={(open) => !open && setEvalTargetTurn(null)}
+          kbId={selectedKbId}
+          kbName={selectedKb?.name}
+          question={evalTargetTurn.question}
+          answer={evalTargetTurn.msg.content}
+          abstained={Boolean(evalTargetTurn.msg.rag_analytics?.abstained)}
+          citations={evalTargetTurn.msg.citations}
+        />
+      )}
             </>
           )}
         </TabsContent>

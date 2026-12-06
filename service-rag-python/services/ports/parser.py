@@ -30,6 +30,10 @@ class UnsupportedDocumentFormatError(ValueError):
     """Raised when an uploaded document format is not supported by any registered parser."""
 
 
+class DocumentParsingCancelledError(RuntimeError):
+    """Raised when cooperative cancellation interrupts document parsing."""
+
+
 class BaseDocumentParser(ABC):
     """Hexagonal port converting raw file bytes into a structured ``NormalizedDocument``."""
 

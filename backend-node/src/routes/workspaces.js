@@ -9,7 +9,9 @@ import {
   requireWorkspaceRole,
 } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { purgeWorkspaceStorageBlobs } from '../services/workspaceCleanup.js';
+import { cancelIngestionJobs } from '../utils/ragClient.js';
 
 const router = express.Router();
 
@@ -451,6 +453,18 @@ router.patch(
           [req.workspaceId]
         );
 
+        await recordWorkspaceAuditEvent({
+          workspaceId: req.workspaceId,
+          ...extractAuditActor(req),
+          action: 'workspace.updated',
+          resourceType: 'workspace',
+          resourceId: req.workspaceId,
+          summary: `Updated workspace settings (${rows[0].name})`,
+          diffMetadata: {
+            updated_fields: Object.keys(req.body || {}),
+          },
+        });
+
         return res.json({
           workspace: {
             ...rows[0],
@@ -500,6 +514,12 @@ router.delete(
           code: 'WORKSPACE_NOT_FOUND',
         });
       }
+
+      await cancelIngestionJobs({
+        workspaceId: req.workspaceId,
+        cancelWorkspace: true,
+        requestId: req.requestId,
+      });
 
       invalidateWorkspaceRoleCache(req.workspaceId);
       invalidateApiKeyCache({ workspaceId: req.workspaceId });
@@ -614,6 +634,16 @@ router.post(
         );
 
         invalidateWorkspaceRoleCache(req.workspaceId, targetUser.id);
+
+        await recordWorkspaceAuditEvent({
+          workspaceId: req.workspaceId,
+          ...extractAuditActor(req),
+          action: 'member.invited',
+          resourceType: 'workspace_member',
+          resourceId: targetUser.id,
+          summary: `Added workspace member ${targetUser.email} with role '${role}'`,
+          diffMetadata: { email: targetUser.email, role },
+        });
 
         return res.status(201).json({
           member: {
@@ -738,6 +768,20 @@ router.patch(
         await client.query('COMMIT');
         invalidateWorkspaceRoleCache(req.workspaceId, targetUserId);
 
+        await recordWorkspaceAuditEvent({
+          workspaceId: req.workspaceId,
+          ...extractAuditActor(req),
+          action: 'member.role_changed',
+          resourceType: 'workspace_member',
+          resourceId: targetUserId,
+          summary: `Changed member ${profileRes.rows[0]?.email || targetUserId} role from ${currentRole} to ${newRole}`,
+          diffMetadata: {
+            user_id: targetUserId,
+            previous_role: currentRole,
+            next_role: newRole,
+          },
+        });
+
         return res.json({
           member: {
             ...updatedRes.rows[0],
@@ -848,6 +892,16 @@ router.delete(
 
         await client.query('COMMIT');
         invalidateWorkspaceRoleCache(req.workspaceId, targetUserId);
+
+        await recordWorkspaceAuditEvent({
+          workspaceId: req.workspaceId,
+          ...extractAuditActor(req),
+          action: 'member.removed',
+          resourceType: 'workspace_member',
+          resourceId: targetUserId,
+          summary: `Removed workspace member ${targetUserId} (${targetRole})`,
+          diffMetadata: { user_id: targetUserId, removed_role: targetRole },
+        });
 
         return res.json({
           removed: true,

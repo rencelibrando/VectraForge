@@ -3,7 +3,10 @@
 import React, { useRef } from "react";
 import {
   AlertTriangle,
+  Archive,
+  Calendar,
   CheckCircle2,
+  Clock,
   Eye,
   FileText,
   Layers,
@@ -11,10 +14,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Shield,
+  SlidersHorizontal,
+  Tag,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
+import { BulkActionsBar } from "@/components/knowledge-bases/bulk-actions-bar";
 import { StatusBanner } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,8 +34,39 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { formatQualityMetricBadges } from "@/lib/processing-config";
 import type { UploadProgressState } from "@/lib/upload-batch";
-import type { KBDocument } from "@/types/rag-contracts";
+import type { BulkDocumentActionType, FreshnessStatus, KBDocument } from "@/types/rag-contracts";
+
+const INTERNAL_DOC_META_KEYS = new Set([
+  "warnings",
+  "segment_count",
+  "segments_preview",
+  "embedding_model_id",
+  "embedding_dim",
+  "index_version",
+  "chunking_strategy",
+  "ocr_engine",
+  "ocr_confidence",
+  "ocr_page_count",
+  "ocr_source",
+  "doc_title",
+  "keywords",
+  "sections",
+  "detected_language",
+  "fts_language",
+  "quality_metrics",
+  "segments_storage_path",
+  "allowed_groups",
+]);
+
+const FRESHNESS_FILTER_PILLS: Array<{ value: "all" | FreshnessStatus; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "expiring_soon", label: "Expiring Soon" },
+  { value: "expired", label: "Expired" },
+  { value: "archived", label: "Archived" },
+];
 
 const ACCEPTED_FILE_EXTENSIONS =
   ".pdf,.docx,.txt,.md,.csv,.xlsx,.pptx,.html,.json,.png,.jpg,.jpeg";
@@ -79,11 +117,54 @@ function DocumentStatusBadge({ status, progress }: { status: string; progress: n
   );
 }
 
+function FreshnessBadge({ doc }: { doc: KBDocument }) {
+  const freshness =
+    doc.freshness_status || (doc.lifecycle_status === "archived" ? "archived" : "active");
+  if (freshness === "archived") {
+    return (
+      <Badge variant="outline" className="bg-muted text-muted-foreground border-border text-[10px]">
+        <Archive className="w-3 h-3 mr-1" aria-hidden="true" />
+        Archived
+      </Badge>
+    );
+  }
+  if (freshness === "expired") {
+    return (
+      <Badge
+        variant="outline"
+        className="bg-destructive-soft text-destructive border-destructive/30 text-[10px]"
+      >
+        <Clock className="w-3 h-3 mr-1" aria-hidden="true" />
+        Expired
+      </Badge>
+    );
+  }
+  if (freshness === "expiring_soon") {
+    return (
+      <Badge variant="outline" className="bg-gold-soft text-gold border-gold/30 text-[10px]">
+        <Clock className="w-3 h-3 mr-1" aria-hidden="true" />
+        Expiring Soon
+      </Badge>
+    );
+  }
+  return null;
+}
+
 interface KbDocumentsTabProps {
   canEdit: boolean;
   isReindexing: boolean;
   documents: KBDocument[];
   filteredDocuments: KBDocument[];
+  freshnessFilter: "all" | FreshnessStatus;
+  onFreshnessFilterChange: (next: "all" | FreshnessStatus) => void;
+  freshnessCounts: Record<"all" | FreshnessStatus, number>;
+  selectedDocIds: string[];
+  onToggleSelectDoc: (docId: string) => void;
+  onToggleSelectAllFiltered: (filteredIds: string[]) => void;
+  onClearSelectedDocs: () => void;
+  bulkActionBusy: boolean;
+  onBulkAction: (action: BulkDocumentActionType, tags?: Record<string, unknown>) => Promise<void>;
+  onEditMetadata: (doc: KBDocument) => void;
   loadingDocs: boolean;
   docSearch: string;
   onDocSearchChange: (val: string) => void;
@@ -115,6 +196,16 @@ export function KbDocumentsTab({
   isReindexing,
   documents,
   filteredDocuments,
+  freshnessFilter,
+  onFreshnessFilterChange,
+  freshnessCounts,
+  selectedDocIds,
+  onToggleSelectDoc,
+  onToggleSelectAllFiltered,
+  onClearSelectedDocs,
+  bulkActionBusy,
+  onBulkAction,
+  onEditMetadata,
   loadingDocs,
   docSearch,
   onDocSearchChange,
@@ -136,6 +227,10 @@ export function KbDocumentsTab({
   onDeleteDoc,
 }: KbDocumentsTabProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const selectedSet = new Set(selectedDocIds);
+  const filteredIds = filteredDocuments.map((d) => d.id);
+  const allFilteredSelected =
+    filteredIds.length > 0 && filteredIds.every((id) => selectedSet.has(id));
 
   return (
     <div className="space-y-4">
@@ -289,42 +384,94 @@ export function KbDocumentsTab({
         </Card>
       )}
 
+      {canEdit && selectedDocIds.length > 0 && (
+        <BulkActionsBar
+          selectedCount={selectedDocIds.length}
+          busy={bulkActionBusy}
+          isReindexing={isReindexing}
+          onClear={onClearSelectedDocs}
+          onAction={onBulkAction}
+        />
+      )}
+
       <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <CardTitle className="text-sm font-semibold">Indexed Documents</CardTitle>
-            <CardDescription className="text-xs">
-              Stored privately in Supabase Storage. Progress updates automatically while the
-              bounded worker processes jobs.
-            </CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="relative w-52">
-              <Search
-                className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2"
-                aria-hidden="true"
-              />
-              <Input
-                value={docSearch}
-                onChange={(e) => onDocSearchChange(e.target.value)}
-                aria-label="Filter uploaded filenames"
-                placeholder="Filter filenames…"
-                className="pl-8 h-8 rounded-xl text-xs"
-              />
+        <CardHeader className="pb-3 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-semibold">Indexed Documents</CardTitle>
+              <CardDescription className="text-xs">
+                Stored privately in Supabase Storage. Progress updates automatically while the
+                bounded worker processes jobs.
+              </CardDescription>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label="Refresh document list"
-              onClick={() => void onRefreshDocuments()}
-              className="h-8 rounded-xl text-xs cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingDocs ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-            </Button>
+            <div className="flex items-center gap-2">
+              <div className="relative w-52">
+                <Search
+                  className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <Input
+                  value={docSearch}
+                  onChange={(e) => onDocSearchChange(e.target.value)}
+                  aria-label="Filter uploaded filenames"
+                  placeholder="Filter filenames…"
+                  className="pl-8 h-8 rounded-xl text-xs"
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="Refresh document list"
+                onClick={() => void onRefreshDocuments()}
+                className="h-8 rounded-xl text-xs cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingDocs ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Freshness filter">
+              {FRESHNESS_FILTER_PILLS.map((pill) => {
+                const active = freshnessFilter === pill.value;
+                const count = freshnessCounts[pill.value] ?? 0;
+                return (
+                  <button
+                    key={pill.value}
+                    type="button"
+                    onClick={() => onFreshnessFilterChange(pill.value)}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className={active ? "opacity-90" : "text-muted-foreground/80"}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {canEdit && filteredDocuments.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={() => onToggleSelectAllFiltered(filteredIds)}
+                  aria-label="Select all visible documents"
+                  className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+                />
+                <span>Select all ({filteredDocuments.length})</span>
+              </label>
+            )}
           </div>
         </CardHeader>
 
@@ -341,17 +488,39 @@ export function KbDocumentsTab({
                 const warnings = doc.warnings || doc.metadata?.warnings || [];
                 const isProcessing = IN_PROGRESS_STATUSES.has(doc.status);
                 const isWarnOpen = expandedWarningDocId === doc.id;
+                const isChecked = selectedSet.has(doc.id);
+                const aclGroups = Array.isArray(doc.metadata?.allowed_groups)
+                  ? doc.metadata.allowed_groups.map((g) => String(g))
+                  : [];
+                const userTags = Object.entries(doc.metadata || {}).filter(
+                  ([k, v]) => !INTERNAL_DOC_META_KEYS.has(k) && v !== null && v !== undefined
+                );
 
                 return (
-                  <div key={doc.id} className="p-3.5 sm:px-5 space-y-2">
+                  <div
+                    key={doc.id}
+                    className={`p-3.5 sm:px-5 space-y-2 transition-colors ${
+                      doc.lifecycle_status === "archived" ? "opacity-75 bg-muted/15" : ""
+                    }`}
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
+                          {canEdit && (
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => onToggleSelectDoc(doc.id)}
+                              aria-label={`Select ${doc.filename}`}
+                              className="h-3.5 w-3.5 rounded border-border accent-primary shrink-0 cursor-pointer"
+                            />
+                          )}
                           <FileText className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
                           <span className="text-sm font-medium text-foreground truncate">
                             {doc.filename}
                           </span>
                           <DocumentStatusBadge status={doc.status} progress={doc.progress} />
+                          <FreshnessBadge doc={doc} />
                           {warnings.length > 0 && (
                             <button
                               type="button"
@@ -369,8 +538,70 @@ export function KbDocumentsTab({
                           <span>{formatDocBytes(doc.file_size_bytes)}</span>
                           <span>{doc.chunk_count.toLocaleString()} chunks</span>
                           <span>{doc.token_count.toLocaleString()} tokens</span>
+                          {doc.effective_date && (
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3 h-3" aria-hidden="true" />
+                              Effective {doc.effective_date}
+                            </span>
+                          )}
+                          {doc.expires_at && (
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" aria-hidden="true" />
+                              Expires {new Date(doc.expires_at).toLocaleDateString()}
+                            </span>
+                          )}
                           <span>Updated {new Date(doc.updated_at).toLocaleString()}</span>
                         </div>
+                        {(aclGroups.length > 0 || userTags.length > 0) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {aclGroups.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-blue-text/30 bg-blue-soft text-blue-text px-1.5 py-0.5 text-[10px] font-medium">
+                                <Shield className="w-2.5 h-2.5" aria-hidden="true" />
+                                ACL: {aclGroups.join(", ")}
+                              </span>
+                            )}
+                            {userTags.slice(0, 5).map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 text-muted-foreground px-1.5 py-0.5 text-[10px]"
+                              >
+                                <Tag className="w-2.5 h-2.5" aria-hidden="true" />
+                                {k}: {Array.isArray(v) ? v.join(",") : String(v)}
+                              </span>
+                            ))}
+                            {userTags.length > 5 && (
+                              <span className="text-[10px] text-muted-foreground">
+                                +{userTags.length - 5} more tags
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {(() => {
+                          const metricBadges = formatQualityMetricBadges(doc);
+                          if (metricBadges.length === 0) return null;
+                          return (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              {metricBadges.map((badge) => {
+                                const toneClass =
+                                  badge.tone === "success"
+                                    ? "bg-green-soft text-green border-green/30"
+                                    : badge.tone === "warning"
+                                      ? "bg-gold-soft text-gold border-gold/30"
+                                      : badge.tone === "accent"
+                                        ? "bg-blue-soft text-blue-text border-blue-text/30"
+                                        : "bg-muted text-muted-foreground border-border";
+                                return (
+                                  <span
+                                    key={badge.key}
+                                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${toneClass}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
 
                         {isProcessing && (
                           <div className="mt-2 max-w-xs h-1.5 rounded-full bg-muted overflow-hidden">
@@ -409,6 +640,19 @@ export function KbDocumentsTab({
                           >
                             <Layers className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
                             Chunks
+                          </Button>
+                        )}
+                        {canEdit && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => onEditMetadata(doc)}
+                            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+                            aria-label={`Edit metadata and lifecycle for ${doc.filename}`}
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+                            Metadata
                           </Button>
                         )}
                         {canEdit && (

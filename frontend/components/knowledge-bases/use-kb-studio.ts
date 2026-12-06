@@ -10,21 +10,49 @@ import {
   summarizeBatchResults,
   type UploadProgressState,
 } from "@/lib/upload-batch";
+import {
+  DEFAULT_CHUNKING_CONFIG,
+  normalizeChunkingConfig,
+} from "@/lib/chunking-config";
+import {
+  DEFAULT_PROCESSING_CONFIG,
+  normalizeProcessingConfig,
+} from "@/lib/processing-config";
+import {
+  DEFAULT_QUERY_REWRITE_CONFIG,
+  DEFAULT_SEMANTIC_CACHE_CONFIG,
+  normalizeNeighborWindow,
+  normalizeQueryRewriteConfig,
+  normalizeSemanticCacheConfig,
+  parseMetadataFilterToUiState,
+  resolveMetadataFilterForSave,
+  type MetadataFilterRowDraft,
+} from "@/lib/retrieval-config";
 import type {
+  BulkDocumentActionResponse,
+  BulkDocumentActionType,
+  ChunkPatchRequest,
+  ChunkRole,
   ChunkSizeWarning,
   ChunkingStrategy,
   DocumentChunk,
+  DocumentMetadataPatch,
   EmbeddingModel,
+  FreshnessStatus,
   GuardrailConfig,
   KBDocument,
+  KbChunkingConfig,
+  KbProcessingConfig,
   KnowledgeBase,
   LLMConnection,
   PlatformGuardrailLimits,
   PromptConfig,
+  QueryRewriteConfig,
   ReparseMode,
   RerankerType,
   RetrieveResponse,
   RetrievedChunk,
+  SemanticCacheConfig,
   SupportedEmbeddingDim,
 } from "@/types/rag-contracts";
 
@@ -88,6 +116,12 @@ export function useKbStudio(kbId: string) {
   const [documents, setDocuments] = useState<KBDocument[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [docSearch, setDocSearch] = useState("");
+  const [freshnessFilter, setFreshnessFilter] = useState<"all" | FreshnessStatus>("all");
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [editingMetaDoc, setEditingMetaDoc] = useState<KBDocument | null>(null);
+  const [savingDocMeta, setSavingDocMeta] = useState(false);
+  const [bulkActionBusy, setBulkActionBusy] = useState(false);
+  const [patchingChunkId, setPatchingChunkId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
   const [uploadFeedback, setUploadFeedback] = useState<{
@@ -105,6 +139,7 @@ export function useKbStudio(kbId: string) {
   const [inspectDocId, setInspectDocId] = useState<string>("");
   const [chunkSearch, setChunkSearch] = useState("");
   const [debouncedChunkSearch, setDebouncedChunkSearch] = useState("");
+  const [chunkRoleFilter, setChunkRoleFilter] = useState<"" | ChunkRole>("");
   const [chunkPage, setChunkPage] = useState(1);
   const [chunkTotal, setChunkTotal] = useState(0);
   const [chunks, setChunks] = useState<DocumentChunk[]>([]);
@@ -132,9 +167,19 @@ export function useKbStudio(kbId: string) {
   const [minSimilarity, setMinSimilarity] = useState(0.25);
   const [reranker, setReranker] = useState<RerankerType>("none");
   const [nliEnabled, setNliEnabled] = useState(false);
-  const [defaultFilterPairs, setDefaultFilterPairs] = useState<
-    Array<{ key: string; value: string }>
-  >([]);
+  const [queryRewriteConfig, setQueryRewriteConfig] = useState<QueryRewriteConfig>(
+    DEFAULT_QUERY_REWRITE_CONFIG
+  );
+  const [semanticCacheConfig, setSemanticCacheConfig] = useState<SemanticCacheConfig>(
+    DEFAULT_SEMANTIC_CACHE_CONFIG
+  );
+  const [neighborWindow, setNeighborWindow] = useState<0 | 1 | 2>(0);
+  const [mmrEnabled, setMmrEnabled] = useState(false);
+  const [mmrLambda, setMmrLambda] = useState(0.7);
+  const [excludeExpiredDocuments, setExcludeExpiredDocuments] = useState(true);
+  const [defaultFilterMode, setDefaultFilterMode] = useState<"builder" | "json">("builder");
+  const [defaultFilterPairs, setDefaultFilterPairs] = useState<MetadataFilterRowDraft[]>([]);
+  const [defaultFilterJson, setDefaultFilterJson] = useState("");
   const [temperature, setTemperature] = useState(0.2);
   const [maxOutputTokens, setMaxOutputTokens] = useState(2048);
   const [topP, setTopP] = useState(1.0);
@@ -143,13 +188,22 @@ export function useKbStudio(kbId: string) {
   const [chunkStrategy, setChunkStrategy] = useState<ChunkingStrategy>("recursive");
   const [chunkSize, setChunkSize] = useState(512);
   const [chunkOverlap, setChunkOverlap] = useState(64);
+  const [chunkingConfig, setChunkingConfig] = useState<KbChunkingConfig>(DEFAULT_CHUNKING_CONFIG);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [promptConfig, setPromptConfig] = useState<PromptConfig>(DEFAULT_PROMPT_CONFIG_STATE);
   const [guardrailConfig, setGuardrailConfig] = useState<GuardrailConfig>(
     DEFAULT_GUARDRAIL_CONFIG_STATE
   );
+  const [processingConfig, setProcessingConfig] = useState<KbProcessingConfig>(
+    DEFAULT_PROCESSING_CONFIG
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsFeedback, setSettingsFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [savingProcessing, setSavingProcessing] = useState(false);
+  const [processingFeedback, setProcessingFeedback] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
@@ -183,17 +237,20 @@ export function useKbStudio(kbId: string) {
     setMinSimilarity(loaded.retrieval_config?.min_similarity ?? 0.25);
     setReranker((loaded.retrieval_config?.reranker as RerankerType) || "none");
     setNliEnabled(Boolean(loaded.retrieval_config?.nli_grounding_enabled));
-    const rawFilter = loaded.retrieval_config?.default_metadata_filter;
-    if (rawFilter && typeof rawFilter === "object" && !Array.isArray(rawFilter)) {
-      setDefaultFilterPairs(
-        Object.entries(rawFilter).map(([key, value]) => ({
-          key,
-          value: String(value ?? ""),
-        }))
-      );
-    } else {
-      setDefaultFilterPairs([]);
-    }
+    setQueryRewriteConfig(normalizeQueryRewriteConfig(loaded.retrieval_config?.query_rewrite));
+    setSemanticCacheConfig(normalizeSemanticCacheConfig(loaded.retrieval_config?.semantic_cache));
+    setNeighborWindow(normalizeNeighborWindow(loaded.retrieval_config?.neighbor_window));
+    setMmrEnabled(Boolean(loaded.retrieval_config?.mmr_enabled ?? false));
+    setMmrLambda(Number(loaded.retrieval_config?.mmr_lambda ?? 0.7));
+    setExcludeExpiredDocuments(
+      loaded.retrieval_config?.exclude_expired_documents !== false
+    );
+    const parsedFilter = parseMetadataFilterToUiState(
+      loaded.retrieval_config?.default_metadata_filter
+    );
+    setDefaultFilterMode(parsedFilter.mode);
+    setDefaultFilterPairs(parsedFilter.rows);
+    setDefaultFilterJson(parsedFilter.jsonText);
     setTemperature(loaded.generation_config?.temperature ?? 0.2);
     setMaxOutputTokens(loaded.generation_config?.max_tokens ?? 2048);
     setTopP(loaded.generation_config?.top_p ?? 1.0);
@@ -202,7 +259,9 @@ export function useKbStudio(kbId: string) {
     setChunkStrategy(loaded.chunking_strategy || "recursive");
     setChunkSize(loaded.chunk_size || 512);
     setChunkOverlap(loaded.chunk_overlap ?? 64);
+    setChunkingConfig(normalizeChunkingConfig(loaded.chunking_config));
     setSystemPrompt(loaded.system_prompt || "");
+    setProcessingConfig(normalizeProcessingConfig(loaded.processing_config));
     setPromptConfig({
       ...DEFAULT_PROMPT_CONFIG_STATE,
       ...(loaded.prompt_config || {}),
@@ -427,6 +486,9 @@ export function useKbStudio(kbId: string) {
         if (debouncedChunkSearch) {
           qs.set("search", debouncedChunkSearch);
         }
+        if (chunkRoleFilter) {
+          qs.set("chunk_role", chunkRoleFilter);
+        }
         const res = await apiFetch<{ chunks: DocumentChunk[]; total: number }>(
           `/api/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(
             inspectDocId
@@ -450,7 +512,7 @@ export function useKbStudio(kbId: string) {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, activeWorkspaceId, kbId, inspectDocId, chunkPage, debouncedChunkSearch]);
+  }, [activeTab, activeWorkspaceId, kbId, inspectDocId, chunkPage, debouncedChunkSearch, chunkRoleFilter]);
 
   const loadEmbeddingCatalog = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -591,6 +653,119 @@ export function useKbStudio(kbId: string) {
     }
   };
 
+  const toggleSelectDoc = useCallback((docId: string) => {
+    setSelectedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    );
+  }, []);
+
+  const clearSelectedDocs = useCallback(() => {
+    setSelectedDocIds([]);
+  }, []);
+
+  const toggleSelectAllFiltered = useCallback((filteredIds: string[]) => {
+    setSelectedDocIds((prev) => {
+      if (filteredIds.length === 0) return [];
+      const prevSet = new Set(prev);
+      const allSelected = filteredIds.every((id) => prevSet.has(id));
+      if (allSelected) {
+        return prev.filter((id) => !filteredIds.includes(id));
+      }
+      const next = new Set(prev);
+      for (const id of filteredIds) next.add(id);
+      return Array.from(next);
+    });
+  }, []);
+
+  const handleUpdateDocumentMetadata = useCallback(
+    async (docId: string, patch: DocumentMetadataPatch) => {
+      if (!activeWorkspaceId || !kbId) return;
+      setSavingDocMeta(true);
+      try {
+        const res = await apiFetch<{ document: KBDocument }>(
+          `/api/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(docId)}/metadata`,
+          {
+            method: "PATCH",
+            workspaceId: activeWorkspaceId,
+            json: patch,
+          }
+        );
+        if (res?.document) {
+          setDocuments((prev) => prev.map((d) => (d.id === docId ? res.document : d)));
+        }
+        setEditingMetaDoc(null);
+        setUploadFeedback({
+          type: "success",
+          message: `Updated metadata & lifecycle for ${res?.document?.filename || "document"}.`,
+        });
+        await loadDocuments(true);
+      } finally {
+        setSavingDocMeta(false);
+      }
+    },
+    [activeWorkspaceId, kbId, loadDocuments]
+  );
+
+  const handleBulkDocumentAction = useCallback(
+    async (action: BulkDocumentActionType, tags?: Record<string, unknown>) => {
+      if (!activeWorkspaceId || !kbId || selectedDocIds.length === 0) return;
+      setBulkActionBusy(true);
+      try {
+        const res = await apiFetch<BulkDocumentActionResponse>(
+          `/api/kbs/${encodeURIComponent(kbId)}/documents/bulk`,
+          {
+            method: "POST",
+            workspaceId: activeWorkspaceId,
+            json: {
+              document_ids: selectedDocIds,
+              action,
+              ...(tags ? { tags } : {}),
+            },
+          }
+        );
+        setSelectedDocIds([]);
+        setUploadFeedback({
+          type: "success",
+          message: `Bulk '${res.action}' completed (${res.affected_count} document(s) updated).`,
+        });
+        await Promise.all([loadDocuments(false), loadKb(true), refreshKbs()]);
+      } catch (err) {
+        setUploadFeedback({
+          type: "error",
+          message: err instanceof Error ? err.message : "Bulk document operation failed.",
+        });
+      } finally {
+        setBulkActionBusy(false);
+      }
+    },
+    [activeWorkspaceId, kbId, selectedDocIds, loadDocuments, loadKb, refreshKbs]
+  );
+
+  const handlePatchChunk = useCallback(
+    async (docId: string, chunkId: string, patch: ChunkPatchRequest) => {
+      if (!activeWorkspaceId || !kbId) return;
+      setPatchingChunkId(chunkId);
+      try {
+        const res = await apiFetch<{ chunk: DocumentChunk }>(
+          `/api/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(
+            docId
+          )}/chunks/${encodeURIComponent(chunkId)}`,
+          {
+            method: "PATCH",
+            workspaceId: activeWorkspaceId,
+            json: patch,
+          }
+        );
+        if (res?.chunk) {
+          setChunks((prev) => prev.map((c) => (c.chunk_id === chunkId ? res.chunk : c)));
+        }
+      } finally {
+        setPatchingChunkId(null);
+      }
+    },
+    [activeWorkspaceId, kbId]
+  );
+
   const handleRunTestRetrieval = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWorkspaceId || !kbId || !testRetrievalQuery.trim()) return;
@@ -624,12 +799,11 @@ export function useKbStudio(kbId: string) {
     setSavingSettings(true);
     setSettingsFeedback(null);
     try {
-      const cleanedFilter: Record<string, string> = {};
-      for (const pair of defaultFilterPairs) {
-        if (pair.key.trim() && pair.value.trim()) {
-          cleanedFilter[pair.key.trim()] = pair.value.trim();
-        }
-      }
+      const resolvedFilter = resolveMetadataFilterForSave(
+        defaultFilterMode,
+        defaultFilterPairs,
+        defaultFilterJson
+      );
 
       const payload: Record<string, unknown> = {
         name: editName.trim(),
@@ -651,7 +825,13 @@ export function useKbStudio(kbId: string) {
           min_similarity: minSimilarity,
           reranker,
           nli_grounding_enabled: nliEnabled,
-          default_metadata_filter: Object.keys(cleanedFilter).length > 0 ? cleanedFilter : null,
+          query_rewrite: queryRewriteConfig,
+          semantic_cache: semanticCacheConfig,
+          neighbor_window: neighborWindow,
+          mmr_enabled: mmrEnabled,
+          mmr_lambda: mmrLambda,
+          exclude_expired_documents: excludeExpiredDocuments,
+          default_metadata_filter: resolvedFilter,
         },
         generation_config: {
           temperature,
@@ -669,12 +849,14 @@ export function useKbStudio(kbId: string) {
             guardrailConfig.blocked_topic_response.trim() ||
             DEFAULT_GUARDRAIL_CONFIG_STATE.blocked_topic_response,
         },
+        processing_config: processingConfig,
       };
 
       if (kb.status !== "reindexing") {
         payload.chunking_strategy = chunkStrategy;
         payload.chunk_size = chunkSize;
         payload.chunk_overlap = chunkOverlap;
+        payload.chunking_config = chunkingConfig;
       }
 
       const res = await apiFetch<{
@@ -713,6 +895,44 @@ export function useKbStudio(kbId: string) {
     }
   };
 
+  const handleSaveProcessingConfig = async (): Promise<boolean> => {
+    if (!activeWorkspaceId || !kb || !canEdit) return false;
+    setSavingProcessing(true);
+    setProcessingFeedback(null);
+    try {
+      const res = await apiFetch<{
+        knowledge_base: KnowledgeBase;
+        warnings: ChunkSizeWarning[];
+      }>(`/api/kbs/${encodeURIComponent(kbId)}`, {
+        method: "PATCH",
+        workspaceId: activeWorkspaceId,
+        json: {
+          processing_config: processingConfig,
+        },
+      });
+      setKb(res.knowledge_base);
+      setKbWarnings(res.warnings || []);
+      setProcessingConfig(
+        normalizeProcessingConfig(res.knowledge_base.processing_config)
+      );
+      setProcessingFeedback({
+        type: "success",
+        message: "Data processing configuration saved.",
+      });
+      await refreshKbs();
+      return true;
+    } catch (err) {
+      setProcessingFeedback({
+        type: "error",
+        message:
+          err instanceof Error ? err.message : "Failed to save data processing config.",
+      });
+      return false;
+    } finally {
+      setSavingProcessing(false);
+    }
+  };
+
   const handleTriggerReindex = async () => {
     if (!activeWorkspaceId || !kb || !canEdit) return;
     setReindexingBusy(true);
@@ -728,6 +948,7 @@ export function useKbStudio(kbId: string) {
           chunking_strategy: reindexStrategy,
           chunk_size: reindexChunkSize,
           chunk_overlap: reindexChunkOverlap,
+          chunking_config: chunkingConfig,
           reparse: reindexReparseMode,
         },
       });
@@ -760,27 +981,54 @@ export function useKbStudio(kbId: string) {
     }
   };
 
+  const freshnessCounts = useMemo(() => {
+    const counts: Record<"all" | FreshnessStatus, number> = {
+      all: documents.length,
+      active: 0,
+      expiring_soon: 0,
+      expired: 0,
+      archived: 0,
+    };
+    for (const d of documents) {
+      const f =
+        d.freshness_status || (d.lifecycle_status === "archived" ? "archived" : "active");
+      counts[f] = (counts[f] || 0) + 1;
+    }
+    return counts;
+  }, [documents]);
+
   const filteredDocuments = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
-    if (!q) return documents;
-    return documents.filter((d) => d.filename.toLowerCase().includes(q));
-  }, [documents, docSearch]);
+    return documents.filter((d) => {
+      if (q && !d.filename.toLowerCase().includes(q)) return false;
+      if (freshnessFilter !== "all") {
+        const f =
+          d.freshness_status || (d.lifecycle_status === "archived" ? "archived" : "active");
+        if (f !== freshnessFilter) return false;
+      }
+      return true;
+    });
+  }, [documents, docSearch, freshnessFilter]);
 
   const totalChunkPages = Math.max(1, Math.ceil(chunkTotal / 20));
 
   const hasUnsavedChanges = useMemo(() => {
     if (!kb) return false;
     const savedFilter = kb.retrieval_config?.default_metadata_filter || null;
-    const currentFilterObj: Record<string, string> = {};
-    for (const pair of defaultFilterPairs) {
-      if (pair.key.trim() && pair.value.trim()) {
-        currentFilterObj[pair.key.trim()] = pair.value.trim();
-      }
+    let normalizedCurrentFilter: Record<string, unknown> | null = null;
+    let filterParseDirty = false;
+    try {
+      normalizedCurrentFilter = resolveMetadataFilterForSave(
+        defaultFilterMode,
+        defaultFilterPairs,
+        defaultFilterJson
+      );
+    } catch {
+      filterParseDirty = true;
     }
-    const normalizedCurrentFilter =
-      Object.keys(currentFilterObj).length > 0 ? currentFilterObj : null;
 
     return (
+      filterParseDirty ||
       editName !== (kb.name || "") ||
       editDesc !== (kb.description || "") ||
       defaultLlmId !== (kb.default_llm_connection_id || "") ||
@@ -793,6 +1041,15 @@ export function useKbStudio(kbId: string) {
       minSimilarity !== (kb.retrieval_config?.min_similarity ?? 0.25) ||
       reranker !== ((kb.retrieval_config?.reranker as RerankerType) || "none") ||
       nliEnabled !== Boolean(kb.retrieval_config?.nli_grounding_enabled) ||
+      JSON.stringify(queryRewriteConfig) !==
+        JSON.stringify(normalizeQueryRewriteConfig(kb.retrieval_config?.query_rewrite)) ||
+      JSON.stringify(semanticCacheConfig) !==
+        JSON.stringify(normalizeSemanticCacheConfig(kb.retrieval_config?.semantic_cache)) ||
+      neighborWindow !== normalizeNeighborWindow(kb.retrieval_config?.neighbor_window) ||
+      mmrEnabled !== Boolean(kb.retrieval_config?.mmr_enabled ?? false) ||
+      mmrLambda !== Number(kb.retrieval_config?.mmr_lambda ?? 0.7) ||
+      excludeExpiredDocuments !==
+        (kb.retrieval_config?.exclude_expired_documents !== false) ||
       JSON.stringify(normalizedCurrentFilter) !== JSON.stringify(savedFilter) ||
       temperature !== (kb.generation_config?.temperature ?? 0.2) ||
       maxOutputTokens !== (kb.generation_config?.max_tokens ?? 2048) ||
@@ -802,6 +1059,8 @@ export function useKbStudio(kbId: string) {
       chunkStrategy !== (kb.chunking_strategy || "recursive") ||
       chunkSize !== (kb.chunk_size || 512) ||
       chunkOverlap !== (kb.chunk_overlap ?? 64) ||
+      JSON.stringify(chunkingConfig) !==
+        JSON.stringify(normalizeChunkingConfig(kb.chunking_config)) ||
       JSON.stringify(promptConfig) !==
         JSON.stringify({
           ...DEFAULT_PROMPT_CONFIG_STATE,
@@ -827,7 +1086,9 @@ export function useKbStudio(kbId: string) {
               ? kb.guardrail_config.pii_redaction.entities
               : DEFAULT_GUARDRAIL_CONFIG_STATE.pii_redaction.entities,
           },
-        })
+        }) ||
+      JSON.stringify(processingConfig) !==
+        JSON.stringify(normalizeProcessingConfig(kb.processing_config))
     );
   }, [
     kb,
@@ -843,7 +1104,15 @@ export function useKbStudio(kbId: string) {
     minSimilarity,
     reranker,
     nliEnabled,
+    queryRewriteConfig,
+    semanticCacheConfig,
+    neighborWindow,
+    mmrEnabled,
+    mmrLambda,
+    excludeExpiredDocuments,
+    defaultFilterMode,
     defaultFilterPairs,
+    defaultFilterJson,
     temperature,
     maxOutputTokens,
     topP,
@@ -852,8 +1121,10 @@ export function useKbStudio(kbId: string) {
     chunkStrategy,
     chunkSize,
     chunkOverlap,
+    chunkingConfig,
     promptConfig,
     guardrailConfig,
+    processingConfig,
   ]);
 
   useEffect(() => {
@@ -883,6 +1154,18 @@ export function useKbStudio(kbId: string) {
     kbError,
     documents,
     filteredDocuments,
+    freshnessCounts,
+    freshnessFilter,
+    setFreshnessFilter,
+    selectedDocIds,
+    toggleSelectDoc,
+    clearSelectedDocs,
+    toggleSelectAllFiltered,
+    editingMetaDoc,
+    setEditingMetaDoc,
+    savingDocMeta,
+    bulkActionBusy,
+    patchingChunkId,
     loadingDocs,
     docSearch,
     setDocSearch,
@@ -906,6 +1189,8 @@ export function useKbStudio(kbId: string) {
     setInspectDocId,
     chunkSearch,
     setChunkSearch,
+    chunkRoleFilter,
+    setChunkRoleFilter,
     chunkPage,
     setChunkPage,
     chunkTotal,
@@ -946,8 +1231,24 @@ export function useKbStudio(kbId: string) {
     setReranker,
     nliEnabled,
     setNliEnabled,
+    queryRewriteConfig,
+    setQueryRewriteConfig,
+    semanticCacheConfig,
+    setSemanticCacheConfig,
+    neighborWindow,
+    setNeighborWindow,
+    mmrEnabled,
+    setMmrEnabled,
+    mmrLambda,
+    setMmrLambda,
+    excludeExpiredDocuments,
+    setExcludeExpiredDocuments,
+    defaultFilterMode,
+    setDefaultFilterMode,
     defaultFilterPairs,
     setDefaultFilterPairs,
+    defaultFilterJson,
+    setDefaultFilterJson,
     temperature,
     setTemperature,
     maxOutputTokens,
@@ -964,14 +1265,20 @@ export function useKbStudio(kbId: string) {
     setChunkSize,
     chunkOverlap,
     setChunkOverlap,
+    chunkingConfig,
+    setChunkingConfig,
     systemPrompt,
     setSystemPrompt,
     promptConfig,
     setPromptConfig,
     guardrailConfig,
     setGuardrailConfig,
+    processingConfig,
+    setProcessingConfig,
     savingSettings,
     settingsFeedback,
+    savingProcessing,
+    processingFeedback,
     hasUnsavedChanges,
     isReindexOpen,
     setIsReindexOpen,
@@ -1003,9 +1310,13 @@ export function useKbStudio(kbId: string) {
     loadEmbeddingCatalog,
     handleUploadFiles,
     handleDeleteDocument,
+    handleUpdateDocumentMetadata,
+    handleBulkDocumentAction,
+    handlePatchChunk,
     handleRunTestRetrieval,
     handleSaveSettings,
     handleSaveAndTestInPlayground,
+    handleSaveProcessingConfig,
     handleTriggerReindex,
     handleDeleteKb,
   };

@@ -11,6 +11,7 @@
 import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { dbPool } from '../services/db.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { encryptSecret, maskApiKey } from '../utils/crypto.js';
@@ -705,8 +706,19 @@ router.post(
       );
       await client.query('COMMIT');
 
+      const createdConn = formatConnectionRow(inserted.rows[0]);
+      await recordWorkspaceAuditEvent({
+        workspaceId,
+        ...extractAuditActor(req),
+        action: 'llm_connection.created',
+        resourceType: 'llm_connection',
+        resourceId: createdConn.id,
+        summary: `Created ${purpose} model connection ${name} (${provider}/${modelId})`,
+        diffMetadata: { name, purpose, provider, model_id: modelId },
+      });
+
       return res.status(201).json({
-        connection: formatConnectionRow(inserted.rows[0]),
+        connection: createdConn,
       });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
@@ -871,8 +883,25 @@ router.patch(
       );
       await client.query('COMMIT');
 
+      const updatedConn = formatConnectionRow(updated.rows[0]);
+      await recordWorkspaceAuditEvent({
+        workspaceId,
+        ...extractAuditActor(req),
+        action: 'llm_connection.updated',
+        resourceType: 'llm_connection',
+        resourceId: updatedConn.id,
+        summary: `Updated ${nextPurpose} model connection ${nextName}`,
+        diffMetadata: {
+          name: nextName,
+          purpose: nextPurpose,
+          provider: nextProvider,
+          model_id: nextModelId,
+          api_key_rotated: updateApiKey,
+        },
+      });
+
       return res.json({
-        connection: formatConnectionRow(updated.rows[0]),
+        connection: updatedConn,
       });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
@@ -944,6 +973,16 @@ router.delete(
         }
         throw dbErr;
       }
+
+      await recordWorkspaceAuditEvent({
+        workspaceId,
+        ...extractAuditActor(req),
+        action: 'llm_connection.deleted',
+        resourceType: 'llm_connection',
+        resourceId: id,
+        summary: `Deleted model connection ${existing.rows[0]?.name || id}`,
+        diffMetadata: { name: existing.rows[0]?.name || null },
+      });
 
       return res.json({ deleted: true, id });
     } catch (err) {

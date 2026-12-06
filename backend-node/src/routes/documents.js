@@ -10,6 +10,12 @@ import { pipeline } from 'node:stream/promises';
 import { requireAuth, verifyBearerTokenCached } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
+import {
+  bulkDocumentAction,
+  patchDocumentChunk,
+  updateDocumentMetadata,
+} from '../services/documentLifecycleService.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import {
   ALLOWED_EXTENSIONS,
@@ -25,7 +31,11 @@ import {
   loadScopedKb,
   unlinkTempFiles,
 } from '../services/documentService.js';
-import { signPreviewToken, verifyPreviewToken } from '../utils/previewToken.js';
+import {
+  applyDocumentPreviewFrameHeaders,
+  signPreviewToken,
+  verifyPreviewToken,
+} from '../utils/previewToken.js';
 
 export { ALLOWED_EXTENSIONS, MAX_BATCH_FILES };
 
@@ -201,6 +211,7 @@ async function handleDocumentFileStream(req, res, { expectedKbId = null } = {}) 
     const disposition = isDownload ? 'attachment' : 'inline';
 
     res.status(upstream.status);
+    applyDocumentPreviewFrameHeaders(res, { isDownload });
     res.setHeader('Content-Type', resolvedMime);
     res.setHeader(
       'Content-Disposition',
@@ -248,11 +259,14 @@ const router = express.Router({ mergeParams: true });
 router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
     const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const freshnessFilter =
+      typeof req.query.freshness === 'string' ? req.query.freshness.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const payload = await listKbDocuments({
       workspaceId: req.workspaceId,
       kbId: req.params.kbId,
       statusFilter,
+      freshnessFilter,
       search,
       limit: req.query.limit,
       offset: req.query.offset,
@@ -263,6 +277,29 @@ router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) 
     return next(err);
   }
 });
+
+// POST /api/kbs/:kbId/documents/bulk — Retry failed, delete, archive, activate, or bulk-tag up to 100 docs
+router.post(
+  '/bulk',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin', 'editor']),
+  async (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const out = await bulkDocumentAction({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        documentIds: body.document_ids,
+        action: body.action,
+        tags: body.tags,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
 
 // POST /api/kbs/:kbId/documents (and /upload alias) — Disk-stream upload, SHA-256 dedupe, enqueue
 router.post(
@@ -290,6 +327,20 @@ router.post(
         replaceDuplicates,
         rawMetadata: req.body?.metadata,
         includeInternalFileUrl: true,
+      });
+
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'document.uploaded',
+        resourceType: 'document',
+        resourceId: results.length === 1 ? results[0]?.id || results[0]?.document_id || kb.id : kb.id,
+        summary: `Uploaded ${results.length} document(s) into ${kb.name}`,
+        diffMetadata: {
+          kb_id: kb.id,
+          filenames: results.map((r) => r.filename),
+          queued_count: results.filter((r) => !r.deduplicated).length,
+        },
       });
 
       if (uploadedFiles.length === 1 && !(req.files && req.files.files && !req.files.file)) {
@@ -354,13 +405,25 @@ router.get('/:docId/chunks', requireAuth, requireWorkspaceRole(null), async (req
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '25'), 10) || 25));
     const offset = (page - 1) * limit;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const chunkRole =
+      typeof req.query.chunk_role === 'string' ? req.query.chunk_role.trim().toLowerCase() : '';
+    if (chunkRole && !['standard', 'parent', 'child'].includes(chunkRole)) {
+      return res.status(400).json({
+        error: "Invalid chunk_role filter. Expected 'standard', 'parent', or 'child'.",
+        code: 'INVALID_CHUNK_ROLE',
+      });
+    }
 
     const params = [req.workspaceId, kb.id, docId, kb.active_index_version];
     let where =
       'workspace_id = $1::uuid AND kb_id = $2::uuid AND document_id = $3::uuid AND index_version = $4::int';
+    if (chunkRole) {
+      params.push(chunkRole);
+      where += ` AND chunk_role = $${params.length}`;
+    }
     if (search) {
       params.push(`%${search}%`);
-      where += ` AND content ILIKE $${params.length}`;
+      where += ` AND (content ILIKE $${params.length} OR COALESCE(embed_content, '') ILIKE $${params.length})`;
     }
 
     const [countRes, chunksRes] = await Promise.all([
@@ -373,9 +436,15 @@ router.get('/:docId/chunks', requireAuth, requireWorkspaceRole(null), async (req
            document_id,
            index_version,
            chunk_index,
+           chunk_role,
+           parent_chunk_id,
            content,
+           embed_content,
+           content_hash,
            token_count,
            metadata,
+           is_disabled,
+           override_note,
            embedding_model_id,
            embedding_dim,
            created_at
@@ -446,6 +515,52 @@ router.get(['/:docId/file', '/:docId/preview'], async (req, res) => {
   return handleDocumentFileStream(req, res, { expectedKbId: String(req.params.kbId || '').trim() });
 });
 
+// PATCH /api/kbs/:kbId/documents/:docId/metadata — Zero-re-embedding metadata & lifecycle update
+router.patch(
+  '/:docId/metadata',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin', 'editor']),
+  async (req, res, next) => {
+    try {
+      const out = await updateDocumentMetadata({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        docId: req.params.docId,
+        patch: req.body,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+// PATCH /api/kbs/:kbId/documents/:docId/chunks/:chunkId — Soft-suppress or edit/re-embed single chunk
+router.patch(
+  '/:docId/chunks/:chunkId',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin', 'editor']),
+  async (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const out = await patchDocumentChunk({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        docId: req.params.docId,
+        chunkId: req.params.chunkId,
+        isDisabled: body.is_disabled,
+        overrideNote: body.override_note,
+        content: body.content,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
 // DELETE /api/kbs/:kbId/documents/:docId — Purge Storage blob before DB delete
 router.delete(
   '/:docId',
@@ -457,6 +572,15 @@ router.delete(
         workspaceId: req.workspaceId,
         kbId: req.params.kbId,
         docId: req.params.docId,
+      });
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'document.deleted',
+        resourceType: 'document',
+        resourceId: result.id,
+        summary: `Deleted document ${result.id}`,
+        diffMetadata: { kb_id: req.params.kbId, document_id: result.id },
       });
       return res.json({ deleted: result.deleted, id: result.id });
     } catch (err) {

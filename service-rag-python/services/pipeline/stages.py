@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from typing import Any, Dict, List, Literal, Optional, Sequence
+import time
+from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 from schemas.contracts import (
     CitationsStreamEvent,
     ContextState,
     RagStreamEvent,
+    RetrievedChunk,
     StatusStreamEvent,
     TextStreamEvent,
 )
 from services.context_budgeter import budget_context
 from services.memory import inject_summary_into_system_prompt, resolve_history
+from services.metadata_filter_dsl import (
+    MetadataFilterError,
+    merge_metadata_filters,
+    validate_acl_groups,
+)
 from services.nli import DEFAULT_NLI_THRESHOLD, score_faithfulness_async
 from services.pipeline.base import PipelineInputError, PipelineRuntime, PipelineStage, RagPipeline
+from services.pipeline.context_expand import ContextExpandAndDiversifyStage
 from services.pipeline.pii import redact_pii
 from services.pipeline.prompt_builder import build_citations, render_system_prompt
+from services.pipeline.query_rewrite import QueryRewriteStage, SessionLoadStage
+from services.pipeline.semantic_cache_stages import (
+    SemanticCacheLookupStage,
+    SemanticCacheStoreStage,
+)
 from services.ports.llm import BaseLLMProvider, LLMProviderError
 
 logger = logging.getLogger(__name__)
@@ -140,7 +154,7 @@ class PiiRedactionStage(PipelineStage):
                 }
             )
 
-        if state.abstained or not state.generated_text:
+        if state.abstained or state.cache_hit or not state.generated_text:
             return state
         if not bool(pii_cfg.get("redact_output", False)):
             return state
@@ -157,7 +171,7 @@ class PiiRedactionStage(PipelineStage):
 
 
 class QueryEmbedStage(PipelineStage):
-    """Embeds the user query through the injected BaseEmbedder port."""
+    """Embeds the primary rewritten/original query (and any expanded sub-queries) via BaseEmbedder."""
 
     name = "query_embed"
 
@@ -169,8 +183,9 @@ class QueryEmbedStage(PipelineStage):
             runtime,
             StatusStreamEvent(stage="embedding", message="Embedding query..."),
         )
+        primary_text = state.rewritten_query or state.query
         query_vector = await runtime.embedder.embed_query(
-            state.query,
+            primary_text,
             runtime.embedding_spec,
             workspace_id=state.workspace_id,
             target_dim=state.embedding_dim,
@@ -186,7 +201,61 @@ class QueryEmbedStage(PipelineStage):
                 "Embedding provider returned an empty query vector.",
                 status_code=502,
             )
-        return state.model_copy(update={"query_embedding": query_vector})
+
+        expanded_vecs: List[List[float]] = []
+        if len(state.expanded_queries) > 1:
+            extra_texts = [q for q in state.expanded_queries[1:] if q.strip()]
+            if extra_texts:
+                extra_vecs = await runtime.embedder.embed(
+                    extra_texts,
+                    runtime.embedding_spec,
+                    mode="query",
+                    target_dim=state.embedding_dim,
+                    api_key=runtime.embedding_api_key,
+                    base_url=runtime.embedding_base_url,
+                    auth_header_name=runtime.embedding_auth_header_name,
+                    auth_header_prefix=runtime.embedding_auth_header_prefix,
+                    custom_headers=runtime.embedding_custom_headers,
+                )
+                if len(extra_vecs) == len(extra_texts):
+                    expanded_vecs = [query_vector, *extra_vecs]
+
+        return state.model_copy(
+            update={
+                "query_embedding": query_vector,
+                "expanded_query_embeddings": expanded_vecs,
+            }
+        )
+
+
+def _fuse_multi_query_rrf(
+    result_sets: Sequence[List[RetrievedChunk]],
+    *,
+    rrf_k: int,
+    limit: int,
+) -> List[RetrievedChunk]:
+    scores: Dict[str, float] = {}
+    best_by_id: Dict[str, RetrievedChunk] = {}
+    for hits in result_sets:
+        for rank, chunk in enumerate(hits, start=1):
+            cid = chunk.chunk_id
+            scores[cid] = scores.get(cid, 0.0) + (1.0 / (rrf_k + rank))
+            prev = best_by_id.get(cid)
+            if prev is None:
+                best_by_id[cid] = chunk
+            else:
+                best_by_id[cid] = prev.model_copy(
+                    update={
+                        "vector_similarity": max(prev.vector_similarity, chunk.vector_similarity),
+                        "fts_rank": max(prev.fts_rank, chunk.fts_rank),
+                    }
+                )
+    fused = [
+        chunk.model_copy(update={"rrf_score": float(scores[cid])})
+        for cid, chunk in best_by_id.items()
+    ]
+    fused.sort(key=lambda c: (c.rrf_score, c.vector_similarity), reverse=True)
+    return fused[:limit]
 
 
 class HybridSearchStage(PipelineStage):
@@ -195,7 +264,7 @@ class HybridSearchStage(PipelineStage):
     name = "hybrid_search"
 
     async def run(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
-        if state.abstained or not state.query_embedding:
+        if state.abstained or state.cache_hit or not state.query_embedding:
             return state
 
         await _emit(
@@ -205,28 +274,65 @@ class HybridSearchStage(PipelineStage):
         r_cfg = state.retrieval_config or {}
         top_k = max(1, min(30, int(r_cfg.get("top_k") or 8)))
         reranker_name = str(r_cfg.get("reranker") or "none").strip().lower()
-        fetch_k = min(top_k * 3, 30) if reranker_name != "none" else top_k
+        mmr_enabled = bool(r_cfg.get("mmr_enabled", False))
+        fetch_k = min(top_k * 3, 40) if (reranker_name != "none" or mmr_enabled) else top_k
 
-        default_filter = r_cfg.get("default_metadata_filter")
-        merged_filter: Optional[Dict[str, Any]] = None
-        if isinstance(default_filter, dict) and default_filter:
-            merged_filter = dict(default_filter)
-        if isinstance(state.metadata_filter, dict) and state.metadata_filter:
-            merged_filter = {**(merged_filter or {}), **state.metadata_filter}
+        try:
+            merged_filter = merge_metadata_filters(
+                r_cfg.get("default_metadata_filter"),
+                state.metadata_filter,
+            )
+            acl_groups = validate_acl_groups(
+                state.acl_groups if state.acl_groups is not None else runtime.acl_groups
+            )
+        except MetadataFilterError as exc:
+            raise PipelineInputError(exc.code, exc.message, status_code=400) from exc
 
-        candidates = await runtime.vector_store.hybrid_search(
-            workspace_id=state.workspace_id,
-            kb_id=state.kb_id,
-            index_version=state.index_version,
-            embedding_dim=state.embedding_dim,
-            query_embedding=state.query_embedding,
-            query_text=state.query,
-            top_k=fetch_k,
-            vector_weight=float(r_cfg.get("vector_weight", 1.0)),
-            fts_weight=float(r_cfg.get("fts_weight", 0.7)),
-            rrf_k=int(r_cfg.get("rrf_k", 60)),
-            metadata_filter=merged_filter,
-        )
+        vector_weight = float(r_cfg.get("vector_weight", 1.0))
+        fts_weight = float(r_cfg.get("fts_weight", 0.7))
+        rrf_k = int(r_cfg.get("rrf_k", 60))
+
+        if (
+            len(state.expanded_queries) > 1
+            and len(state.expanded_query_embeddings) == len(state.expanded_queries)
+        ):
+            result_sets = await asyncio.gather(
+                *[
+                    runtime.vector_store.hybrid_search(
+                        workspace_id=state.workspace_id,
+                        kb_id=state.kb_id,
+                        index_version=state.index_version,
+                        embedding_dim=state.embedding_dim,
+                        query_embedding=q_vec,
+                        query_text=q_text,
+                        top_k=fetch_k,
+                        vector_weight=vector_weight,
+                        fts_weight=fts_weight,
+                        rrf_k=rrf_k,
+                        metadata_filter=merged_filter,
+                        acl_groups=acl_groups,
+                        exclude_expired_documents=state.exclude_expired_documents,
+                    )
+                    for q_text, q_vec in zip(state.expanded_queries, state.expanded_query_embeddings)
+                ]
+            )
+            candidates = _fuse_multi_query_rrf(result_sets, rrf_k=rrf_k, limit=fetch_k)
+        else:
+            candidates = await runtime.vector_store.hybrid_search(
+                workspace_id=state.workspace_id,
+                kb_id=state.kb_id,
+                index_version=state.index_version,
+                embedding_dim=state.embedding_dim,
+                query_embedding=state.query_embedding,
+                query_text=state.rewritten_query or state.query,
+                top_k=fetch_k,
+                vector_weight=vector_weight,
+                fts_weight=fts_weight,
+                rrf_k=rrf_k,
+                metadata_filter=merged_filter,
+                acl_groups=acl_groups,
+                exclude_expired_documents=state.exclude_expired_documents,
+            )
         return state.model_copy(update={"candidates": candidates})
 
 
@@ -236,7 +342,7 @@ class SimilarityFilterAndAbstentionStage(PipelineStage):
     name = "similarity_filter_and_abstention"
 
     async def run(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
-        if state.abstained:
+        if state.abstained or state.cache_hit:
             return state
 
         r_cfg = state.retrieval_config or {}
@@ -289,11 +395,13 @@ class RerankStage(PipelineStage):
     name = "rerank"
 
     async def run(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
-        if state.abstained or not state.selected_chunks:
+        if state.abstained or state.cache_hit or not state.selected_chunks:
             return state
 
         r_cfg = state.retrieval_config or {}
         top_k = max(1, min(30, int(r_cfg.get("top_k") or 8)))
+        mmr_enabled = bool(r_cfg.get("mmr_enabled", False))
+        rerank_k = min(30, top_k * 2) if mmr_enabled else top_k
         reranker_name = str(r_cfg.get("reranker") or "none").strip().lower()
 
         if reranker_name != "none":
@@ -307,14 +415,13 @@ class RerankStage(PipelineStage):
 
         adapter = runtime.reranker_registry.get(reranker_name)
         reranked = await adapter.rerank(
-            state.query,
+            state.rewritten_query or state.query,
             state.selected_chunks,
-            top_k=top_k,
+            top_k=rerank_k,
             api_key=runtime.reranker_api_key,
             model_id=runtime.reranker_model_id,
             base_url=runtime.reranker_base_url,
         )
-        # In chat mode, ContextBudgetAndPromptStage builds final citations after budgeting
         if state.mode == "chat":
             return state.model_copy(update={"selected_chunks": reranked})
         citations = build_citations(reranked)
@@ -327,12 +434,12 @@ class RerankStage(PipelineStage):
 
 
 class ContextBudgetAndPromptStage(PipelineStage):
-    """Loads scoped memory, renders system prompt, and budgets tokens to model window."""
+    """Loads scoped memory (if not preloaded), renders system prompt, and budgets tokens."""
 
     name = "context_budget_and_prompt"
 
     async def run(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
-        if state.abstained:
+        if state.abstained or state.cache_hit:
             return state
 
         if runtime.primary_llm is None:
@@ -349,40 +456,43 @@ class ContextBudgetAndPromptStage(PipelineStage):
         memory_enabled = bool(gen_cfg.get("memory_enabled", True))
         memory_max_turns = max(0, min(20, int(gen_cfg.get("memory_max_turns", 10))))
 
-        db_history: List[Dict[str, str]] = []
-        session_summary: Optional[str] = None
-        if memory_enabled and memory_max_turns > 0 and state.session_id:
-            scoped_uid = runtime.user_id if runtime.user_id not in ("", "anon") else None
-            if runtime.session_context_loader is not None:
-                db_history, session_summary = await runtime.session_context_loader(
-                    state.workspace_id,
-                    state.kb_id,
-                    state.session_id,
-                    memory_max_turns,
-                    scoped_uid,
-                )
-            else:
-                if runtime.memory_loader is not None:
-                    db_history = await runtime.memory_loader(
+        effective_history: List[Dict[str, str]]
+        session_summary: Optional[str] = state.session_summary
+        if state.session_loaded:
+            effective_history = list(state.history) if (memory_enabled and memory_max_turns > 0) else []
+        else:
+            db_history: List[Dict[str, str]] = []
+            if memory_enabled and memory_max_turns > 0 and state.session_id:
+                scoped_uid = runtime.user_id if runtime.user_id not in ("", "anon") else None
+                if runtime.session_context_loader is not None:
+                    db_history, session_summary = await runtime.session_context_loader(
                         state.workspace_id,
                         state.kb_id,
                         state.session_id,
                         memory_max_turns,
                         scoped_uid,
                     )
-                if runtime.summary_loader is not None:
-                    session_summary = await runtime.summary_loader(
-                        state.workspace_id,
-                        state.kb_id,
-                        state.session_id,
-                        scoped_uid,
-                    )
-
-        effective_history = (
-            resolve_history(runtime.client_history, db_history, max_turns=memory_max_turns)
-            if memory_enabled and memory_max_turns > 0
-            else []
-        )
+                else:
+                    if runtime.memory_loader is not None:
+                        db_history = await runtime.memory_loader(
+                            state.workspace_id,
+                            state.kb_id,
+                            state.session_id,
+                            memory_max_turns,
+                            scoped_uid,
+                        )
+                    if runtime.summary_loader is not None:
+                        session_summary = await runtime.summary_loader(
+                            state.workspace_id,
+                            state.kb_id,
+                            state.session_id,
+                            scoped_uid,
+                        )
+            effective_history = (
+                resolve_history(runtime.client_history, db_history, max_turns=memory_max_turns)
+                if memory_enabled and memory_max_turns > 0
+                else []
+            )
 
         rendered_system = render_system_prompt(
             state.system_prompt,
@@ -440,13 +550,16 @@ class LlmStreamStage(PipelineStage):
         runtime: PipelineRuntime,
         defer_text_emit: bool,
         emitted_tracker: List[bool],
-    ) -> tuple[str, int, int]:
+    ) -> Tuple[str, int, int, int, Optional[int]]:
         chunks_out: List[str] = []
         input_tokens = 0
         output_tokens = 0
+        queue_wait_ms = 0
+        ttft_ms: Optional[int] = None
 
         async def _consume() -> None:
-            nonlocal input_tokens, output_tokens
+            nonlocal input_tokens, output_tokens, ttft_ms
+            stream_started = time.monotonic()
             async for part in provider.stream_chat(
                 messages,
                 temperature=temperature,
@@ -458,12 +571,15 @@ class LlmStreamStage(PipelineStage):
                 if part.output_tokens:
                     output_tokens = max(output_tokens, int(part.output_tokens))
                 if part.text:
+                    if ttft_ms is None:
+                        ttft_ms = max(0, int((time.monotonic() - stream_started) * 1000))
                     chunks_out.append(part.text)
                     if not defer_text_emit:
                         emitted_tracker[0] = True
                         await _emit(runtime, TextStreamEvent(text=part.text))
 
         if runtime.queue_manager is not None:
+            queue_entered = time.monotonic()
             async with runtime.queue_manager.acquire_for_connection(
                 provider.config,
                 user_id=runtime.user_id,
@@ -471,13 +587,16 @@ class LlmStreamStage(PipelineStage):
                 user_name=runtime.user_name,
                 user_email=runtime.user_email,
             ):
+                queue_wait_ms = max(0, int((time.monotonic() - queue_entered) * 1000))
                 await _consume()
         else:
             await _consume()
 
-        return "".join(chunks_out), input_tokens, output_tokens
+        return "".join(chunks_out), input_tokens, output_tokens, queue_wait_ms, ttft_ms
 
     async def run(self, state: ContextState, runtime: PipelineRuntime) -> ContextState:
+        if state.cache_hit:
+            return state
         if state.abstained:
             response_text = state.short_circuit_response or state.generated_text
             if response_text:
@@ -507,9 +626,10 @@ class LlmStreamStage(PipelineStage):
         failover_used = False
         messages = state.assembled_messages
         emitted_tracker = [False]
+        total_queue_wait_ms = 0
 
         try:
-            text, in_tok, out_tok = await self._stream_with_provider(
+            text, in_tok, out_tok, q_wait, ttft_ms = await self._stream_with_provider(
                 active_provider,
                 messages=messages,
                 session_id=state.session_id,
@@ -520,6 +640,7 @@ class LlmStreamStage(PipelineStage):
                 defer_text_emit=defer_text,
                 emitted_tracker=emitted_tracker,
             )
+            total_queue_wait_ms += q_wait
         except LLMProviderError as exc:
             if (
                 runtime.fallback_llm is None
@@ -563,7 +684,7 @@ class LlmStreamStage(PipelineStage):
                 messages = rebudgeted.assembled_messages
                 fallback_max = rebudgeted.effective_max_tokens
 
-            text, in_tok, out_tok = await self._stream_with_provider(
+            text, in_tok, out_tok, q_wait, ttft_ms = await self._stream_with_provider(
                 active_provider,
                 messages=messages,
                 session_id=state.session_id,
@@ -574,6 +695,7 @@ class LlmStreamStage(PipelineStage):
                 defer_text_emit=defer_text,
                 emitted_tracker=emitted_tracker,
             )
+            total_queue_wait_ms += q_wait
 
         runtime.active_llm = active_provider
         disclaimer = str((state.prompt_config or {}).get("disclaimer_text") or "").strip()
@@ -591,6 +713,8 @@ class LlmStreamStage(PipelineStage):
                 "provider": active_provider.config.provider,
                 "model_id": active_provider.config.model_id,
                 "failover_used": failover_used,
+                "queue_wait_ms": total_queue_wait_ms,
+                "ttft_ms": ttft_ms if ttft_ms is not None else 0,
             }
         )
 
@@ -605,7 +729,7 @@ class NliGroundingStage(PipelineStage):
         g_cfg = state.guardrail_config or {}
         nli_enabled = bool(r_cfg.get("nli_grounding_enabled", False))
 
-        if state.abstained:
+        if state.abstained or state.cache_hit:
             return state
 
         updated = state
@@ -684,10 +808,14 @@ def build_retrieval_pipeline() -> RagPipeline:
         [
             InputGuardrailStage(),
             PiiRedactionStage(direction="input"),
+            QueryRewriteStage(),
             QueryEmbedStage(),
+            SemanticCacheLookupStage(),
             HybridSearchStage(),
             SimilarityFilterAndAbstentionStage(),
             RerankStage(),
+            ContextExpandAndDiversifyStage(),
+            SemanticCacheStoreStage(),
         ]
     )
 
@@ -698,13 +826,18 @@ def build_chat_pipeline() -> RagPipeline:
         [
             InputGuardrailStage(),
             PiiRedactionStage(direction="input"),
+            SessionLoadStage(),
+            QueryRewriteStage(),
             QueryEmbedStage(),
+            SemanticCacheLookupStage(),
             HybridSearchStage(),
             SimilarityFilterAndAbstentionStage(),
             RerankStage(),
+            ContextExpandAndDiversifyStage(),
             ContextBudgetAndPromptStage(),
             LlmStreamStage(),
             PiiRedactionStage(direction="output"),
             NliGroundingStage(),
+            SemanticCacheStoreStage(),
         ]
     )

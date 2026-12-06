@@ -167,11 +167,15 @@ def build_citations(
             else collapsed
         )
 
+        kb_id_val = meta.get("kb_id")
+        kb_name_val = meta.get("kb_name")
         citations.append(
             CitationItem(
                 chunk_id=chunk.chunk_id,
                 document_id=chunk.document_id,
                 filename=chunk.filename,
+                kb_id=str(kb_id_val) if kb_id_val else None,
+                kb_name=str(kb_name_val) if kb_name_val else None,
                 page_number=page_number,
                 section_heading=section_heading,
                 similarity=round(similarity, 4),

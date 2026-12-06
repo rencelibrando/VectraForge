@@ -2,9 +2,11 @@ import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { purgeKnowledgeBaseStorageBlobs } from '../services/workspaceCleanup.js';
-import { nudgeIngestionWorker } from '../utils/ragClient.js';
+import { validateMetadataFilterDsl } from '../utils/metadataFilterDsl.js';
+import { cancelIngestionJobs, nudgeIngestionWorker } from '../utils/ragClient.js';
 
 const router = express.Router();
 
@@ -14,16 +16,88 @@ const reindexRateLimiter = createInternalRateLimiter({
 });
 
 export const SUPPORTED_EMBEDDING_DIMS = new Set([384, 512, 768, 1024, 1536, 3072]);
-export const CHUNKING_STRATEGIES = new Set(['recursive', 'heading', 'sentence', 'fixed_words']);
+export const CHUNKING_STRATEGIES = new Set([
+  'recursive',
+  'heading',
+  'sentence',
+  'fixed_words',
+  'hierarchical_context',
+  'parent_child',
+  'sentence_window',
+  'semantic',
+  'structure_aware',
+  'proposition',
+]);
+
+export const DEFAULT_CHUNKING_CONFIG = Object.freeze({
+  parent_chunk_size: 1000,
+  parent_chunk_overlap: 100,
+  child_chunk_size: 200,
+  child_chunk_overlap: 32,
+  window_sentences_core: 2,
+  window_radius: 3,
+  semantic_breakpoint_percentile: 90,
+  semantic_min_chunk_tokens: 64,
+  proposition_llm_connection_id: null,
+  proposition_batch_tokens: 800,
+  contextual_enrichment: Object.freeze({
+    enabled: false,
+    llm_connection_id: null,
+    max_chunks_to_enrich: 500,
+  }),
+});
 const RERANKER_TYPES = new Set(['none', 'cohere', 'jina', 'cross-encoder']);
 const PROMPT_TONES = new Set(['professional', 'friendly', 'concise', 'technical', 'formal']);
 const OUTPUT_FORMATS = new Set(['markdown', 'bullet_points', 'plain_text']);
 const CITATION_STYLES = new Set(['inline_brackets', 'footnotes', 'source_list_only', 'hidden']);
 const PII_ENTITIES = new Set(['email', 'phone', 'credit_card', 'ssn_id']);
 const NLI_ON_FAIL_ACTIONS = new Set(['warn', 'replace_with_fallback']);
+export const TABULAR_MODES = new Set(['markdown_table', 'row_kv_records']);
+export const OCR_MODES = new Set(['scanned_only', 'embedded_images', 'force_all']);
+const CUSTOM_PII_LABEL_RE = /^[A-Za-z0-9 _-]{1,32}$/;
+const BACKREF_RE = /(?<!\\)\\[1-9]/;
+const BRACE_QUANT_RE = /^\{\s*\d+(?:\s*,\s*\d*)?\s*\}/;
+const MAX_CUSTOM_PII_RULES = 10;
+const MAX_CUSTOM_PII_PATTERN_LEN = 120;
+
+export const DEFAULT_PROCESSING_CONFIG = Object.freeze({
+  text_normalization: true,
+  dehyphenate_pdf: true,
+  strip_headers_footers: false,
+  header_footer_min_page_ratio: 0.6,
+  strip_toc_lines: false,
+  ingest_pii_redaction: Object.freeze({
+    enabled: false,
+    entities: ['email', 'phone', 'credit_card', 'ssn_id'],
+    custom_patterns: [],
+  }),
+  extract_tables: true,
+  tabular_mode: 'markdown_table',
+  ocr_mode: 'scanned_only',
+  skip_blank_pages: true,
+  enrich_metadata: true,
+  min_chunk_tokens: 15,
+  min_alnum_ratio: 0.25,
+  deduplicate_chunks: true,
+  near_deduplicate_chunks: false,
+  simhash_max_hamming_distance: 3,
+});
 
 const DEFAULT_SYSTEM_PROMPT =
   "You are a helpful, accurate AI knowledge assistant for {{company_name}}. Answer the user's question using ONLY the provided knowledge base excerpts, and cite the source document names clearly.";
+
+const DEFAULT_QUERY_REWRITE_CONFIG = Object.freeze({
+  enabled: false,
+  multi_query_count: 1,
+  llm_connection_id: null,
+});
+
+const DEFAULT_SEMANTIC_CACHE_CONFIG = Object.freeze({
+  enabled: false,
+  similarity_threshold: 0.96,
+  ttl_seconds: 3600,
+  cache_multi_turn: false,
+});
 
 const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   top_k: 8,
@@ -35,6 +109,12 @@ const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   rerank_enabled: false,
   nli_grounding_enabled: false,
   default_metadata_filter: null,
+  query_rewrite: DEFAULT_QUERY_REWRITE_CONFIG,
+  semantic_cache: DEFAULT_SEMANTIC_CACHE_CONFIG,
+  neighbor_window: 0,
+  mmr_enabled: false,
+  mmr_lambda: 0.7,
+  exclude_expired_documents: true,
 });
 
 const DEFAULT_PROMPT_CONFIG = Object.freeze({
@@ -249,18 +329,157 @@ export function validateChunkConfig(chunkSize, chunkOverlap, strategy) {
   return { chunk_size: size, chunk_overlap: overlap, chunking_strategy: strat };
 }
 
-export function computeChunkSizeWarnings(chunkSize, modelMaxTokens) {
+export function computeChunkSizeWarnings(
+  chunkSize,
+  modelMaxTokens,
+  strategy = 'recursive',
+  chunkingConfig = null
+) {
+  const effectiveTokens =
+    strategy === 'parent_child' && chunkingConfig?.child_chunk_size
+      ? Number(chunkingConfig.child_chunk_size)
+      : chunkSize;
   const warnings = [];
-  if (modelMaxTokens && chunkSize > modelMaxTokens) {
+  if (modelMaxTokens && effectiveTokens > modelMaxTokens) {
     const recommended = Math.max(100, Math.min(512, modelMaxTokens - 32));
     warnings.push({
       code: 'CHUNK_SIZE_EXCEEDS_MODEL_MAX_TOKENS',
-      message: `chunk_size (${chunkSize} tokens) exceeds embedding model max_tokens (${modelMaxTokens}). Chunks longer than ${modelMaxTokens} tokens will be truncated by the embedder; recommended chunk_size <= ${recommended}.`,
+      message: `chunk_size (${effectiveTokens} tokens) exceeds embedding model max_tokens (${modelMaxTokens}). Chunks longer than ${modelMaxTokens} tokens will be truncated by the embedder; recommended chunk_size <= ${recommended}.`,
       recommended_chunk_size: recommended,
       model_max_tokens: modelMaxTokens,
     });
   }
   return warnings;
+}
+
+const ALLOWED_CHUNKING_KEYS = new Set(Object.keys(DEFAULT_CHUNKING_CONFIG));
+const ALLOWED_CONTEXTUAL_KEYS = new Set(['enabled', 'llm_connection_id', 'max_chunks_to_enrich']);
+
+export function mergeAndValidateChunkingConfig(current, patch) {
+  const baseEnrich = {
+    enabled: Boolean(current?.contextual_enrichment?.enabled ?? false),
+    llm_connection_id: current?.contextual_enrichment?.llm_connection_id ?? null,
+    max_chunks_to_enrich: Number(current?.contextual_enrichment?.max_chunks_to_enrich ?? 500),
+  };
+  const base = {
+    ...DEFAULT_CHUNKING_CONFIG,
+    ...(isPlainObject(current) ? current : {}),
+    contextual_enrichment: baseEnrich,
+  };
+
+  if (patch === undefined) return base;
+  if (!isPlainObject(patch)) {
+    throw badRequest('chunking_config must be a JSON object.', 'INVALID_CHUNKING_CONFIG');
+  }
+  for (const key of Object.keys(patch)) {
+    if (!ALLOWED_CHUNKING_KEYS.has(key)) {
+      throw badRequest(`Unknown chunking_config field '${key}'.`, 'INVALID_CHUNKING_CONFIG');
+    }
+  }
+
+  const next = { ...base, contextual_enrichment: { ...baseEnrich } };
+  const intSpecs = {
+    parent_chunk_size: { min: 300, max: 4000 },
+    parent_chunk_overlap: { min: 0, max: 1000 },
+    child_chunk_size: { min: 64, max: 512 },
+    child_chunk_overlap: { min: 0, max: 256 },
+    window_sentences_core: { min: 1, max: 5 },
+    window_radius: { min: 1, max: 8 },
+    semantic_breakpoint_percentile: { min: 70, max: 98 },
+    semantic_min_chunk_tokens: { min: 16, max: 512 },
+    proposition_batch_tokens: { min: 200, max: 2000 },
+  };
+  for (const [key, bounds] of Object.entries(intSpecs)) {
+    if (key in patch) {
+      next[key] = assertFiniteNumber(patch[key], `chunking_config.${key}`, {
+        ...bounds,
+        integer: true,
+      });
+    }
+  }
+
+  if ('proposition_llm_connection_id' in patch) {
+    const raw = patch.proposition_llm_connection_id;
+    if (raw === null || raw === '') {
+      next.proposition_llm_connection_id = null;
+    } else if (typeof raw === 'string' && isValidUuid(raw)) {
+      next.proposition_llm_connection_id = raw.trim();
+    } else {
+      throw badRequest(
+        'chunking_config.proposition_llm_connection_id must be a valid UUID or null.',
+        'INVALID_CHUNKING_CONFIG'
+      );
+    }
+  }
+
+  if ('contextual_enrichment' in patch) {
+    const rawEnrich = patch.contextual_enrichment;
+    if (!isPlainObject(rawEnrich)) {
+      throw badRequest(
+        'chunking_config.contextual_enrichment must be a JSON object.',
+        'INVALID_CHUNKING_CONFIG'
+      );
+    }
+    for (const key of Object.keys(rawEnrich)) {
+      if (!ALLOWED_CONTEXTUAL_KEYS.has(key)) {
+        throw badRequest(
+          `Unknown chunking_config.contextual_enrichment field '${key}'.`,
+          'INVALID_CHUNKING_CONFIG'
+        );
+      }
+    }
+    const enrich = next.contextual_enrichment;
+    if ('enabled' in rawEnrich) {
+      if (typeof rawEnrich.enabled !== 'boolean') {
+        throw badRequest(
+          'chunking_config.contextual_enrichment.enabled must be a boolean.',
+          'INVALID_CHUNKING_CONFIG'
+        );
+      }
+      enrich.enabled = rawEnrich.enabled;
+    }
+    if ('llm_connection_id' in rawEnrich) {
+      const raw = rawEnrich.llm_connection_id;
+      if (raw === null || raw === '') {
+        enrich.llm_connection_id = null;
+      } else if (typeof raw === 'string' && isValidUuid(raw)) {
+        enrich.llm_connection_id = raw.trim();
+      } else {
+        throw badRequest(
+          'chunking_config.contextual_enrichment.llm_connection_id must be a valid UUID or null.',
+          'INVALID_CHUNKING_CONFIG'
+        );
+      }
+    }
+    if ('max_chunks_to_enrich' in rawEnrich) {
+      enrich.max_chunks_to_enrich = assertFiniteNumber(
+        rawEnrich.max_chunks_to_enrich,
+        'chunking_config.contextual_enrichment.max_chunks_to_enrich',
+        { min: 1, max: 2000, integer: true }
+      );
+    }
+  }
+
+  if (next.parent_chunk_overlap >= next.parent_chunk_size) {
+    throw badRequest(
+      `chunking_config.parent_chunk_overlap (${next.parent_chunk_overlap}) must be < parent_chunk_size (${next.parent_chunk_size}).`,
+      'INVALID_CHUNKING_CONFIG'
+    );
+  }
+  if (next.child_chunk_overlap >= next.child_chunk_size) {
+    throw badRequest(
+      `chunking_config.child_chunk_overlap (${next.child_chunk_overlap}) must be < child_chunk_size (${next.child_chunk_size}).`,
+      'INVALID_CHUNKING_CONFIG'
+    );
+  }
+  if (next.child_chunk_size >= next.parent_chunk_size) {
+    throw badRequest(
+      `chunking_config.child_chunk_size (${next.child_chunk_size}) must be < parent_chunk_size (${next.parent_chunk_size}).`,
+      'INVALID_CHUNKING_CONFIG'
+    );
+  }
+
+  return next;
 }
 
 export function validateSystemPrompt(raw) {
@@ -279,7 +498,20 @@ export function mergeAndValidateRetrievalConfig(current, patch) {
   if (!isPlainObject(patch)) {
     throw badRequest('retrieval_config must be a JSON object.');
   }
-  const next = { ...DEFAULT_RETRIEVAL_CONFIG, ...(current || {}) };
+  const baseRewrite = {
+    ...DEFAULT_QUERY_REWRITE_CONFIG,
+    ...(isPlainObject(current?.query_rewrite) ? current.query_rewrite : {}),
+  };
+  const baseCache = {
+    ...DEFAULT_SEMANTIC_CACHE_CONFIG,
+    ...(isPlainObject(current?.semantic_cache) ? current.semantic_cache : {}),
+  };
+  const next = {
+    ...DEFAULT_RETRIEVAL_CONFIG,
+    ...(current || {}),
+    query_rewrite: baseRewrite,
+    semantic_cache: baseCache,
+  };
 
   if ('top_k' in patch) {
     next.top_k = assertFiniteNumber(patch.top_k, 'retrieval_config.top_k', {
@@ -331,13 +563,82 @@ export function mergeAndValidateRetrievalConfig(current, patch) {
     next.nli_grounding_enabled = Boolean(patch.nli_grounding_enabled);
   }
   if ('default_metadata_filter' in patch) {
-    if (patch.default_metadata_filter === null) {
-      next.default_metadata_filter = null;
-    } else if (isPlainObject(patch.default_metadata_filter)) {
-      next.default_metadata_filter = patch.default_metadata_filter;
-    } else {
-      throw badRequest('retrieval_config.default_metadata_filter must be a JSON object or null.');
+    next.default_metadata_filter = validateMetadataFilterDsl(patch.default_metadata_filter);
+  }
+  if ('query_rewrite' in patch) {
+    if (!isPlainObject(patch.query_rewrite)) {
+      throw badRequest('retrieval_config.query_rewrite must be a JSON object.');
     }
+    const qrPatch = patch.query_rewrite;
+    const qrNext = { ...next.query_rewrite };
+    if ('enabled' in qrPatch) qrNext.enabled = Boolean(qrPatch.enabled);
+    if ('multi_query_count' in qrPatch) {
+      qrNext.multi_query_count = assertFiniteNumber(
+        qrPatch.multi_query_count,
+        'retrieval_config.query_rewrite.multi_query_count',
+        { min: 1, max: 3, integer: true }
+      );
+    }
+    if ('llm_connection_id' in qrPatch) {
+      if (qrPatch.llm_connection_id === null || qrPatch.llm_connection_id === '') {
+        qrNext.llm_connection_id = null;
+      } else if (
+        typeof qrPatch.llm_connection_id === 'string' &&
+        isValidUuid(qrPatch.llm_connection_id.trim())
+      ) {
+        qrNext.llm_connection_id = qrPatch.llm_connection_id.trim();
+      } else {
+        throw badRequest(
+          'retrieval_config.query_rewrite.llm_connection_id must be a valid UUID or null.'
+        );
+      }
+    }
+    next.query_rewrite = qrNext;
+  }
+  if ('semantic_cache' in patch) {
+    if (!isPlainObject(patch.semantic_cache)) {
+      throw badRequest('retrieval_config.semantic_cache must be a JSON object.');
+    }
+    const scPatch = patch.semantic_cache;
+    const scNext = { ...next.semantic_cache };
+    if ('enabled' in scPatch) scNext.enabled = Boolean(scPatch.enabled);
+    if ('similarity_threshold' in scPatch) {
+      scNext.similarity_threshold = assertFiniteNumber(
+        scPatch.similarity_threshold,
+        'retrieval_config.semantic_cache.similarity_threshold',
+        { min: 0.9, max: 0.999 }
+      );
+    }
+    if ('ttl_seconds' in scPatch) {
+      scNext.ttl_seconds = assertFiniteNumber(
+        scPatch.ttl_seconds,
+        'retrieval_config.semantic_cache.ttl_seconds',
+        { min: 60, max: 604800, integer: true }
+      );
+    }
+    if ('cache_multi_turn' in scPatch) {
+      scNext.cache_multi_turn = Boolean(scPatch.cache_multi_turn);
+    }
+    next.semantic_cache = scNext;
+  }
+  if ('neighbor_window' in patch) {
+    next.neighbor_window = assertFiniteNumber(
+      patch.neighbor_window,
+      'retrieval_config.neighbor_window',
+      { min: 0, max: 2, integer: true }
+    );
+  }
+  if ('mmr_enabled' in patch) {
+    next.mmr_enabled = Boolean(patch.mmr_enabled);
+  }
+  if ('mmr_lambda' in patch) {
+    next.mmr_lambda = assertFiniteNumber(patch.mmr_lambda, 'retrieval_config.mmr_lambda', {
+      min: 0,
+      max: 1,
+    });
+  }
+  if ('exclude_expired_documents' in patch) {
+    next.exclude_expired_documents = Boolean(patch.exclude_expired_documents);
   }
   return next;
 }
@@ -550,6 +851,281 @@ export function mergeAndValidateGuardrailConfig(current, patch) {
   return next;
 }
 
+const ALLOWED_PROCESSING_KEYS = new Set(Object.keys(DEFAULT_PROCESSING_CONFIG));
+const ALLOWED_INGEST_PII_KEYS = new Set(['enabled', 'entities', 'custom_patterns']);
+
+function readQuantifierEnd(pattern, pos) {
+  if (pos >= pattern.length) return pos;
+  const ch = pattern[pos];
+  let end = pos;
+  if (ch === '*' || ch === '+' || ch === '?') {
+    end = pos + 1;
+  } else if (ch === '{') {
+    const match = BRACE_QUANT_RE.exec(pattern.slice(pos));
+    if (match) end = pos + match[0].length;
+  }
+  if (end > pos && end < pattern.length && (pattern[end] === '?' || pattern[end] === '+')) {
+    end += 1;
+  }
+  return end;
+}
+
+function assertSafeCustomRegex(rawPattern) {
+  if (typeof rawPattern !== 'string' || !rawPattern.trim()) {
+    throw badRequest('processing_config custom pattern must be a non-empty string.');
+  }
+  if (rawPattern.length > MAX_CUSTOM_PII_PATTERN_LEN) {
+    throw badRequest(
+      `processing_config custom pattern cannot exceed ${MAX_CUSTOM_PII_PATTERN_LEN} characters.`
+    );
+  }
+  if (BACKREF_RE.test(rawPattern)) {
+    throw badRequest('Backreferences are not allowed in custom PII regex patterns.');
+  }
+
+  const stack = [];
+  let inCharClass = false;
+  let i = 0;
+  while (i < rawPattern.length) {
+    const ch = rawPattern[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      if (i + 1 < rawPattern.length && rawPattern[i + 1] === '?') {
+        if (rawPattern.slice(i, i + 3) !== '(?:') {
+          throw badRequest(
+            "Custom PII regex patterns only support standard or non-capturing '(?:...)' groups."
+          );
+        }
+        i += 3;
+      } else {
+        i += 1;
+      }
+      stack.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === '|') {
+      if (stack.length > 0) stack[stack.length - 1].hasAlternation = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (stack.length === 0) {
+        throw badRequest("Unbalanced ')' in custom PII regex pattern.");
+      }
+      const frame = stack.pop();
+      const quantEnd = readQuantifierEnd(rawPattern, i + 1);
+      if (quantEnd > i + 1) {
+        if (frame.hasQuantifier || frame.hasAlternation) {
+          throw badRequest(
+            'Nested quantifiers or quantified alternations are disallowed to prevent ReDoS.'
+          );
+        }
+        for (const parent of stack) parent.hasQuantifier = true;
+        i = quantEnd;
+        continue;
+      }
+      if (frame.hasQuantifier) {
+        for (const parent of stack) parent.hasQuantifier = true;
+      }
+      i += 1;
+      continue;
+    }
+
+    const quantEnd = readQuantifierEnd(rawPattern, i);
+    if (quantEnd > i) {
+      for (const frame of stack) frame.hasQuantifier = true;
+      i = quantEnd;
+      continue;
+    }
+    i += 1;
+  }
+
+  let compiled;
+  try {
+    compiled = new RegExp(rawPattern);
+  } catch (err) {
+    throw badRequest(`Invalid custom PII regex pattern: ${err.message}`);
+  }
+  if (compiled.test('')) {
+    throw badRequest('Custom PII regex pattern cannot match an empty string.');
+  }
+}
+
+export function mergeAndValidateProcessingConfig(current, patch) {
+  const basePii = {
+    enabled: Boolean(current?.ingest_pii_redaction?.enabled ?? false),
+    entities: Array.isArray(current?.ingest_pii_redaction?.entities)
+      ? [...current.ingest_pii_redaction.entities]
+      : [...DEFAULT_PROCESSING_CONFIG.ingest_pii_redaction.entities],
+    custom_patterns: Array.isArray(current?.ingest_pii_redaction?.custom_patterns)
+      ? current.ingest_pii_redaction.custom_patterns.map((r) => ({ ...r }))
+      : [],
+  };
+  const base = {
+    ...DEFAULT_PROCESSING_CONFIG,
+    ...(isPlainObject(current) ? current : {}),
+    ingest_pii_redaction: basePii,
+  };
+
+  if (patch === undefined) return base;
+  if (!isPlainObject(patch)) {
+    throw badRequest('processing_config must be a JSON object.');
+  }
+  for (const key of Object.keys(patch)) {
+    if (!ALLOWED_PROCESSING_KEYS.has(key)) {
+      throw badRequest(`Unknown processing_config field '${key}'.`, 'INVALID_PROCESSING_CONFIG');
+    }
+  }
+
+  const next = { ...base, ingest_pii_redaction: { ...basePii } };
+
+  for (const boolKey of [
+    'text_normalization',
+    'dehyphenate_pdf',
+    'strip_headers_footers',
+    'strip_toc_lines',
+    'extract_tables',
+    'skip_blank_pages',
+    'enrich_metadata',
+    'deduplicate_chunks',
+    'near_deduplicate_chunks',
+  ]) {
+    if (boolKey in patch) {
+      if (typeof patch[boolKey] !== 'boolean') {
+        throw badRequest(`processing_config.${boolKey} must be a boolean.`);
+      }
+      next[boolKey] = patch[boolKey];
+    }
+  }
+
+  if ('header_footer_min_page_ratio' in patch) {
+    next.header_footer_min_page_ratio = assertFiniteNumber(
+      patch.header_footer_min_page_ratio,
+      'processing_config.header_footer_min_page_ratio',
+      { min: 0.3, max: 1.0 }
+    );
+  }
+
+  if ('tabular_mode' in patch) {
+    const val = String(patch.tabular_mode || '').trim().toLowerCase();
+    if (!TABULAR_MODES.has(val)) {
+      throw badRequest(
+        `processing_config.tabular_mode must be one of: ${[...TABULAR_MODES].join(', ')}.`
+      );
+    }
+    next.tabular_mode = val;
+  }
+
+  if ('ocr_mode' in patch) {
+    const val = String(patch.ocr_mode || '').trim().toLowerCase();
+    if (!OCR_MODES.has(val)) {
+      throw badRequest(
+        `processing_config.ocr_mode must be one of: ${[...OCR_MODES].join(', ')}.`
+      );
+    }
+    next.ocr_mode = val;
+  }
+
+  if ('min_chunk_tokens' in patch) {
+    next.min_chunk_tokens = assertFiniteNumber(
+      patch.min_chunk_tokens,
+      'processing_config.min_chunk_tokens',
+      { min: 0, max: 200, integer: true }
+    );
+  }
+
+  if ('min_alnum_ratio' in patch) {
+    next.min_alnum_ratio = assertFiniteNumber(
+      patch.min_alnum_ratio,
+      'processing_config.min_alnum_ratio',
+      { min: 0.0, max: 0.95 }
+    );
+  }
+
+  if ('simhash_max_hamming_distance' in patch) {
+    next.simhash_max_hamming_distance = assertFiniteNumber(
+      patch.simhash_max_hamming_distance,
+      'processing_config.simhash_max_hamming_distance',
+      { min: 0, max: 12, integer: true }
+    );
+  }
+
+  if ('ingest_pii_redaction' in patch) {
+    const rawPii = patch.ingest_pii_redaction;
+    if (!isPlainObject(rawPii)) {
+      throw badRequest('processing_config.ingest_pii_redaction must be a JSON object.');
+    }
+    for (const key of Object.keys(rawPii)) {
+      if (!ALLOWED_INGEST_PII_KEYS.has(key)) {
+        throw badRequest(`Unknown processing_config.ingest_pii_redaction field '${key}'.`);
+      }
+    }
+    const pii = next.ingest_pii_redaction;
+    if ('enabled' in rawPii) {
+      if (typeof rawPii.enabled !== 'boolean') {
+        throw badRequest('processing_config.ingest_pii_redaction.enabled must be a boolean.');
+      }
+      pii.enabled = rawPii.enabled;
+    }
+    if ('entities' in rawPii) {
+      if (!Array.isArray(rawPii.entities)) {
+        throw badRequest('processing_config.ingest_pii_redaction.entities must be an array.');
+      }
+      const validEntities = rawPii.entities.map((e) => String(e).trim().toLowerCase());
+      for (const entity of validEntities) {
+        if (!PII_ENTITIES.has(entity)) {
+          throw badRequest(
+            `Unsupported PII entity '${entity}'. Allowed: ${[...PII_ENTITIES].join(', ')}.`
+          );
+        }
+      }
+      pii.entities = [...new Set(validEntities)];
+    }
+    if ('custom_patterns' in rawPii) {
+      if (!Array.isArray(rawPii.custom_patterns)) {
+        throw badRequest(
+          'processing_config.ingest_pii_redaction.custom_patterns must be an array.'
+        );
+      }
+      if (rawPii.custom_patterns.length > MAX_CUSTOM_PII_RULES) {
+        throw badRequest(
+          `processing_config.ingest_pii_redaction.custom_patterns cannot exceed ${MAX_CUSTOM_PII_RULES} rules.`
+        );
+      }
+      const validatedRules = [];
+      for (const rule of rawPii.custom_patterns) {
+        if (!isPlainObject(rule)) {
+          throw badRequest('Each custom PII rule must be an object { label, pattern }.');
+        }
+        const label = String(rule.label || '').replace(/\s+/g, ' ').trim();
+        if (!CUSTOM_PII_LABEL_RE.test(label)) {
+          throw badRequest(
+            'Custom PII label must be 1-32 alphanumeric, space, underscore, or hyphen characters.'
+          );
+        }
+        assertSafeCustomRegex(rule.pattern);
+        validatedRules.push({ label, pattern: rule.pattern });
+      }
+      pii.custom_patterns = validatedRules;
+    }
+  }
+
+  return next;
+}
+
 function buildGuardrailPresetDefaults(preset) {
   switch (preset) {
     case 'strict_enterprise':
@@ -585,7 +1161,7 @@ function buildGuardrailPresetDefaults(preset) {
   }
 }
 
-async function verifyWorkspaceConnection(workspaceId, connectionId, expectedPurpose, fieldName) {
+export async function verifyWorkspaceConnection(workspaceId, connectionId, expectedPurpose, fieldName) {
   if (connectionId === null || connectionId === undefined || connectionId === '') {
     return null;
   }
@@ -794,10 +1370,32 @@ router.post(
         req.body?.chunk_overlap !== undefined ? req.body.chunk_overlap : 64;
       const rawStrategy = req.body?.chunking_strategy || 'recursive';
       const chunkCfg = validateChunkConfig(rawChunkSize, rawChunkOverlap, rawStrategy);
+      const chunkingConfig = mergeAndValidateChunkingConfig(
+        DEFAULT_CHUNKING_CONFIG,
+        req.body?.chunking_config
+      );
+      if (chunkingConfig.proposition_llm_connection_id) {
+        await verifyWorkspaceConnection(
+          req.workspaceId,
+          chunkingConfig.proposition_llm_connection_id,
+          'chat',
+          'chunking_config.proposition_llm_connection_id'
+        );
+      }
+      if (chunkingConfig.contextual_enrichment.llm_connection_id) {
+        await verifyWorkspaceConnection(
+          req.workspaceId,
+          chunkingConfig.contextual_enrichment.llm_connection_id,
+          'chat',
+          'chunking_config.contextual_enrichment.llm_connection_id'
+        );
+      }
 
       const warnings = computeChunkSizeWarnings(
         chunkCfg.chunk_size,
-        Number(embeddingSel.model.max_tokens)
+        Number(embeddingSel.model.max_tokens),
+        chunkCfg.chunking_strategy,
+        chunkingConfig
       );
 
       const systemPrompt =
@@ -841,6 +1439,11 @@ router.post(
         req.body?.guardrail_config
       );
 
+      const processingConfig = mergeAndValidateProcessingConfig(
+        DEFAULT_PROCESSING_CONFIG,
+        req.body?.processing_config
+      );
+
       let ingestionConfig = {};
       if (req.body?.ingestion_config !== undefined) {
         if (!['owner', 'admin'].includes(req.workspaceRole)) {
@@ -872,16 +1475,18 @@ router.post(
            chunk_size,
            chunk_overlap,
            chunking_strategy,
+           chunking_config,
            retrieval_config,
            system_prompt,
            prompt_config,
            generation_config,
            guardrail_config,
-           ingestion_config
+           ingestion_config,
+           processing_config
          )
          VALUES (
            $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid,
-           $9, $10, $11, $12::jsonb, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb
+           $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb
          )
          RETURNING id`,
         [
@@ -896,12 +1501,14 @@ router.post(
           chunkCfg.chunk_size,
           chunkCfg.chunk_overlap,
           chunkCfg.chunking_strategy,
+          JSON.stringify(chunkingConfig),
           JSON.stringify(retrievalConfig),
           systemPrompt,
           JSON.stringify(promptConfig),
           JSON.stringify(generationConfig),
           JSON.stringify(guardrailConfig),
           JSON.stringify(ingestionConfig),
+          JSON.stringify(processingConfig),
         ]
       );
 
@@ -911,6 +1518,20 @@ router.post(
          LIMIT 1`,
         [inserted.rows[0].id, req.workspaceId]
       );
+
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'kb.created',
+        resourceType: 'knowledge_base',
+        resourceId: inserted.rows[0].id,
+        summary: `Created Knowledge Base ${name}`,
+        diffMetadata: {
+          name,
+          embedding_model_id: embeddingSel.embedding_model_id,
+          embedding_dim: embeddingSel.embedding_dim,
+        },
+      });
 
       return res.status(201).json({
         knowledge_base: fullRes.rows[0],
@@ -944,7 +1565,9 @@ router.get('/:kbId', requireAuth, requireWorkspaceRole(null), async (req, res, n
     const kb = rows[0];
     const warnings = computeChunkSizeWarnings(
       Number(kb.chunk_size),
-      Number(kb.embedding_model_max_tokens)
+      Number(kb.embedding_model_max_tokens),
+      kb.chunking_strategy,
+      kb.chunking_config
     );
     const platformGuardrailLimits = await loadPlatformGuardrailLimits();
 
@@ -1018,6 +1641,8 @@ router.patch(
       }
 
       let effectiveChunkSize = Number(existing.chunk_size);
+      let effectiveStrategy = existing.chunking_strategy;
+      let effectiveChunkingConfig = existing.chunking_config;
       if (
         'chunk_size' in body ||
         'chunk_overlap' in body ||
@@ -1035,12 +1660,45 @@ router.patch(
           'chunking_strategy' in body ? body.chunking_strategy : existing.chunking_strategy
         );
         effectiveChunkSize = chunkCfg.chunk_size;
+        effectiveStrategy = chunkCfg.chunking_strategy;
         updates.push(`chunk_size = $${idx++}`);
         values.push(chunkCfg.chunk_size);
         updates.push(`chunk_overlap = $${idx++}`);
         values.push(chunkCfg.chunk_overlap);
         updates.push(`chunking_strategy = $${idx++}`);
         values.push(chunkCfg.chunking_strategy);
+      }
+
+      if ('chunking_config' in body) {
+        if (existing.status === 'reindexing') {
+          return res.status(409).json({
+            error: 'Cannot edit chunking configuration while the Knowledge Base is re-indexing.',
+            code: 'KB_REINDEXING',
+          });
+        }
+        const merged = mergeAndValidateChunkingConfig(
+          existing.chunking_config,
+          body.chunking_config
+        );
+        if (merged.proposition_llm_connection_id) {
+          await verifyWorkspaceConnection(
+            req.workspaceId,
+            merged.proposition_llm_connection_id,
+            'chat',
+            'chunking_config.proposition_llm_connection_id'
+          );
+        }
+        if (merged.contextual_enrichment.llm_connection_id) {
+          await verifyWorkspaceConnection(
+            req.workspaceId,
+            merged.contextual_enrichment.llm_connection_id,
+            'chat',
+            'chunking_config.contextual_enrichment.llm_connection_id'
+          );
+        }
+        effectiveChunkingConfig = merged;
+        updates.push(`chunking_config = $${idx++}::jsonb`);
+        values.push(JSON.stringify(merged));
       }
 
       if ('default_llm_connection_id' in body) {
@@ -1107,6 +1765,21 @@ router.patch(
         values.push(JSON.stringify(merged));
       }
 
+      if ('processing_config' in body) {
+        if (existing.status === 'reindexing') {
+          return res.status(409).json({
+            error: 'Cannot edit data processing settings while the Knowledge Base is re-indexing.',
+            code: 'KB_REINDEXING',
+          });
+        }
+        const merged = mergeAndValidateProcessingConfig(
+          existing.processing_config,
+          body.processing_config
+        );
+        updates.push(`processing_config = $${idx++}::jsonb`);
+        values.push(JSON.stringify(merged));
+      }
+
       const extraWarnings = [];
       let platformGuardrailLimits = null;
       if ('ingestion_config' in body) {
@@ -1152,10 +1825,22 @@ router.patch(
         [kbId, req.workspaceId]
       );
 
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'kb.updated',
+        resourceType: 'knowledge_base',
+        resourceId: kbId,
+        summary: `Updated Knowledge Base ${refreshed.rows[0]?.name || kbId}`,
+        diffMetadata: { updated_fields: Object.keys(req.body || {}) },
+      });
+
       const warnings = [
         ...computeChunkSizeWarnings(
           effectiveChunkSize,
-          Number(existing.embedding_model_max_tokens)
+          Number(existing.embedding_model_max_tokens),
+          effectiveStrategy,
+          effectiveChunkingConfig
         ),
         ...extraWarnings,
       ];
@@ -1220,6 +1905,26 @@ router.post(
         body.chunk_overlap !== undefined ? body.chunk_overlap : existing.chunk_overlap,
         body.chunking_strategy || existing.chunking_strategy
       );
+      const nextChunkingConfig = mergeAndValidateChunkingConfig(
+        existing.chunking_config,
+        body.chunking_config
+      );
+      if (nextChunkingConfig.proposition_llm_connection_id) {
+        await verifyWorkspaceConnection(
+          req.workspaceId,
+          nextChunkingConfig.proposition_llm_connection_id,
+          'chat',
+          'chunking_config.proposition_llm_connection_id'
+        );
+      }
+      if (nextChunkingConfig.contextual_enrichment.llm_connection_id) {
+        await verifyWorkspaceConnection(
+          req.workspaceId,
+          nextChunkingConfig.contextual_enrichment.llm_connection_id,
+          'chat',
+          'chunking_config.contextual_enrichment.llm_connection_id'
+        );
+      }
 
       const rawReparse =
         body.reparse !== undefined ? String(body.reparse).trim().toLowerCase() : 'none';
@@ -1232,7 +1937,9 @@ router.post(
 
       const warnings = computeChunkSizeWarnings(
         chunkCfg.chunk_size,
-        Number(embeddingSel.model.max_tokens)
+        Number(embeddingSel.model.max_tokens),
+        chunkCfg.chunking_strategy,
+        nextChunkingConfig
       );
 
       const client = await dbPool.connect();
@@ -1270,6 +1977,7 @@ router.post(
           chunk_size: chunkCfg.chunk_size,
           chunk_overlap: chunkCfg.chunk_overlap,
           chunking_strategy: chunkCfg.chunking_strategy,
+          chunking_config: nextChunkingConfig,
           reparse: rawReparse,
         };
 
@@ -1292,6 +2000,20 @@ router.post(
 
       // Best-effort nudge so worker picks up immediately
       nudgeIngestionWorker(req.requestId);
+
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'kb.reindex_started',
+        resourceType: 'knowledge_base',
+        resourceId: kbId,
+        summary: `Started re-indexing KB ${kbId} to version ${targetVersion}`,
+        diffMetadata: {
+          target_version: targetVersion,
+          reparse: rawReparse,
+          job_id: jobId,
+        },
+      });
 
       return res.status(202).json({
         job_id: jobId,
@@ -1339,6 +2061,22 @@ router.delete(
           WHERE id = $1::uuid AND workspace_id = $2::uuid`,
         [kbId, req.workspaceId]
       );
+
+      await cancelIngestionJobs({
+        workspaceId: req.workspaceId,
+        kbId,
+        requestId: req.requestId,
+      });
+
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'kb.deleted',
+        resourceType: 'knowledge_base',
+        resourceId: kbId,
+        summary: `Deleted Knowledge Base ${kbId}`,
+        diffMetadata: { deleted_storage_files: cleanup.deletedPaths },
+      });
 
       return res.json({
         deleted: true,

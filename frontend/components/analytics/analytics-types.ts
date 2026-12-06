@@ -9,11 +9,15 @@ export interface WorkspaceAnalyticsSummary {
   ready_documents: number;
   processing_documents: number;
   error_documents: number;
+  expired_documents?: number;
+  expiring_soon_documents?: number;
   total_chunks: number;
   embedding_dims: number[];
   total_queries: number;
   playground_queries: number;
   api_queries: number;
+  cache_hits?: number;
+  cache_hit_rate?: number | null;
   p50_latency_ms: number | null;
   p95_latency_ms: number | null;
   total_input_tokens: number;
@@ -101,6 +105,14 @@ export interface RecentSessionFeedItem {
   created_at: string;
 }
 
+export interface StageLatencyBreakdownItem {
+  stage: string;
+  p50_ms: number;
+  p95_ms: number;
+  avg_ms: number;
+  sample_count: number;
+}
+
 export interface WorkspaceAnalyticsOverviewResponse {
   workspace_id: string;
   days: AnalyticsDays;
@@ -108,6 +120,7 @@ export interface WorkspaceAnalyticsOverviewResponse {
   source: AnalyticsSource;
   generated_at: string;
   summary: WorkspaceAnalyticsSummary;
+  stage_latency_breakdown?: StageLatencyBreakdownItem[];
   query_timeline: QueryTimelinePoint[];
   tokens_by_model: ModelTokenUsageMetric[];
   ingestion_health: IngestionHealthMetric;

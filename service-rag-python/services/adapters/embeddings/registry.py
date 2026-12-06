@@ -74,7 +74,7 @@ def get_hf_hub_cache_dir() -> Path:
 
 
 def is_hf_model_cached(model_name: str, *, cache_dir: Optional[Path] = None) -> bool:
-    """Check whether a local HuggingFace model already has a cached snapshot on disk."""
+    """Check whether a local HuggingFace model already has a non-empty snapshot on disk."""
     if not model_name:
         return False
     base = cache_dir or get_hf_hub_cache_dir()
@@ -83,7 +83,15 @@ def is_hf_model_cached(model_name: str, *, cache_dir: Optional[Path] = None) -> 
     if not snapshots_dir.is_dir():
         return False
     try:
-        return any(child.is_dir() for child in snapshots_dir.iterdir())
+        for child in snapshots_dir.iterdir():
+            if not child.is_dir():
+                continue
+            try:
+                if any(entry.is_file() or entry.is_symlink() for entry in child.iterdir()):
+                    return True
+            except OSError:
+                continue
+        return False
     except OSError:
         return False
 

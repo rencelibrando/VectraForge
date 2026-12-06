@@ -8,6 +8,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { ragFetch } from '../utils/ragClient.js';
 import { dbPool } from './db.js';
 
 const PLATFORM_API_KEY_ENV = Object.freeze({
@@ -64,7 +65,18 @@ export function isLocalHfModelCached(modelName, cacheDir = getHfHubCacheDir()) {
   const snapshotsDir = path.join(cacheDir, folder, 'snapshots');
   try {
     const entries = fs.readdirSync(snapshotsDir, { withFileTypes: true });
-    return entries.some((entry) => entry.isDirectory());
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const files = fs.readdirSync(path.join(snapshotsDir, entry.name), { withFileTypes: true });
+        if (files.some((item) => item.isFile() || item.isSymbolicLink())) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -83,7 +95,20 @@ async function isLocalHfModelCachedAsync(modelName, cacheDir = getHfHubCacheDir(
   let found = false;
   try {
     const entries = await fs.promises.readdir(snapshotsDir, { withFileTypes: true });
-    found = entries.some((entry) => entry.isDirectory());
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const files = await fs.promises.readdir(path.join(snapshotsDir, entry.name), {
+          withFileTypes: true,
+        });
+        if (files.some((item) => item.isFile() || item.isSymbolicLink())) {
+          found = true;
+          break;
+        }
+      } catch {
+        continue;
+      }
+    }
   } catch {
     found = false;
   }
@@ -92,6 +117,50 @@ async function isLocalHfModelCachedAsync(modelName, cacheDir = getHfHubCacheDir(
   }
   hfCacheStatusMap.set(key, { value: found, expiresAt: now + HF_CACHE_CHECK_TTL_MS });
   return found;
+}
+
+async function fetchLiveRuntimeOverrides() {
+  try {
+    const res = await dbPool.query(
+      `SELECT embedding_device,
+              allow_trust_remote_code_models,
+              hf_hub_offline,
+              transformers_offline
+         FROM public.platform_runtime_settings
+        WHERE id = 'default'
+        LIMIT 1`
+    );
+    return res.rows?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPythonLocalCacheStatus(workspaceId, requestId) {
+  try {
+    const headers = workspaceId ? { 'x-workspace-id': String(workspaceId) } : {};
+    const resp = await ragFetch('/models/embeddings', {
+      method: 'GET',
+      headers,
+      timeoutMs: 1500,
+      requestId,
+    });
+    if (!resp.ok) return null;
+    const payload = await resp.json();
+    if (!payload || !Array.isArray(payload.models)) return null;
+    const cacheMap = new Map();
+    for (const model of payload.models) {
+      if (model?.deployment_type === 'local' && typeof model.is_downloaded === 'boolean') {
+        cacheMap.set(model.model_name, model.is_downloaded);
+      }
+    }
+    return {
+      cacheMap,
+      runtime: payload.runtime || null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function loadEnabledCatalogRows() {
@@ -145,13 +214,11 @@ function hasPlatformApiKey(provider) {
  * and runtime readiness indicators. Never selects or exposes `encrypted_api_key`.
  *
  * @param {string} workspaceId
+ * @param {{ requestId?: string, skipPythonProbe?: boolean }} [options]
  * @returns {Promise<{ models: Array<Record<string, unknown>>, runtime: Record<string, unknown> }>}
  */
-export async function listWorkspaceEmbeddingModels(workspaceId) {
-  const allowRemoteCode = isRemoteCodeAllowed();
-  const offlineMode = isHfOfflineMode();
-
-  const [catalogRows, connRes] = await Promise.all([
+export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
+  const [catalogRows, connRes, runtimeRow, pySnapshot] = await Promise.all([
     loadEnabledCatalogRows(),
     dbPool.query(
       `SELECT
@@ -170,7 +237,33 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
        ORDER BY is_default DESC, created_at ASC`,
       [workspaceId]
     ),
+    fetchLiveRuntimeOverrides(),
+    options.skipPythonProbe
+      ? Promise.resolve(null)
+      : fetchPythonLocalCacheStatus(workspaceId, options.requestId),
   ]);
+
+  const embeddingDevice = (
+    pySnapshot?.runtime?.embedding_device ||
+    runtimeRow?.embedding_device ||
+    process.env.EMBEDDING_DEVICE ||
+    'cpu'
+  )
+    .trim()
+    .toLowerCase();
+  const allowRemoteCode =
+    typeof pySnapshot?.runtime?.allow_remote_code === 'boolean'
+      ? pySnapshot.runtime.allow_remote_code
+      : typeof runtimeRow?.allow_trust_remote_code_models === 'boolean'
+        ? runtimeRow.allow_trust_remote_code_models
+        : isRemoteCodeAllowed();
+  const offlineMode =
+    typeof pySnapshot?.runtime?.hf_hub_offline === 'boolean'
+      ? pySnapshot.runtime.hf_hub_offline
+      : typeof runtimeRow?.hf_hub_offline === 'boolean' ||
+          typeof runtimeRow?.transformers_offline === 'boolean'
+        ? Boolean(runtimeRow?.hf_hub_offline) || Boolean(runtimeRow?.transformers_offline)
+        : isHfOfflineMode();
 
   const workspaceConns = connRes.rows || [];
   const providerKeyMap = new Map();
@@ -185,31 +278,34 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
   const customEmbeddingConns = workspaceConns.filter((c) => c.purpose === 'embedding');
 
   const localCachedMap = new Map();
-  if (offlineMode) {
-    const localRows = catalogRows.filter(
-      (row) => row.deployment_type === 'local' && !(row.requires_remote_code && !allowRemoteCode)
-    );
-    const checks = await Promise.all(
-      localRows.map(async (row) => [row.model_name, await isLocalHfModelCachedAsync(row.model_name)])
-    );
-    for (const [name, cached] of checks) {
-      localCachedMap.set(name, cached);
-    }
+  const localRows = catalogRows.filter((row) => row.deployment_type === 'local');
+  const checks = await Promise.all(
+    localRows.map(async (row) => {
+      if (pySnapshot?.cacheMap?.has(row.model_name)) {
+        return [row.model_name, Boolean(pySnapshot.cacheMap.get(row.model_name))];
+      }
+      return [row.model_name, await isLocalHfModelCachedAsync(row.model_name)];
+    })
+  );
+  for (const [name, cached] of checks) {
+    localCachedMap.set(name, cached);
   }
 
   const models = catalogRows.map((row) => {
     const deploymentType = row.deployment_type;
     let isReady = true;
+    let isDownloaded = null;
     let readinessReason = null;
     let connectedKeyHint = null;
     let connectionId = null;
 
     if (deploymentType === 'local') {
+      isDownloaded = Boolean(localCachedMap.get(row.model_name));
       if (row.requires_remote_code && !allowRemoteCode) {
         isReady = false;
         readinessReason =
           'Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine.';
-      } else if (offlineMode && !localCachedMap.get(row.model_name)) {
+      } else if (offlineMode && !isDownloaded) {
         isReady = false;
         readinessReason =
           'Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally.';
@@ -256,6 +352,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
       recommended_for: row.recommended_for || '',
       is_enabled: Boolean(row.is_enabled),
       is_ready: isReady,
+      is_downloaded: isDownloaded,
       readiness_reason: readinessReason,
       connected_key_hint: connectedKeyHint,
       connection_id: connectionId,
@@ -286,6 +383,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
       recommended_for: `Workspace custom endpoint (${conn.base_url || conn.provider})`,
       is_enabled: true,
       is_ready: conn.last_test_status !== 'error',
+      is_downloaded: null,
       readiness_reason:
         conn.last_test_status === 'error'
           ? 'Last connection probe failed; re-test in Models & APIs.'
@@ -301,7 +399,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId) {
   return {
     models,
     runtime: {
-      embedding_device: (process.env.EMBEDDING_DEVICE || 'cpu').trim().toLowerCase(),
+      embedding_device: embeddingDevice,
       allow_remote_code: allowRemoteCode,
       hf_hub_offline: offlineMode,
     },

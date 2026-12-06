@@ -15,6 +15,7 @@ import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch, getActiveAccessToken } from "@/lib/api-client";
 import { apiUrl } from "@/lib/config";
 import { runResumableStream, type StreamEvent } from "@/lib/resumable-stream";
+import { buildMetadataFilterFromRows, type MetadataFilterRowDraft } from "@/lib/retrieval-config";
 import { supabase } from "@/lib/supabase";
 import type {
   ChatMessageRecord,
@@ -22,6 +23,7 @@ import type {
   CitationItem,
   KnowledgeBase,
   LLMConnection,
+  MetadataFilterOperator,
   RagAnalytics,
   RetrieveResponse,
   RetrievedChunk,
@@ -31,6 +33,7 @@ export type PlaygroundMode = "chat" | "retrieve";
 
 export interface MetadataFilterEntry {
   key: string;
+  op?: MetadataFilterOperator;
   value: string;
 }
 
@@ -50,6 +53,13 @@ interface ChatContextValue {
   setMode: (mode: PlaygroundMode) => void;
   selectedKbId: string;
   setSelectedKbId: (kbId: string) => void;
+  extraKbIds: string[];
+  setExtraKbIds: React.Dispatch<React.SetStateAction<string[]>>;
+  activeKbIds: string[];
+  bypassCache: boolean;
+  setBypassCache: (bypass: boolean) => void;
+  aclGroupsInput: string;
+  setAclGroupsInput: (val: string) => void;
   selectedKb: KnowledgeBase | null;
   selectedLlmId: string;
   setSelectedLlmId: (llmId: string) => void;
@@ -83,16 +93,21 @@ interface ChatContextValue {
 const ChatContext = createContext<ChatContextValue | undefined>(undefined);
 const ChatStatusContext = createContext<{ isTyping: boolean }>({ isTyping: false });
 
-function parseMetadataFilterMap(entries: MetadataFilterEntry[]): Record<string, string> | null {
-  const out: Record<string, string> = {};
-  for (const item of entries) {
-    const k = item.key.trim();
-    const v = item.value.trim();
-    if (k && v) {
-      out[k] = v;
-    }
-  }
-  return Object.keys(out).length > 0 ? out : null;
+function parseMetadataFilterMap(entries: MetadataFilterEntry[]): Record<string, unknown> | null {
+  const rows: MetadataFilterRowDraft[] = entries.map((item) => ({
+    key: item.key,
+    op: item.op || "$eq",
+    value: item.value,
+  }));
+  return buildMetadataFilterFromRows(rows);
+}
+
+function parseAclGroups(raw: string): string[] | undefined {
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts.slice(0, 64) : undefined;
 }
 
 function makeTempId(prefix: string): string {
@@ -113,6 +128,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
   const [mode, setMode] = useState<PlaygroundMode>("chat");
   const [selectedKbIdState, setSelectedKbIdState] = useState<string>("");
+  const [extraKbIds, setExtraKbIds] = useState<string[]>([]);
+  const [bypassCache, setBypassCache] = useState<boolean>(false);
+  const [aclGroupsInput, setAclGroupsInput] = useState<string>("");
   const [selectedLlmId, setSelectedLlmId] = useState<string>("");
   const [llmConnections, setLlmConnections] = useState<LLMConnection[]>([]);
   const [loadingLlms, setLoadingLlms] = useState(false);
@@ -184,6 +202,18 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       knowledgeBases.find((kb) => (kb.ready_document_count ?? 0) > 0) || knowledgeBases[0];
     return preferred?.id ?? "";
   }, [knowledgeBases, selectedKbIdState]);
+
+  const activeKbIds = useMemo(() => {
+    if (!selectedKbId) return [];
+    const merged = [selectedKbId];
+    for (const id of extraKbIds) {
+      if (id !== selectedKbId && knowledgeBases.some((kb) => kb.id === id) && !merged.includes(id)) {
+        merged.push(id);
+      }
+      if (merged.length >= 8) break;
+    }
+    return merged;
+  }, [extraKbIds, knowledgeBases, selectedKbId]);
 
   const selectedKb = useMemo(
     () => knowledgeBases.find((kb) => kb.id === selectedKbId) ?? null,
@@ -490,6 +520,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
       setError(null);
       const filterObj = parseMetadataFilterMap(metadataFilters);
+      const aclGroups = parseAclGroups(aclGroupsInput);
+      const isMultiKb = activeKbIds.length > 1;
 
       if (mode === "retrieve") {
         setIsTyping(true);
@@ -501,9 +533,11 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             method: "POST",
             workspaceId: activeWorkspaceId,
             json: {
-              kb_id: selectedKbId,
+              ...(isMultiKb ? { kb_ids: activeKbIds } : { kb_id: selectedKbId }),
               query: queryText,
               metadata_filter: filterObj,
+              ...(aclGroups ? { acl_groups: aclGroups } : {}),
+              bypass_cache: bypassCache,
             },
           });
           setRetrievalResults(Array.isArray(res.chunks) ? res.chunks : []);
@@ -601,13 +635,15 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
                 ...(selectedLlmId ? { "x-llm-connection-id": selectedLlmId } : {}),
               },
               body: JSON.stringify({
-                kb_id: selectedKbId,
+                ...(isMultiKb ? { kb_ids: activeKbIds } : { kb_id: selectedKbId }),
                 llm_connection_id: selectedLlmId || null,
                 session_id: activeSid,
                 query: queryText,
                 stream: true,
                 include_citations: true,
                 metadata_filter: filterObj,
+                ...(aclGroups ? { acl_groups: aclGroups } : {}),
+                bypass_cache: bypassCache,
                 history: historyPayload,
               }),
             });
@@ -639,8 +675,11 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [
+      aclGroupsInput,
+      activeKbIds,
       activeWorkspaceId,
       attachEventHandler,
+      bypassCache,
       flushPendingDelta,
       getAccessToken,
       metadataFilters,
@@ -657,6 +696,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       setMode,
       selectedKbId,
       setSelectedKbId,
+      extraKbIds,
+      setExtraKbIds,
+      activeKbIds,
+      bypassCache,
+      setBypassCache,
+      aclGroupsInput,
+      setAclGroupsInput,
       selectedKb,
       selectedLlmId,
       setSelectedLlmId,
@@ -687,34 +733,38 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       stopGeneration,
     }),
     [
-      mode,
-      selectedKbId,
-      setSelectedKbId,
-      selectedKb,
-      selectedLlmId,
-      visibleLlmConnections,
+      aclGroupsInput,
+      activeKbIds,
+      bypassCache,
+      clearError,
+      error,
+      extraKbIds,
+      isLoadingSession,
+      isTyping,
+      loadSession,
       loadingLlms,
+      messages,
       metadataFilters,
+      mode,
+      retrievalAbstained,
+      retrievalIndexVersion,
+      retrievalLatencyMs,
+      retrievalQuery,
+      retrievalReranker,
+      retrievalResults,
+      selectedKb,
+      selectedKbId,
+      selectedLlmId,
+      selectedTurnId,
+      sendQuery,
       sessionId,
       sessionTitle,
-      messages,
-      selectedTurnId,
-      retrievalQuery,
-      retrievalResults,
-      retrievalLatencyMs,
-      retrievalReranker,
-      retrievalIndexVersion,
-      retrievalAbstained,
-      isTyping,
-      isLoadingSession,
-      statusStage,
-      statusMessage,
-      error,
-      clearError,
+      setSelectedKbId,
       startNewChat,
-      loadSession,
-      sendQuery,
+      statusMessage,
+      statusStage,
       stopGeneration,
+      visibleLlmConnections,
     ]
   );
 

@@ -2,7 +2,8 @@
 
 import React from "react";
 import { Cpu, Layers, Loader2, RefreshCw, Save } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { ChunkingStrategyPanel } from "@/components/knowledge-bases/chunking-strategy-panel";
+import { DataProcessingCard } from "@/components/knowledge-bases/data-processing-card";
 import { IngestionGuardrailsCard } from "@/components/knowledge-bases/ingestion-guardrails-card";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,22 +14,15 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { SelectField } from "@/components/ui/select";
 import type {
   ChunkSizeWarning,
   ChunkingStrategy,
+  KbChunkingConfig,
+  KbProcessingConfig,
   KnowledgeBase,
+  LLMConnection,
   PlatformGuardrailLimits,
 } from "@/types/rag-contracts";
-
-const CHUNKING_OPTIONS: Array<{ value: ChunkingStrategy; label: string }> = [
-  { value: "recursive", label: "Recursive" },
-  { value: "heading", label: "Heading-Aware" },
-  { value: "sentence", label: "Sentence" },
-  { value: "fixed_words", label: "Fixed Window" },
-];
 
 interface KbIndexingTabProps {
   kb: KnowledgeBase;
@@ -43,11 +37,19 @@ interface KbIndexingTabProps {
   onChunkSizeChange: (val: number) => void;
   chunkOverlap: number;
   onChunkOverlapChange: (val: number) => void;
+  chunkingConfig: KbChunkingConfig;
+  onChunkingConfigChange: (next: KbChunkingConfig) => void;
+  chatConnections: LLMConnection[];
   savingSettings: boolean;
   settingsFeedback: { type: "success" | "error"; message: string } | null;
+  processingConfig: KbProcessingConfig;
+  onProcessingConfigChange: (next: KbProcessingConfig) => void;
+  savingProcessing: boolean;
+  processingFeedback: { type: "success" | "error"; message: string } | null;
   platformGuardrailLimits: PlatformGuardrailLimits;
   onOpenReindex: () => void;
   onSaveSettings: () => Promise<boolean>;
+  onSaveProcessingConfig: () => Promise<boolean>;
   onIngestionGuardrailsUpdated: (
     updatedKb: KnowledgeBase,
     updatedWarnings: ChunkSizeWarning[]
@@ -71,11 +73,19 @@ export function KbIndexingTab({
   onChunkSizeChange,
   chunkOverlap,
   onChunkOverlapChange,
+  chunkingConfig,
+  onChunkingConfigChange,
+  chatConnections,
   savingSettings,
   settingsFeedback,
+  processingConfig,
+  onProcessingConfigChange,
+  savingProcessing,
+  processingFeedback,
   platformGuardrailLimits,
   onOpenReindex,
   onSaveSettings,
+  onSaveProcessingConfig,
   onIngestionGuardrailsUpdated,
 }: KbIndexingTabProps) {
   return (
@@ -150,71 +160,20 @@ export function KbIndexingTab({
         </CardHeader>
 
         <CardContent className="pt-4 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="kb-idx-strategy" className="text-xs font-medium text-foreground">
-                Strategy
-              </Label>
-              <SelectField
-                id="kb-idx-strategy"
-                size="sm"
-                value={chunkStrategy}
-                onValueChange={(v) => onChunkStrategyChange(v as ChunkingStrategy)}
-                disabled={!canEdit || isReindexing}
-                options={CHUNKING_OPTIONS}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="kb-idx-size" className="text-xs font-medium text-foreground">
-                Chunk Size (tokens)
-              </Label>
-              <Input
-                id="kb-idx-size"
-                type="number"
-                min={100}
-                max={4000}
-                value={chunkSize}
-                onChange={(e) => onChunkSizeChange(Number(e.target.value) || 0)}
-                onBlur={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  onChunkSizeChange(Number.isNaN(n) ? 512 : Math.max(100, Math.min(4000, n)));
-                }}
-                disabled={!canEdit || isReindexing}
-                className="rounded-xl h-8 text-xs"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="kb-idx-overlap" className="text-xs font-medium text-foreground">
-                Overlap (tokens)
-              </Label>
-              <Input
-                id="kb-idx-overlap"
-                type="number"
-                min={0}
-                max={Math.floor(chunkSize / 2)}
-                value={chunkOverlap}
-                onChange={(e) => onChunkOverlapChange(Number(e.target.value) || 0)}
-                onBlur={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  onChunkOverlapChange(
-                    Number.isNaN(n) ? 64 : Math.max(0, Math.min(Math.floor(chunkSize / 2), n))
-                  );
-                }}
-                disabled={!canEdit || isReindexing}
-                className="rounded-xl h-8 text-xs"
-              />
-            </div>
-          </div>
-
-          {chunkSize > modelMaxTokens && (
-            <StatusBanner variant="warning">
-              Chunk size ({chunkSize}) exceeds {kb.embedding_model_id}&apos;s{" "}
-              {modelMaxTokens}-token limit. Consider setting chunk size &lt;={" "}
-              {Math.max(100, Math.min(512, modelMaxTokens - 32))}.
-            </StatusBanner>
-          )}
+          <ChunkingStrategyPanel
+            strategy={chunkStrategy}
+            onStrategyChange={onChunkStrategyChange}
+            chunkSize={chunkSize}
+            onChunkSizeChange={onChunkSizeChange}
+            chunkOverlap={chunkOverlap}
+            onChunkOverlapChange={onChunkOverlapChange}
+            chunkingConfig={chunkingConfig}
+            onChunkingConfigChange={onChunkingConfigChange}
+            chatConnections={chatConnections}
+            modelMaxTokens={modelMaxTokens}
+            embeddingModelId={kb.embedding_model_id}
+            disabled={!canEdit || isReindexing}
+          />
         </CardContent>
 
         <CardFooter className="border-t border-border/60 py-3.5 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
@@ -254,6 +213,16 @@ export function KbIndexingTab({
           )}
         </CardFooter>
       </Card>
+
+      <DataProcessingCard
+        processingConfig={processingConfig}
+        onChange={onProcessingConfigChange}
+        canEdit={canEdit}
+        isReindexing={isReindexing}
+        saving={savingProcessing}
+        feedback={processingFeedback}
+        onSave={onSaveProcessingConfig}
+      />
 
       {activeWorkspaceId && (
         <IngestionGuardrailsCard

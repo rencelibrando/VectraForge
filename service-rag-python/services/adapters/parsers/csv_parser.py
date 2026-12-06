@@ -11,15 +11,15 @@ from services.adapters.parsers.common import (
     build_normalized_document,
     decode_text_bytes,
 )
+from services.adapters.preprocessors.tabular_serializer import (
+    escape_table_cell,
+    serialize_table,
+)
 from services.ports.parser import BaseDocumentParser
 
 
-def _escape_cell(val: str) -> str:
-    return " ".join(str(val or "").split()).replace("|", "\\|")
-
-
 class CsvParser(BaseDocumentParser):
-    """Parses CSV files into row-batched Markdown tables with headers on every segment."""
+    """Parses CSV files into row-batched Markdown tables or row KV records."""
 
     supported_extensions: FrozenSet[str] = frozenset({".csv"})
 
@@ -41,6 +41,7 @@ class CsvParser(BaseDocumentParser):
         workspace_id: str = "",
         kb_id: str = "",
         mime_type: Optional[str] = None,
+        tabular_mode: str = "markdown_table",
     ) -> NormalizedDocument:
         warnings: List[str] = []
         text, decode_warn = decode_text_bytes(file_bytes)
@@ -49,7 +50,7 @@ class CsvParser(BaseDocumentParser):
 
         reader = csv.reader(io.StringIO(text))
         all_rows = [
-            [_escape_cell(c) for c in row]
+            [escape_table_cell(c) for c in row]
             for row in reader
             if any(str(c).strip() for c in row)
         ]
@@ -59,30 +60,24 @@ class CsvParser(BaseDocumentParser):
             warnings.append("CSV file contains no readable rows.")
         elif len(all_rows) == 1:
             header = all_rows[0]
+            rendered = serialize_table(header, [], mode=tabular_mode)
             segments.append(
                 ExtractedSegment(
-                    text="| " + " | ".join(header) + " |",
+                    text=rendered,
                     metadata={"row_range": "header"},
                 )
             )
         else:
             header = all_rows[0]
             data_rows = all_rows[1:]
-            col_count = len(header)
-            header_line = "| " + " | ".join(header) + " |"
-            sep_line = "| " + " | ".join(["---"] * col_count) + " |"
-
             for start_idx in range(0, len(data_rows), self._rows_per_segment):
                 batch = data_rows[start_idx : start_idx + self._rows_per_segment]
-                lines = [header_line, sep_line]
-                for r in batch:
-                    padded = (r + [""] * col_count)[:col_count]
-                    lines.append("| " + " | ".join(padded) + " |")
+                rendered = serialize_table(header, batch, mode=tabular_mode)
                 row_start = start_idx + 1
                 row_end = start_idx + len(batch)
                 segments.append(
                     ExtractedSegment(
-                        text="\n".join(lines),
+                        text=rendered,
                         metadata={"row_range": f"{row_start}-{row_end}"},
                     )
                 )
@@ -96,4 +91,5 @@ class CsvParser(BaseDocumentParser):
             segments=segments,
             warnings=warnings,
             max_chars=self._max_extracted_chars,
+            metadata={"tables_extracted": 1 if len(all_rows) > 1 else 0},
         )

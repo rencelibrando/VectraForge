@@ -7,17 +7,32 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from schemas.contracts import CitationItem, ContextState, RetrievedChunk
+from schemas.contracts import (
+    CitationItem,
+    ContextState,
+    MultiKbRetrieveRequest,
+    RetrievedChunk,
+)
 from services.adapters.embeddings.router import EmbeddingRouter
 from services.adapters.pgvector_store import PgVectorStore
 from services.adapters.rerankers import default_reranker_registry
+from services.metadata_filter_dsl import (
+    MetadataFilterError,
+    normalize_and_validate_filter,
+    validate_acl_groups,
+)
 from services.pipeline import (
+    FederatedRetrievalCoordinator,
     PipelineInputError,
     PipelineRuntime,
     build_retrieval_pipeline,
 )
 from services.ports.llm import LLMProviderError
-from services.rag_context_loader import load_rag_context, record_usage_event
+from services.rag_context_loader import (
+    load_multi_kb_contexts,
+    load_rag_context,
+    record_usage_event,
+)
 
 router = APIRouter(tags=["retrieve"])
 
@@ -37,11 +52,13 @@ class RetrieveRequest(BaseModel):
     rrf_k: Optional[int] = Field(default=None, ge=1, le=200)
     reranker: Optional[str] = None
     metadata_filter: Optional[Dict[str, Any]] = None
+    acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
+    bypass_cache: bool = False
     api_key_id: Optional[str] = None
 
 
 class RetrieveResponse(BaseModel):
-    """Typed output payload for POST /retrieve."""
+    """Typed output payload for POST /retrieve and POST /retrieve/multi."""
 
     kb_id: str
     index_version: int
@@ -52,6 +69,11 @@ class RetrieveResponse(BaseModel):
     citations: List[CitationItem]
     latency_ms: int
     reranker: str
+    rewritten_query: Optional[str] = None
+    expanded_queries: List[str] = Field(default_factory=list)
+    cache_hit: bool = False
+    stage_timings_ms: Dict[str, int] = Field(default_factory=dict)
+    queried_kb_ids: List[str] = Field(default_factory=list)
 
 
 @router.post("/retrieve", response_model=RetrieveResponse)
@@ -72,6 +94,15 @@ async def retrieve_chunks(
             status_code=400,
             detail={"code": "MISSING_SCOPE", "error": "workspace_id and kb_id are required."},
         )
+
+    try:
+        normalize_and_validate_filter(payload.metadata_filter)
+        validated_acl = validate_acl_groups(payload.acl_groups)
+    except MetadataFilterError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
 
     embedding_registry = getattr(request.app.state, "embedding_catalog", None)
 
@@ -105,6 +136,7 @@ async def retrieve_chunks(
         retrieval_cfg["reranker"] = payload.reranker.strip().lower()
 
     vector_store = getattr(request.app.state, "vector_store", None) or PgVectorStore()
+    semantic_cache = getattr(request.app.state, "semantic_cache", None)
     embedder = getattr(request.app.state, "embedder", None) or EmbeddingRouter()
     reranker_registry = (
         getattr(request.app.state, "reranker_registry", None) or default_reranker_registry
@@ -125,8 +157,12 @@ async def retrieve_chunks(
         mode="retrieve",
         query=payload.query,
         metadata_filter=payload.metadata_filter,
+        acl_groups=validated_acl,
+        bypass_cache=bool(payload.bypass_cache),
+        exclude_expired_documents=bool(retrieval_cfg.get("exclude_expired_documents", True)),
         retrieval_config=retrieval_cfg,
         guardrail_config=dict(kb.get("guardrail_config") or {}),
+        queried_kb_ids=[kb_id],
     )
     runtime = PipelineRuntime(
         vector_store=vector_store,
@@ -141,6 +177,11 @@ async def retrieve_chunks(
         reranker_api_key=ctx.reranker_api_key,
         reranker_model_id=ctx.reranker_model_id,
         reranker_base_url=ctx.reranker_base_url,
+        semantic_cache=semantic_cache,
+        bypass_cache=bool(payload.bypass_cache),
+        acl_groups=validated_acl,
+        queried_kb_ids=[kb_id],
+        rewrite_llm=ctx.rewrite_llm,
     )
 
     try:
@@ -171,6 +212,9 @@ async def retrieve_chunks(
         input_tokens=0,
         output_tokens=0,
         latency_ms=final_state.latency_ms,
+        stage_timings_ms=final_state.stage_timings_ms,
+        cache_hit=final_state.cache_hit,
+        queried_kb_ids=[kb_id],
     )
 
     return RetrieveResponse(
@@ -183,4 +227,115 @@ async def retrieve_chunks(
         citations=final_state.citations,
         latency_ms=final_state.latency_ms,
         reranker=str(retrieval_cfg.get("reranker") or "none"),
+        rewritten_query=final_state.rewritten_query,
+        expanded_queries=final_state.expanded_queries,
+        cache_hit=final_state.cache_hit,
+        stage_timings_ms=final_state.stage_timings_ms,
+        queried_kb_ids=[kb_id],
+    )
+
+
+@router.post("/retrieve/multi", response_model=RetrieveResponse)
+async def retrieve_multi_kb(
+    payload: MultiKbRetrieveRequest,
+    request: Request,
+    x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
+    x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
+) -> RetrieveResponse:
+    """Execute federated hybrid retrieval across up to 8 Knowledge Bases in a workspace."""
+    workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
+    api_key_id = (x_api_key_id or "").strip() or None
+    if not workspace_id:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "MISSING_SCOPE", "error": "workspace_id is required."},
+        )
+
+    try:
+        normalize_and_validate_filter(payload.metadata_filter)
+        validated_acl = validate_acl_groups(payload.acl_groups)
+        contexts = await load_multi_kb_contexts(
+            workspace_id=workspace_id,
+            kb_ids=payload.kb_ids,
+            require_chat_llm=False,
+            embedding_registry=getattr(request.app.state, "embedding_catalog", None),
+        )
+    except MetadataFilterError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+    except PipelineInputError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+
+    vector_store = getattr(request.app.state, "vector_store", None) or PgVectorStore()
+    embedder = getattr(request.app.state, "embedder", None) or EmbeddingRouter()
+    reranker_registry = (
+        getattr(request.app.state, "reranker_registry", None) or default_reranker_registry
+    )
+    coordinator = FederatedRetrievalCoordinator()
+
+    try:
+        final_state = await coordinator.execute(
+            contexts=contexts,
+            query=payload.query,
+            mode="retrieve",
+            vector_store=vector_store,
+            embedder=embedder,
+            reranker_registry=reranker_registry,
+            top_k=payload.top_k,
+            metadata_filter=payload.metadata_filter,
+            acl_groups=validated_acl,
+        )
+    except PipelineInputError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+    except LLMProviderError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_RERANKER", "error": str(exc)},
+        ) from exc
+
+    lead_ctx = contexts[0]
+    lead_kb_id = str(lead_ctx.kb["id"])
+    await record_usage_event(
+        workspace_id=workspace_id,
+        kb_id=lead_kb_id,
+        event_type="retrieve",
+        api_key_id=api_key_id,
+        provider=lead_ctx.embedding_spec.provider,
+        model_id=lead_ctx.embedding_spec.model_name,
+        input_tokens=0,
+        output_tokens=0,
+        latency_ms=final_state.latency_ms,
+        stage_timings_ms=final_state.stage_timings_ms,
+        cache_hit=final_state.cache_hit,
+        queried_kb_ids=final_state.queried_kb_ids,
+    )
+
+    return RetrieveResponse(
+        kb_id=lead_kb_id,
+        index_version=final_state.index_version,
+        query=final_state.query,
+        abstained=final_state.abstained,
+        abstention_reason=final_state.abstention_reason,
+        chunks=final_state.selected_chunks,
+        citations=final_state.citations,
+        latency_ms=final_state.latency_ms,
+        reranker=str((final_state.retrieval_config or {}).get("reranker") or "none"),
+        rewritten_query=final_state.rewritten_query,
+        expanded_queries=final_state.expanded_queries,
+        cache_hit=final_state.cache_hit,
+        stage_timings_ms=final_state.stage_timings_ms,
+        queried_kb_ids=final_state.queried_kb_ids,
     )

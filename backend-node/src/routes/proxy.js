@@ -2,9 +2,14 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { PresenceService } from '../services/presence.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
+import {
+  resolveTargetKbIds,
+  validateAclGroups,
+  validateMetadataFilterDsl,
+} from '../utils/metadataFilterDsl.js';
 import { ragFetch } from '../utils/ragClient.js';
 import {
-  assertKbInWorkspace,
+  assertKbsInWorkspace,
   assertOptionalChatConnection,
   forwardUpstreamError,
   pipeSseResponse,
@@ -56,25 +61,45 @@ export const setupProxies = (app) => {
 
       try {
         const body = req.body || {};
-        const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
+        const headerKb = String(req.headers['x-kb-id'] || '').trim();
+        const targetKbIds = resolveTargetKbIds(body, headerKb);
         const query = typeof body.query === 'string' ? body.query.trim() : '';
         if (!query) {
           return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
         }
-        await assertKbInWorkspace(req.workspaceId, kbId);
+        const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+        const validatedAcl = validateAclGroups(body.acl_groups);
 
-        const upstream = await ragFetch('/retrieve', {
+        await assertKbsInWorkspace(req.workspaceId, targetKbIds);
+
+        const isMulti = targetKbIds.length > 1;
+        const forwardBody = isMulti
+          ? {
+              workspace_id: req.workspaceId,
+              kb_ids: targetKbIds,
+              query,
+              top_k: body.top_k ?? undefined,
+              metadata_filter: validatedFilter,
+              acl_groups: validatedAcl,
+              bypass_cache: Boolean(body.bypass_cache),
+            }
+          : {
+              ...body,
+              workspace_id: req.workspaceId,
+              kb_id: targetKbIds[0],
+              query,
+              metadata_filter: validatedFilter,
+              acl_groups: validatedAcl,
+              bypass_cache: Boolean(body.bypass_cache),
+            };
+
+        const upstream = await ragFetch(isMulti ? '/retrieve/multi' : '/retrieve', {
           method: 'POST',
           headers: buildForwardHeaders(req, {
             'Content-Type': 'application/json',
-            'x-kb-id': kbId,
+            'x-kb-id': targetKbIds[0],
           }),
-          body: JSON.stringify({
-            ...body,
-            workspace_id: req.workspaceId,
-            kb_id: kbId,
-            query,
-          }),
+          body: JSON.stringify(forwardBody),
           signal: controller.signal,
           timeoutMs: 30000,
           requestId: req.requestId,
@@ -119,7 +144,8 @@ export const setupProxies = (app) => {
 
       try {
         const body = req.body || {};
-        const kbId = String(body.kb_id || req.headers['x-kb-id'] || '').trim();
+        const headerKb = String(req.headers['x-kb-id'] || '').trim();
+        const targetKbIds = resolveTargetKbIds(body, headerKb);
         const query = typeof body.query === 'string' ? body.query.trim() : '';
         const llmConnectionId =
           String(body.llm_connection_id || req.headers['x-llm-connection-id'] || '').trim() ||
@@ -128,9 +154,11 @@ export const setupProxies = (app) => {
         if (!query) {
           return res.status(400).json({ error: 'query is required.', code: 'EMPTY_QUERY' });
         }
+        const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+        const validatedAcl = validateAclGroups(body.acl_groups);
 
         await Promise.all([
-          assertKbInWorkspace(req.workspaceId, kbId),
+          assertKbsInWorkspace(req.workspaceId, targetKbIds),
           assertOptionalChatConnection(req.workspaceId, llmConnectionId),
         ]);
 
@@ -138,26 +166,32 @@ export const setupProxies = (app) => {
           PresenceService.touch(req.user, req, 'Running RAG Query');
         } catch (_) {}
 
+        const leadKbId = targetKbIds[0];
+        const isMulti = targetKbIds.length > 1;
         const headers = buildForwardHeaders(req, {
           'Content-Type': 'application/json',
-          'x-kb-id': kbId,
+          'x-kb-id': leadKbId,
         });
         if (llmConnectionId) {
           headers['x-llm-connection-id'] = llmConnectionId;
         }
 
         const wantsStream = body.stream !== false;
-        const upstream = await ragFetch('/chat', {
+        const forwardBody = {
+          ...body,
+          workspace_id: req.workspaceId,
+          ...(isMulti ? { kb_ids: targetKbIds } : { kb_id: leadKbId }),
+          llm_connection_id: llmConnectionId,
+          query,
+          stream: wantsStream,
+          metadata_filter: validatedFilter,
+          acl_groups: validatedAcl,
+          bypass_cache: Boolean(body.bypass_cache),
+        };
+        const upstream = await ragFetch(isMulti ? '/chat/multi' : '/chat', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
-            ...body,
-            workspace_id: req.workspaceId,
-            kb_id: kbId,
-            llm_connection_id: llmConnectionId,
-            query,
-            stream: wantsStream,
-          }),
+          body: JSON.stringify(forwardBody),
           signal: controller.signal,
           timeoutMs: 300000,
           requestId: req.requestId,

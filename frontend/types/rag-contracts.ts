@@ -67,11 +67,44 @@ export interface EmbeddingModel {
   recommended_for: string;
   is_enabled?: boolean;
   is_ready?: boolean;
+  is_downloaded?: boolean | null;
   readiness_reason?: string | null;
   connected_key_hint?: string | null;
   connection_id?: string | null;
   catalog_model_id?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface EmbeddingModelDownloadResponse {
+  model_id: string;
+  model_name: string;
+  status?: "downloading" | "completed" | "error";
+  is_downloaded: boolean;
+  already_cached: boolean;
+  download_ms: number;
+  cache_dir: string;
+}
+
+export interface EmbeddingModelDownloadProgress {
+  model_id: string;
+  model_name: string;
+  status: "downloading" | "completed" | "error";
+  progress_percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  files_completed: number;
+  total_files: number;
+  message: string;
+  elapsed_ms: number;
+  error?: string | null;
+}
+
+export interface EmbeddingModelDeleteResponse {
+  model_id: string;
+  model_name: string;
+  is_downloaded: boolean;
+  already_deleted: boolean;
+  freed_bytes: number;
 }
 
 export type LLMConnectionPurpose = "chat" | "embedding" | "rerank";
@@ -144,10 +177,41 @@ export interface EmbeddingModelsCatalogResponse {
 
 // 3. Knowledge Bases, Prompt Studio, Guardrails & Retrieval Configuration
 
-export type ChunkingStrategy = "recursive" | "heading" | "sentence" | "fixed_words";
+export type ChunkingStrategy =
+  | "recursive"
+  | "heading"
+  | "sentence"
+  | "fixed_words"
+  | "hierarchical_context"
+  | "parent_child"
+  | "sentence_window"
+  | "semantic"
+  | "structure_aware"
+  | "proposition";
+export type ChunkRole = "standard" | "parent" | "child";
 export type RerankerType = "none" | "cohere" | "jina" | "cross-encoder";
 export type KnowledgeBaseStatus = "ready" | "reindexing";
 export type ReparseMode = "none" | "ocr_only" | "all";
+
+export interface ContextualEnrichmentConfig {
+  enabled: boolean;
+  llm_connection_id: string | null;
+  max_chunks_to_enrich: number;
+}
+
+export interface KbChunkingConfig {
+  parent_chunk_size: number;
+  parent_chunk_overlap: number;
+  child_chunk_size: number;
+  child_chunk_overlap: number;
+  window_sentences_core: number;
+  window_radius: number;
+  semantic_breakpoint_percentile: number;
+  semantic_min_chunk_tokens: number;
+  proposition_llm_connection_id: string | null;
+  proposition_batch_tokens: number;
+  contextual_enrichment: ContextualEnrichmentConfig;
+}
 
 export interface KbIngestionConfig {
   max_chunks_per_document?: number | null;
@@ -161,6 +225,30 @@ export interface PlatformGuardrailLimits {
   max_ocr_pages_ceiling: number;
 }
 
+export type MetadataFilterOperator =
+  | "$eq"
+  | "$ne"
+  | "$in"
+  | "$nin"
+  | "$gte"
+  | "$lte"
+  | "$contains";
+
+export type MetadataFilterExpr = Record<string, unknown>;
+
+export interface QueryRewriteConfig {
+  enabled: boolean;
+  multi_query_count: number;
+  llm_connection_id: string | null;
+}
+
+export interface SemanticCacheConfig {
+  enabled: boolean;
+  similarity_threshold: number;
+  ttl_seconds: number;
+  cache_multi_turn: boolean;
+}
+
 export interface RetrievalConfig {
   top_k: number;
   vector_weight: number;
@@ -170,7 +258,13 @@ export interface RetrievalConfig {
   reranker: RerankerType;
   rerank_enabled: boolean;
   nli_grounding_enabled: boolean;
-  default_metadata_filter: Record<string, unknown> | null;
+  default_metadata_filter: MetadataFilterExpr | null;
+  query_rewrite?: QueryRewriteConfig;
+  semantic_cache?: SemanticCacheConfig;
+  neighbor_window?: 0 | 1 | 2;
+  mmr_enabled?: boolean;
+  mmr_lambda?: number;
+  exclude_expired_documents?: boolean;
 }
 
 export type PromptTone = "professional" | "friendly" | "concise" | "technical" | "formal";
@@ -220,6 +314,62 @@ export interface GuardrailConfig {
   max_query_chars: number;
 }
 
+export type TabularMode = "markdown_table" | "row_kv_records";
+export type OcrMode = "scanned_only" | "embedded_images" | "force_all";
+
+export interface IngestCustomPiiRule {
+  label: string;
+  pattern: string;
+}
+
+export interface IngestPiiConfig {
+  enabled: boolean;
+  entities: PiiEntityType[];
+  custom_patterns: IngestCustomPiiRule[];
+}
+
+export interface KbProcessingConfig {
+  text_normalization: boolean;
+  dehyphenate_pdf: boolean;
+  strip_headers_footers: boolean;
+  header_footer_min_page_ratio: number;
+  strip_toc_lines: boolean;
+  ingest_pii_redaction: IngestPiiConfig;
+  extract_tables: boolean;
+  tabular_mode: TabularMode;
+  ocr_mode: OcrMode;
+  skip_blank_pages: boolean;
+  enrich_metadata: boolean;
+  min_chunk_tokens: number;
+  min_alnum_ratio: number;
+  deduplicate_chunks: boolean;
+  near_deduplicate_chunks: boolean;
+  simhash_max_hamming_distance: number;
+}
+
+export interface DocumentQualityMetrics {
+  stripped_headers_footers_count?: number;
+  stripped_toc_lines_count?: number;
+  pii_redacted_entities?: string[];
+  pii_redacted_count?: number;
+  dropped_low_signal_chunks?: number;
+  deduplicated_chunks?: number;
+  near_deduplicated_chunks?: number;
+  tables_extracted?: number;
+  blank_pages_skipped?: number;
+  embedded_images_ocred?: number;
+  detected_language?: string | null;
+  fts_language?: string;
+  doc_title?: string | null;
+  keywords?: string[];
+  sections_count?: number;
+  reused_chunks?: number;
+  newly_embedded_chunks?: number;
+  parent_chunks_count?: number;
+  child_chunks_count?: number;
+  contextually_enriched_chunks?: number;
+}
+
 export interface KnowledgeBase {
   id: string;
   workspace_id: string;
@@ -234,12 +384,14 @@ export interface KnowledgeBase {
   chunk_size: number;
   chunk_overlap: number;
   chunking_strategy: ChunkingStrategy;
+  chunking_config?: KbChunkingConfig;
   retrieval_config: RetrievalConfig;
   system_prompt: string;
   prompt_config: PromptConfig;
   generation_config: GenerationConfig;
   guardrail_config: GuardrailConfig;
   ingestion_config?: KbIngestionConfig;
+  processing_config?: KbProcessingConfig;
   status: KnowledgeBaseStatus;
   reindex_progress: number;
   last_reindex_error: string | null;
@@ -273,6 +425,9 @@ export type KBDocumentStatus =
   | "ready"
   | "error";
 
+export type DocumentLifecycleStatus = "active" | "archived";
+export type FreshnessStatus = "active" | "expiring_soon" | "expired" | "archived";
+
 export interface KBDocumentMetadata {
   warnings?: string[];
   ocr_engine?: string;
@@ -297,12 +452,40 @@ export interface KBDocument {
   token_count: number;
   error_message: string | null;
   metadata: KBDocumentMetadata;
+  segments_storage_path?: string | null;
+  detected_language?: string | null;
+  quality_metrics?: DocumentQualityMetrics;
   warnings?: string[];
   file_url?: string;
   latest_job_status?: string | null;
   latest_job_attempts?: number | null;
+  lifecycle_status?: DocumentLifecycleStatus;
+  effective_date?: string | null;
+  expires_at?: string | null;
+  freshness_status?: FreshnessStatus;
   created_at: string;
   updated_at: string;
+}
+
+export interface DocumentMetadataPatch {
+  tags?: Record<string, unknown>;
+  effective_date?: string | null;
+  expires_at?: string | null;
+  lifecycle_status?: DocumentLifecycleStatus;
+}
+
+export type BulkDocumentActionType = "retry" | "delete" | "archive" | "activate" | "tag";
+
+export interface BulkDocumentActionRequest {
+  document_ids: string[];
+  action: BulkDocumentActionType;
+  tags?: Record<string, unknown>;
+}
+
+export interface BulkDocumentActionResponse {
+  action: BulkDocumentActionType;
+  affected_count: number;
+  document_ids: string[];
 }
 
 export interface ExtractedSegment {
@@ -326,6 +509,7 @@ export interface NormalizedDocument {
   segments: ExtractedSegment[];
   warnings: string[];
   full_text: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface DocumentChunk {
@@ -335,12 +519,25 @@ export interface DocumentChunk {
   document_id: string;
   index_version: number;
   chunk_index: number;
+  chunk_role?: ChunkRole;
+  parent_chunk_id?: string | null;
   content: string;
+  embed_content?: string | null;
+  content_hash?: string | null;
   token_count: number;
   metadata: Record<string, unknown>;
+  fts_language?: string;
   embedding_model_id: string;
   embedding_dim: SupportedEmbeddingDim;
+  is_disabled?: boolean;
+  override_note?: string | null;
   embedding?: number[] | null;
+}
+
+export interface ChunkPatchRequest {
+  is_disabled?: boolean;
+  override_note?: string | null;
+  content?: string;
 }
 
 export interface RetrievedChunk {
@@ -363,10 +560,14 @@ export interface StreamChunk {
   output_tokens: number;
 }
 
+export type StageTimingsMs = Record<string, number>;
+
 export interface CitationItem {
   chunk_id: string;
   document_id: string;
   filename: string;
+  kb_id?: string | null;
+  kb_name?: string | null;
   page_number?: number | null;
   section_heading?: string | null;
   similarity: number;
@@ -393,6 +594,13 @@ export interface RagAnalytics {
   pii_redacted?: boolean;
   abstained?: boolean;
   abstention_reason?: string | null;
+  stage_timings_ms?: StageTimingsMs;
+  cache_hit?: boolean;
+  rewritten_query?: string | null;
+  expanded_queries?: string[];
+  queried_kb_ids?: string[];
+  queue_wait_ms?: number | null;
+  ttft_ms?: number | null;
 }
 
 export interface RetrieveResponse {
@@ -405,6 +613,11 @@ export interface RetrieveResponse {
   citations: CitationItem[];
   latency_ms: number;
   reranker: string;
+  rewritten_query?: string | null;
+  expanded_queries?: string[];
+  cache_hit?: boolean;
+  stage_timings_ms?: StageTimingsMs;
+  queried_kb_ids?: string[];
 }
 
 export type RagStreamEvent =
@@ -594,4 +807,190 @@ export interface BackupSnapshot {
   file_count: number;
   total_bytes: number;
   files: BackupSnapshotFile[];
+}
+
+export interface WorkspaceAuditLogEntry {
+  id: string;
+  workspace_id: string;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  actor_type: "user" | "api_key" | "system";
+  api_key_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  summary: string;
+  diff_metadata: Record<string, unknown>;
+  ip_address: string | null;
+  request_id: string | null;
+  created_at: string;
+}
+
+export interface WorkspaceAuditLogPage {
+  workspace_id: string;
+  total: number;
+  limit: number;
+  offset: number;
+  entries: WorkspaceAuditLogEntry[];
+}
+
+export type EvalRunMode = "retrieval_only" | "full_rag";
+export type EvalRunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface EvalDataset {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  name: string;
+  description: string;
+  created_by: string | null;
+  case_count: number;
+  latest_run_status?: EvalRunStatus | null;
+  latest_run_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalCase {
+  id: string;
+  workspace_id: string;
+  dataset_id: string;
+  question: string;
+  expected_answer: string | null;
+  expected_document_ids: string[];
+  expected_pages: number[];
+  expect_abstention: boolean;
+  metadata_filter: MetadataFilterExpr | null;
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalConfigOverrides {
+  llm_connection_id?: string | null;
+  judge_llm_connection_id?: string | null;
+  system_prompt?: string;
+  retrieval_config?: Partial<RetrievalConfig>;
+  prompt_config?: Partial<PromptConfig>;
+  generation_config?: Partial<GenerationConfig>;
+  guardrail_config?: Partial<GuardrailConfig>;
+}
+
+export interface EvalAggregateMetrics {
+  total_cases?: number;
+  completed_cases?: number;
+  error_cases?: number;
+  recall_at_k?: number | null;
+  mrr?: number | null;
+  ndcg?: number | null;
+  citation_hit_rate?: number | null;
+  abstention_accuracy?: number | null;
+  faithfulness?: number | null;
+  answer_relevancy?: number | null;
+  answer_correctness?: number | null;
+  p50_latency_ms?: number;
+  p95_latency_ms?: number;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
+}
+
+export interface EvalRun {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  dataset_id: string;
+  dataset_name?: string;
+  baseline_run_id: string | null;
+  name: string;
+  mode: EvalRunMode;
+  status: EvalRunStatus;
+  index_version: number;
+  llm_connection_id: string | null;
+  llm_connection_name?: string | null;
+  judge_llm_connection_id: string | null;
+  judge_llm_connection_name?: string | null;
+  config_snapshot: Record<string, unknown>;
+  total_cases: number;
+  completed_cases: number;
+  aggregate_metrics: EvalAggregateMetrics;
+  error_message: string | null;
+  created_by: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalCaseResult {
+  id: string;
+  workspace_id: string;
+  run_id: string;
+  case_id: string;
+  question: string;
+  generated_answer: string | null;
+  abstained: boolean;
+  retrieved_chunks: Array<{
+    chunk_id: string;
+    document_id: string;
+    filename: string;
+    page_number?: number | null;
+    similarity?: number;
+    rerank_score?: number | null;
+    content?: string;
+  }>;
+  citations: CitationItem[];
+  recall_at_k: number | null;
+  mrr: number | null;
+  ndcg: number | null;
+  citation_hit: boolean | null;
+  abstention_correct: boolean | null;
+  faithfulness_score: number | null;
+  answer_relevancy_score: number | null;
+  answer_correctness_score: number | null;
+  judge_rationale: Record<string, string>;
+  stage_timings_ms: Record<string, number>;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface EvalComparisonDelta {
+  recall_at_k: number | null;
+  mrr: number | null;
+  ndcg: number | null;
+  citation_hit_rate: number | null;
+  abstention_accuracy: number | null;
+  faithfulness: number | null;
+  answer_relevancy: number | null;
+  answer_correctness: number | null;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+  total_tokens: number;
+}
+
+export type EvalDiffClassification = "improved" | "regressed" | "unchanged";
+
+export interface EvalComparisonCaseDiff {
+  case_id: string;
+  question: string;
+  expect_abstention: boolean;
+  classification: EvalDiffClassification;
+  reasons: string[];
+  run_a: EvalCaseResult | null;
+  run_b: EvalCaseResult | null;
+}
+
+export interface EvalComparisonResponse {
+  run_a: EvalRun;
+  run_b: EvalRun;
+  deltas: EvalComparisonDelta;
+  summary: {
+    total_compared: number;
+    improved_count: number;
+    regressed_count: number;
+    unchanged_count: number;
+  };
+  cases: EvalComparisonCaseDiff[];
 }

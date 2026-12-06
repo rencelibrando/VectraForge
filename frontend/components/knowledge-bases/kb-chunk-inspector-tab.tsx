@@ -1,15 +1,17 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Loader2,
+  Pencil,
   Search,
 } from "lucide-react";
 import { formatSimilarityPercent } from "@/lib/citation-utils";
+import { formatChunkRoleLabel } from "@/lib/chunking-config";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,16 +22,37 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
-import type { DocumentChunk, KBDocument, RetrievedChunk } from "@/types/rag-contracts";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import type {
+  ChunkPatchRequest,
+  ChunkRole,
+  DocumentChunk,
+  KBDocument,
+  RetrievedChunk,
+} from "@/types/rag-contracts";
+
+const CHUNK_ROLE_OPTIONS: Array<{ value: "" | ChunkRole; label: string }> = [
+  { value: "", label: "All Chunk Roles" },
+  { value: "standard", label: "Standard" },
+  { value: "parent", label: "Parent Context" },
+  { value: "child", label: "Child Vector" },
+];
 
 interface KbChunkInspectorTabProps {
   activeIndexVersion: number;
+  canEdit: boolean;
+  patchingChunkId: string | null;
+  onPatchChunk: (docId: string, chunkId: string, patch: ChunkPatchRequest) => Promise<void>;
   documents: KBDocument[];
   inspectDocId: string;
   onSelectDocId: (docId: string) => void;
   chunkSearch: string;
   onChunkSearchChange: (val: string) => void;
+  chunkRoleFilter: "" | ChunkRole;
+  onChunkRoleFilterChange: (role: "" | ChunkRole) => void;
   loadingChunks: boolean;
   chunks: DocumentChunk[];
   copiedChunkId: string | null;
@@ -52,17 +75,122 @@ interface KbChunkInspectorTabProps {
   onClearTestRetrieval: () => void;
 }
 
+function ChunkOverrideEditor({
+  chunk,
+  patching,
+  onSave,
+  onClose,
+}: {
+  chunk: DocumentChunk;
+  patching: boolean;
+  onSave: (docId: string, chunkId: string, patch: ChunkPatchRequest) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [note, setNote] = useState(chunk.override_note || "");
+  const [content, setContent] = useState(chunk.content);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+      setErrorMsg("Chunk content cannot be empty.");
+      return;
+    }
+    const patch: ChunkPatchRequest = {
+      override_note: note.trim() ? note.trim() : null,
+    };
+    if (trimmedContent !== chunk.content.trim()) {
+      patch.content = trimmedContent;
+    }
+    try {
+      await onSave(chunk.document_id, chunk.chunk_id, patch);
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to update chunk.");
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="rounded-xl border border-border bg-background/80 p-3 space-y-2.5"
+    >
+      {errorMsg && (
+        <p className="text-xs text-destructive bg-destructive-soft border border-destructive/30 rounded-lg px-2.5 py-1.5">
+          {errorMsg}
+        </p>
+      )}
+      <div className="space-y-1">
+        <Label htmlFor={`note-${chunk.chunk_id}`} className="text-[11px] font-medium">
+          Override Note (max 500 chars)
+        </Label>
+        <Input
+          id={`note-${chunk.chunk_id}`}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          maxLength={500}
+          placeholder="Document why this chunk was disabled or edited…"
+          className="h-8 rounded-lg text-xs"
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`content-${chunk.chunk_id}`} className="text-[11px] font-medium">
+          Chunk Content (editing triggers automatic re-embedding)
+        </Label>
+        <Textarea
+          id={`content-${chunk.chunk_id}`}
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          rows={4}
+          className="rounded-lg text-xs font-mono leading-relaxed"
+        />
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={patching}
+          onClick={onClose}
+          className="h-7 px-2.5 text-xs cursor-pointer"
+        >
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={patching} className="h-7 px-3 text-xs cursor-pointer">
+          {patching ? (
+            <>
+              <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+              Saving…
+            </>
+          ) : content.trim() !== chunk.content.trim() ? (
+            "Save & Re-embed"
+          ) : (
+            "Save Note"
+          )}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /**
  * Chunk Inspector & Live Test Retrieval tab for inspecting hybrid search
  * rankings and paginated indexed chunks.
  */
 export function KbChunkInspectorTab({
   activeIndexVersion,
+  canEdit,
+  patchingChunkId,
+  onPatchChunk,
   documents,
   inspectDocId,
   onSelectDocId,
   chunkSearch,
   onChunkSearchChange,
+  chunkRoleFilter,
+  onChunkRoleFilterChange,
   loadingChunks,
   chunks,
   copiedChunkId,
@@ -80,6 +208,8 @@ export function KbChunkInspectorTab({
   onRunTestRetrieval,
   onClearTestRetrieval,
 }: KbChunkInspectorTabProps) {
+  const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
+
   const documentOptions =
     documents.length === 0
       ? [{ value: "", label: "No documents available" }]
@@ -212,6 +342,16 @@ export function KbChunkInspectorTab({
                 />
               </div>
 
+              <div className="w-40">
+                <SelectField
+                  ariaLabel="Filter chunks by role"
+                  size="sm"
+                  value={chunkRoleFilter}
+                  onValueChange={(v) => onChunkRoleFilterChange((v || "") as "" | ChunkRole)}
+                  options={CHUNK_ROLE_OPTIONS}
+                />
+              </div>
+
               <div className="relative w-52">
                 <Search
                   className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2"
@@ -250,17 +390,51 @@ export function KbChunkInspectorTab({
                 const sheetName = meta.sheet_name;
                 const slideNum = meta.slide_number;
                 const rowRange = meta.row_range;
+                const windowBefore =
+                  typeof meta.window_before === "string" ? meta.window_before : "";
+                const windowAfter =
+                  typeof meta.window_after === "string" ? meta.window_after : "";
+                const hasContextualEmbed =
+                  Boolean(chunk.embed_content) && chunk.embed_content !== chunk.content;
+                const isDisabled = Boolean(chunk.is_disabled);
+                const isPatching = patchingChunkId === chunk.chunk_id;
+                const isEditingOverride = editingChunkId === chunk.chunk_id;
 
                 return (
                   <div
                     key={chunk.chunk_id}
-                    className="rounded-xl border border-border/80 bg-muted/15 p-3.5 space-y-2"
+                    className={`rounded-xl border p-3.5 space-y-2 transition-colors ${
+                      isDisabled
+                        ? "border-destructive/30 bg-muted/35 opacity-75"
+                        : "border-border/80 bg-muted/15"
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline" className="font-mono text-[10px]">
                           Chunk #{chunk.chunk_index}
                         </Badge>
+                        {isDisabled && (
+                          <Badge
+                            variant="outline"
+                            className="bg-destructive-soft text-destructive border-destructive/30 text-[10px]"
+                          >
+                            Disabled in Retrieval
+                          </Badge>
+                        )}
+                        {chunk.chunk_role && (
+                          <Badge
+                            variant={chunk.chunk_role === "parent" ? "default" : "secondary"}
+                            className="text-[10px]"
+                          >
+                            {formatChunkRoleLabel(chunk.chunk_role)}
+                          </Badge>
+                        )}
+                        {chunk.parent_chunk_id && (
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            Parent: {chunk.parent_chunk_id.split("_").slice(-1)[0]}
+                          </Badge>
+                        )}
                         <Badge variant="secondary" className="text-[10px]">
                           {chunk.token_count} tokens
                         </Badge>
@@ -291,30 +465,106 @@ export function KbChunkInspectorTab({
                         )}
                       </div>
 
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => void onCopyChunk(chunk.chunk_id, chunk.content)}
-                        className="h-7 px-2 text-[11px] cursor-pointer"
-                      >
-                        {copiedChunkId === chunk.chunk_id ? (
-                          <>
-                            <Check className="w-3 h-3 mr-1 text-green" aria-hidden="true" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3 mr-1" aria-hidden="true" />
-                            Copy
-                          </>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {canEdit && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-muted-foreground">
+                              {isDisabled ? "Disabled" : "Active"}
+                            </span>
+                            <Switch
+                              aria-label={`Toggle chunk ${chunk.chunk_index} retrieval visibility`}
+                              checked={!isDisabled}
+                              disabled={isPatching}
+                              onCheckedChange={(checked) =>
+                                void onPatchChunk(chunk.document_id, chunk.chunk_id, {
+                                  is_disabled: !checked,
+                                })
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isPatching}
+                              onClick={() =>
+                                setEditingChunkId(isEditingOverride ? null : chunk.chunk_id)
+                              }
+                              className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 mr-1" aria-hidden="true" />
+                              Override
+                            </Button>
+                          </div>
                         )}
-                      </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void onCopyChunk(chunk.chunk_id, chunk.content)}
+                          className="h-7 px-2 text-[11px] cursor-pointer"
+                        >
+                          {copiedChunkId === chunk.chunk_id ? (
+                            <>
+                              <Check className="w-3 h-3 mr-1 text-green" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 mr-1" aria-hidden="true" />
+                              Copy
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
+
+                    {chunk.override_note && (
+                      <p className="text-[11px] text-gold bg-gold-soft border border-gold/30 rounded-lg px-2.5 py-1.5">
+                        <span className="font-semibold">Override Note:</span> {chunk.override_note}
+                      </p>
+                    )}
+
+                    {isEditingOverride && (
+                      <ChunkOverrideEditor
+                        key={`${chunk.chunk_id}:${chunk.override_note || ""}:${chunk.content.length}`}
+                        chunk={chunk}
+                        patching={isPatching}
+                        onSave={onPatchChunk}
+                        onClose={() => setEditingChunkId(null)}
+                      />
+                    )}
 
                     <p className="text-xs sm:text-[13px] text-foreground whitespace-pre-wrap leading-relaxed">
                       {chunk.content}
                     </p>
+
+                    {(windowBefore || windowAfter) && (
+                      <div className="rounded-lg border border-border/60 bg-background/60 p-2.5 text-[11px] space-y-1 text-muted-foreground">
+                        {windowBefore && (
+                          <p>
+                            <span className="font-semibold text-foreground">Before:</span>{" "}
+                            {windowBefore}
+                          </p>
+                        )}
+                        {windowAfter && (
+                          <p>
+                            <span className="font-semibold text-foreground">After:</span>{" "}
+                            {windowAfter}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {hasContextualEmbed && (
+                      <details className="text-[11px] text-muted-foreground">
+                        <summary className="cursor-pointer hover:text-foreground select-none">
+                          Indexed embed_content (contextualized)
+                        </summary>
+                        <pre className="mt-1.5 rounded-lg bg-background border border-border/60 p-2 whitespace-pre-wrap text-[11px] font-mono">
+                          {chunk.embed_content}
+                        </pre>
+                      </details>
+                    )}
 
                     <details className="text-[11px] text-muted-foreground">
                       <summary className="cursor-pointer hover:text-foreground select-none">

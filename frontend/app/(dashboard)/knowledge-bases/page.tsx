@@ -44,6 +44,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmbeddingModelPicker } from "@/components/knowledge-bases/embedding-model-picker";
+import { CHUNKING_STRATEGY_OPTIONS } from "@/lib/chunking-config";
 import type {
   ChunkingStrategy,
   EmbeddingModel,
@@ -55,28 +56,11 @@ const CHUNKING_OPTIONS: Array<{
   value: ChunkingStrategy;
   label: string;
   desc: string;
-}> = [
-  {
-    value: "recursive",
-    label: "Recursive (Recommended)",
-    desc: "Hierarchical headings, paragraphs, sentences",
-  },
-  {
-    value: "heading",
-    label: "Heading-Aware",
-    desc: "Keeps section headings attached to every chunk",
-  },
-  {
-    value: "sentence",
-    label: "Sentence",
-    desc: "Groups complete sentences; ideal for FAQs and policies",
-  },
-  {
-    value: "fixed_words",
-    label: "Fixed Window",
-    desc: "Deterministic fixed token/word windows",
-  },
-];
+}> = CHUNKING_STRATEGY_OPTIONS.map((o) => ({
+  value: o.value,
+  label: o.label,
+  desc: o.desc,
+}));
 
 function CreateQueryParamSync({
   onOpenCreate,

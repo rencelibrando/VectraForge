@@ -179,6 +179,16 @@ export function SourcesGroundingDrawer({
                       {loc && (
                         <p className="text-[10px] text-muted-foreground mt-0.5 pl-6.5">{loc}</p>
                       )}
+                      {cit.kb_name && (
+                        <div className="pl-6.5 mt-1">
+                          <Badge
+                            variant="outline"
+                            className="text-[9px] px-1.5 py-0 h-4 bg-blue-soft text-blue-text border-border"
+                          >
+                            {cit.kb_name}
+                          </Badge>
+                        </div>
+                      )}
                     </div>
                     <Badge
                       variant="outline"
@@ -217,21 +227,77 @@ export function SourcesGroundingDrawer({
 
         {/* Turn Telemetry Footer */}
         {analytics && (
-          <div className="rounded-xl border border-border/60 bg-muted/15 p-3 text-[11px] space-y-1.5 text-muted-foreground">
-            <p className="font-semibold text-foreground text-[11px] flex items-center gap-1.5">
-              {analytics.abstained ? (
-                <AlertTriangle className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5 text-green" aria-hidden="true" />
+          <div className="rounded-xl border border-border/60 bg-muted/15 p-3 text-[11px] space-y-2 text-muted-foreground">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-foreground text-[11px] flex items-center gap-1.5">
+                {analytics.abstained ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-green" aria-hidden="true" />
+                )}
+                Run Telemetry
+              </p>
+              {analytics.cache_hit && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] px-1.5 py-0 bg-green-soft text-green border-green/30"
+                >
+                  Semantic Cache Hit
+                </Badge>
               )}
-              Run Telemetry
-            </p>
+            </div>
+            {analytics.rewritten_query && (
+              <div className="rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5 space-y-0.5">
+                <span className="text-[10px] font-medium text-foreground">
+                  Rewritten Search Query
+                </span>
+                <p className="text-[10px] font-mono text-muted-foreground break-words">
+                  {analytics.rewritten_query}
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
               <span>Latency: {analytics.latency_ms}ms</span>
               <span>Reranker: {analytics.reranker || "none"}</span>
               <span>In Tokens: {analytics.input_tokens}</span>
               <span>Out Tokens: {analytics.output_tokens}</span>
+              {analytics.ttft_ms !== null && analytics.ttft_ms !== undefined && (
+                <span>TTFT: {analytics.ttft_ms}ms</span>
+              )}
+              {analytics.queue_wait_ms !== null && analytics.queue_wait_ms !== undefined && (
+                <span>Queue Wait: {analytics.queue_wait_ms}ms</span>
+              )}
             </div>
+            {analytics.stage_timings_ms && Object.keys(analytics.stage_timings_ms).length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-border/50">
+                <span className="text-[10px] font-medium text-foreground block">
+                  Stage Latency Waterfall
+                </span>
+                <div className="space-y-1">
+                  {Object.entries(analytics.stage_timings_ms)
+                    .filter(([, ms]) => Number(ms) > 0)
+                    .map(([stage, ms]) => {
+                      const pct = analytics.latency_ms > 0
+                        ? Math.min(100, Math.max(4, Math.round((Number(ms) / analytics.latency_ms) * 100)))
+                        : 8;
+                      return (
+                        <div key={stage} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono">
+                            <span className="truncate">{stage}</span>
+                            <span>{ms}ms</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-primary/80"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
             {(analytics.provider || analytics.model_id) && (
               <p className="text-[10px] font-mono truncate">
                 Model: {[analytics.provider, analytics.model_id].filter(Boolean).join(" / ")}

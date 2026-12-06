@@ -1,11 +1,40 @@
-"""Abstract chunking strategy port and registry."""
+"""Abstract chunking strategy port, async execution context, and registry."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, List
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from schemas.contracts import DocumentChunk, NormalizedDocument
+from core.runtime_executors import run_cpu
+from schemas.contracts import (
+    DocumentChunk,
+    EmbeddingModelSpec,
+    KbChunkingConfig,
+    NormalizedDocument,
+)
+
+if TYPE_CHECKING:
+    from services.ports.embedder import BaseEmbedder
+    from services.ports.llm import BaseLLMProvider
+
+
+@dataclass
+class ChunkingContext:
+    """Optional runtime config and service dependencies passed to chunkers."""
+
+    chunking_config: KbChunkingConfig = field(default_factory=KbChunkingConfig)
+    embedder: Optional["BaseEmbedder"] = None
+    embedding_spec: Optional[EmbeddingModelSpec] = None
+    target_dim: Optional[int] = None
+    embed_api_key: Optional[str] = None
+    embed_base_url: Optional[str] = None
+    embed_auth_header_name: str = "Authorization"
+    embed_auth_header_prefix: str = "Bearer "
+    embed_custom_headers: Optional[Dict[str, str]] = None
+    llm_provider: Optional["BaseLLMProvider"] = None
+    cpu_gate: Optional[Any] = None
+    chunk_id_prefix: Optional[str] = None
 
 
 class BaseChunker(ABC):
@@ -26,6 +55,28 @@ class BaseChunker(ABC):
     ) -> List[DocumentChunk]:
         """Split ``doc`` into ordered ``DocumentChunk`` objects preserving segment metadata."""
         ...
+
+    async def achunk(
+        self,
+        doc: NormalizedDocument,
+        chunk_size: int = 512,
+        chunk_overlap: int = 64,
+        *,
+        index_version: int = 1,
+        embedding_model_id: str = "",
+        embedding_dim: int = 768,
+        context: Optional[ChunkingContext] = None,
+    ) -> List[DocumentChunk]:
+        """Async hook for strategies needing embedder/LLM I/O; defaults to off-loop ``chunk()``."""
+        return await run_cpu(
+            self.chunk,
+            doc,
+            chunk_size,
+            chunk_overlap,
+            index_version=index_version,
+            embedding_model_id=embedding_model_id,
+            embedding_dim=embedding_dim,
+        )
 
 
 class ChunkerRegistry:

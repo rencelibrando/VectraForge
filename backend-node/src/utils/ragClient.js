@@ -61,3 +61,55 @@ export function nudgeIngestionWorker(requestId = null) {
     .then((res) => res.body?.cancel?.().catch(() => {}))
     .catch(() => {});
 }
+
+/**
+ * Best-effort cooperative cancellation of active ingestion/reindex jobs in Python.
+ * Never throws if Python is offline so DB/Storage deletion remains authoritative.
+ */
+export async function cancelIngestionJobs({
+  workspaceId,
+  kbId = null,
+  documentIds = [],
+  jobIds = [],
+  cancelWorkspace = false,
+  requestId = null,
+} = {}) {
+  const cleanWorkspaceId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const cleanKbId = typeof kbId === 'string' && kbId.trim() ? kbId.trim() : null;
+  const cleanDocIds = [
+    ...new Set((Array.isArray(documentIds) ? documentIds : []).map((id) => String(id || '').trim()).filter(Boolean)),
+  ];
+  const cleanJobIds = [
+    ...new Set((Array.isArray(jobIds) ? jobIds : []).map((id) => String(id || '').trim()).filter(Boolean)),
+  ];
+
+  if (
+    !cleanWorkspaceId ||
+    (!cancelWorkspace && !cleanKbId && cleanDocIds.length === 0 && cleanJobIds.length === 0)
+  ) {
+    return null;
+  }
+
+  const payload = { workspace_id: cleanWorkspaceId };
+  if (cleanKbId) payload.kb_id = cleanKbId;
+  if (cleanDocIds.length > 0) payload.document_ids = cleanDocIds;
+  if (cleanJobIds.length > 0) payload.job_ids = cleanJobIds;
+  if (cancelWorkspace) payload.cancel_workspace = true;
+
+  try {
+    const resp = await ragFetch('/jobs/cancel', {
+      method: 'POST',
+      timeoutMs: 2500,
+      requestId,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      await resp.body?.cancel?.().catch(() => {});
+      return null;
+    }
+    return await resp.json().catch(() => null);
+  } catch {
+    return null;
+  }
+}

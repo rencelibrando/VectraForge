@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from psycopg2 import pool as pg_pool
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 
 from core.config import PLATFORM_LOCAL_LLM_MODEL, PLATFORM_LOCAL_LLM_URL
 from core.db import get_db_connection, run_db
@@ -61,6 +61,43 @@ class ResolvedRagContext:
     reranker_base_url: Optional[str]
     primary_llm: Optional[BaseLLMProvider]
     fallback_llm: Optional[BaseLLMProvider]
+    rewrite_llm: Optional[BaseLLMProvider] = None
+    judge_llm: Optional[BaseLLMProvider] = None
+
+
+def _deep_merge_dicts(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    merged: Dict[str, Any] = dict(base or {})
+    for key, val in (patch or {}).items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge_dicts(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def apply_kb_config_overrides(
+    kb_row: Dict[str, Any],
+    config_overrides: Optional[Dict[str, Any]] = None,
+    *,
+    disable_memory: bool = False,
+) -> Dict[str, Any]:
+    """Apply ephemeral in-memory overrides to a KB row copy without mutating Postgres."""
+    cloned: Dict[str, Any] = dict(kb_row)
+    for json_col in ("retrieval_config", "prompt_config", "generation_config", "guardrail_config"):
+        raw = cloned.get(json_col)
+        cloned[json_col] = dict(raw) if isinstance(raw, dict) else {}
+
+    overrides = config_overrides or {}
+    if overrides.get("system_prompt") is not None:
+        cloned["system_prompt"] = str(overrides["system_prompt"])
+    for json_col in ("retrieval_config", "prompt_config", "generation_config", "guardrail_config"):
+        patch = overrides.get(json_col)
+        if isinstance(patch, dict) and patch:
+            cloned[json_col] = _deep_merge_dicts(cloned[json_col], patch)
+
+    if disable_memory:
+        cloned["generation_config"]["memory_enabled"] = False
+    return cloned
 
 
 def _row_to_llm_config(row: Dict[str, Any], workspace_id: str) -> LLMConnectionConfig:
@@ -121,79 +158,26 @@ def _select_workspace_connections(
     return [dict(r) for r in cur.fetchall()]
 
 
-def load_rag_context_sync(
+def _resolve_kb_row_context(
     *,
+    kb: Dict[str, Any],
     workspace_id: str,
-    kb_id: str,
-    llm_connection_id: Optional[str] = None,
-    reranker_override: Optional[str] = None,
-    require_chat_llm: bool = False,
-    embedding_registry: Optional[EmbeddingCatalogRegistry] = None,
-    llm_factory: Optional[LLMProviderFactory] = None,
-    connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+    embedding_spec: EmbeddingModelSpec,
+    ws_conns: List[Dict[str, Any]],
+    llm_connection_id: Optional[str],
+    judge_llm_connection_id: Optional[str] = None,
+    reranker_override: Optional[str],
+    require_chat_llm: bool,
+    factory: LLMProviderFactory,
 ) -> ResolvedRagContext:
-    """Load strictly tenant-scoped KB settings, embedding spec, reranker, and LLM providers."""
-    if not is_valid_uuid(workspace_id):
-        raise PipelineInputError("INVALID_WORKSPACE_ID", "workspace_id must be a valid UUID.", 400)
-    if not is_valid_uuid(kb_id):
-        raise PipelineInputError("INVALID_KB_ID", "kb_id must be a valid UUID.", 400)
-
-    emb_reg = embedding_registry or (
-        EmbeddingCatalogRegistry(connection_pool=connection_pool)
-        if connection_pool is not None
-        else default_embedding_catalog_registry
+    r_cfg = dict(kb.get("retrieval_config") or {})
+    qr_cfg = r_cfg.get("query_rewrite") if isinstance(r_cfg.get("query_rewrite"), dict) else {}
+    reranker_name = str(reranker_override or r_cfg.get("reranker") or "none").strip().lower()
+    embed_conn_id = (
+        str(kb["embedding_connection_id"]) if kb.get("embedding_connection_id") else None
     )
-    factory = llm_factory or default_llm_provider_factory
-
-    with get_db_connection(connection_pool) as conn:
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT kb.*, ws.name AS workspace_name, ws.settings AS workspace_settings
-                FROM public.knowledge_bases kb
-                JOIN public.workspaces ws ON ws.id = kb.workspace_id
-                WHERE kb.id = %s::uuid
-                  AND kb.workspace_id = %s::uuid
-                LIMIT 1
-                """,
-                (kb_id, workspace_id),
-            )
-            kb_row = cur.fetchone()
-            if kb_row is None:
-                raise PipelineInputError(
-                    "KB_NOT_FOUND",
-                    "Knowledge Base was not found in this workspace.",
-                    status_code=404,
-                )
-            kb = dict(kb_row)
-
-            # Reuse TTL cache or current cursor (never check out a second pooled connection)
-            embedding_spec = emb_reg.get_spec_sync(str(kb["embedding_model_id"]), cursor=cur)
-
-            r_cfg = dict(kb.get("retrieval_config") or {})
-            reranker_name = str(
-                reranker_override or r_cfg.get("reranker") or "none"
-            ).strip().lower()
-
-            embed_conn_id = (
-                str(kb["embedding_connection_id"])
-                if kb.get("embedding_connection_id")
-                else None
-            )
-            needs_connections = (
-                require_chat_llm
-                or embed_conn_id is not None
-                or embedding_spec.deployment_type == "cloud_api"
-                or reranker_name in ("cohere", "jina")
-            )
-            ws_conns: List[Dict[str, Any]] = (
-                _select_workspace_connections(cur, workspace_id) if needs_connections else []
-            )
-        conn.commit()
-
     by_id: Dict[str, Dict[str, Any]] = {str(c["id"]): c for c in ws_conns}
 
-    # Resolve embedding connection
     embed_conn_row: Optional[Dict[str, Any]] = (
         by_id.get(embed_conn_id) if embed_conn_id and is_valid_uuid(embed_conn_id) else None
     )
@@ -207,7 +191,6 @@ def load_rag_context_sync(
         if provider_matches:
             embed_conn_row = provider_matches[0]
 
-    # Resolve optional reranker connection
     reranker_conn_row: Optional[Dict[str, Any]] = None
     if reranker_name in ("cohere", "jina"):
         rr_matches = [c for c in ws_conns if c.get("provider") == reranker_name]
@@ -215,7 +198,6 @@ def load_rag_context_sync(
         if rr_matches:
             reranker_conn_row = rr_matches[0]
 
-    # Resolve primary and fallback chat LLMs when requested
     primary_llm_row: Optional[Dict[str, Any]] = None
     fallback_llm_row: Optional[Dict[str, Any]] = None
     if require_chat_llm:
@@ -229,17 +211,14 @@ def load_rag_context_sync(
                 )
             primary_llm_row = cand
         elif kb.get("default_llm_connection_id"):
-            default_id = str(kb["default_llm_connection_id"])
-            cand = by_id.get(default_id)
+            cand = by_id.get(str(kb["default_llm_connection_id"]))
             if cand is not None and cand.get("purpose") == "chat":
                 primary_llm_row = cand
-
         if primary_llm_row is None:
             for c in ws_conns:
                 if c.get("purpose") == "chat":
                     primary_llm_row = c
                     break
-
         fallback_id = (
             str(kb["fallback_llm_connection_id"])
             if kb.get("fallback_llm_connection_id")
@@ -296,6 +275,7 @@ def load_rag_context_sync(
 
     primary_llm: Optional[BaseLLMProvider] = None
     fallback_llm: Optional[BaseLLMProvider] = None
+    judge_llm: Optional[BaseLLMProvider] = None
     if require_chat_llm:
         primary_cfg = (
             _row_to_llm_config(primary_llm_row, workspace_id)
@@ -306,6 +286,38 @@ def load_rag_context_sync(
             primary_llm = factory.create(primary_cfg)
         if fallback_llm_row is not None:
             fallback_llm = factory.create(_row_to_llm_config(fallback_llm_row, workspace_id))
+        if judge_llm_connection_id and is_valid_uuid(judge_llm_connection_id):
+            judge_row = by_id.get(judge_llm_connection_id)
+            if judge_row is None or judge_row.get("purpose") != "chat":
+                raise PipelineInputError(
+                    "JUDGE_LLM_CONNECTION_NOT_FOUND",
+                    "Selected judge LLM connection was not found in this workspace.",
+                    status_code=404,
+                )
+            judge_llm = factory.create(_row_to_llm_config(judge_row, workspace_id))
+        else:
+            judge_llm = primary_llm
+
+    rewrite_llm: Optional[BaseLLMProvider] = None
+    if bool(qr_cfg.get("enabled", False)):
+        rw_conn_id = str(qr_cfg.get("llm_connection_id") or "").strip()
+        if rw_conn_id and is_valid_uuid(rw_conn_id):
+            rw_row = by_id.get(rw_conn_id)
+            if rw_row is not None and rw_row.get("purpose") == "chat":
+                rewrite_llm = factory.create(_row_to_llm_config(rw_row, workspace_id))
+        if rewrite_llm is None and primary_llm is not None:
+            rewrite_llm = primary_llm
+        elif rewrite_llm is None:
+            rw_row = by_id.get(str(kb.get("default_llm_connection_id") or ""))
+            if rw_row is None or rw_row.get("purpose") != "chat":
+                rw_row = next((c for c in ws_conns if c.get("purpose") == "chat"), None)
+            rw_cfg = (
+                _row_to_llm_config(rw_row, workspace_id)
+                if rw_row is not None
+                else _platform_fallback_llm_config(workspace_id)
+            )
+            if rw_cfg is not None:
+                rewrite_llm = factory.create(rw_cfg)
 
     ws_settings = kb.get("workspace_settings") or {}
     company_name = (
@@ -327,6 +339,186 @@ def load_rag_context_sync(
         reranker_base_url=reranker_base_url,
         primary_llm=primary_llm,
         fallback_llm=fallback_llm,
+        rewrite_llm=rewrite_llm,
+        judge_llm=judge_llm,
+    )
+
+
+def load_rag_context_sync(
+    *,
+    workspace_id: str,
+    kb_id: str,
+    llm_connection_id: Optional[str] = None,
+    judge_llm_connection_id: Optional[str] = None,
+    reranker_override: Optional[str] = None,
+    config_overrides: Optional[Dict[str, Any]] = None,
+    disable_memory: bool = False,
+    require_chat_llm: bool = False,
+    embedding_registry: Optional[EmbeddingCatalogRegistry] = None,
+    llm_factory: Optional[LLMProviderFactory] = None,
+    connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+) -> ResolvedRagContext:
+    """Load strictly tenant-scoped KB settings, embedding spec, reranker, and LLM providers."""
+    contexts = load_multi_kb_contexts_sync(
+        workspace_id=workspace_id,
+        kb_ids=[kb_id],
+        llm_connection_id=llm_connection_id,
+        judge_llm_connection_id=judge_llm_connection_id,
+        reranker_override=reranker_override,
+        config_overrides=config_overrides,
+        disable_memory=disable_memory,
+        require_chat_llm=require_chat_llm,
+        embedding_registry=embedding_registry,
+        llm_factory=llm_factory,
+        connection_pool=connection_pool,
+    )
+    return contexts[0]
+
+
+def load_multi_kb_contexts_sync(
+    *,
+    workspace_id: str,
+    kb_ids: List[str],
+    llm_connection_id: Optional[str] = None,
+    judge_llm_connection_id: Optional[str] = None,
+    reranker_override: Optional[str] = None,
+    config_overrides: Optional[Dict[str, Any]] = None,
+    disable_memory: bool = False,
+    require_chat_llm: bool = False,
+    embedding_registry: Optional[EmbeddingCatalogRegistry] = None,
+    llm_factory: Optional[LLMProviderFactory] = None,
+    connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+) -> List[ResolvedRagContext]:
+    """Load up to 8 tenant-scoped KB contexts cleanly in a single database checkout."""
+    if not is_valid_uuid(workspace_id):
+        raise PipelineInputError("INVALID_WORKSPACE_ID", "workspace_id must be a valid UUID.", 400)
+    deduped_ids: List[str] = []
+    seen_ids = set()
+    for raw_id in kb_ids:
+        cleaned = str(raw_id or "").strip()
+        if not is_valid_uuid(cleaned):
+            raise PipelineInputError("INVALID_KB_ID", "kb_id must be a valid UUID.", 400)
+        if cleaned not in seen_ids:
+            seen_ids.add(cleaned)
+            deduped_ids.append(cleaned)
+    if not deduped_ids or len(deduped_ids) > 8:
+        raise PipelineInputError(
+            "INVALID_KB_COUNT",
+            "kb_ids must contain between 1 and 8 unique Knowledge Base IDs.",
+            400,
+        )
+
+    emb_reg = embedding_registry or (
+        EmbeddingCatalogRegistry(connection_pool=connection_pool)
+        if connection_pool is not None
+        else default_embedding_catalog_registry
+    )
+    factory = llm_factory or default_llm_provider_factory
+
+    with get_db_connection(connection_pool) as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT kb.*, ws.name AS workspace_name, ws.settings AS workspace_settings
+                FROM public.knowledge_bases kb
+                JOIN public.workspaces ws ON ws.id = kb.workspace_id
+                WHERE kb.workspace_id = %s::uuid
+                  AND kb.id = ANY(%s::uuid[])
+                """,
+                (workspace_id, deduped_ids),
+            )
+            kb_rows = {str(row["id"]): dict(row) for row in cur.fetchall()}
+            if len(kb_rows) != len(deduped_ids):
+                missing = [kid for kid in deduped_ids if kid not in kb_rows]
+                raise PipelineInputError(
+                    "KB_NOT_FOUND",
+                    f"Knowledge Base(s) not found in this workspace: {', '.join(missing)}",
+                    status_code=404,
+                )
+
+            specs_by_kb: Dict[str, EmbeddingModelSpec] = {}
+            overrides_dict = config_overrides or {}
+            effective_reranker_override = reranker_override
+            if (
+                effective_reranker_override is None
+                and isinstance(overrides_dict.get("retrieval_config"), dict)
+                and overrides_dict["retrieval_config"].get("reranker")
+            ):
+                effective_reranker_override = str(overrides_dict["retrieval_config"]["reranker"])
+            needs_connections = bool(require_chat_llm or judge_llm_connection_id)
+            for kid in deduped_ids:
+                kb = apply_kb_config_overrides(
+                    kb_rows[kid],
+                    overrides_dict if overrides_dict else None,
+                    disable_memory=disable_memory,
+                )
+                kb_rows[kid] = kb
+                spec = emb_reg.get_spec_sync(str(kb["embedding_model_id"]), cursor=cur)
+                specs_by_kb[kid] = spec
+                r_cfg = dict(kb.get("retrieval_config") or {})
+                qr_cfg = (
+                    r_cfg.get("query_rewrite")
+                    if isinstance(r_cfg.get("query_rewrite"), dict)
+                    else {}
+                )
+                rr_name = str(effective_reranker_override or r_cfg.get("reranker") or "none").strip().lower()
+                if (
+                    kb.get("embedding_connection_id") is not None
+                    or spec.deployment_type == "cloud_api"
+                    or rr_name in ("cohere", "jina")
+                    or bool(qr_cfg.get("enabled", False))
+                ):
+                    needs_connections = True
+
+            ws_conns: List[Dict[str, Any]] = (
+                _select_workspace_connections(cur, workspace_id) if needs_connections else []
+            )
+        conn.commit()
+
+    return [
+        _resolve_kb_row_context(
+            kb=kb_rows[kid],
+            workspace_id=workspace_id,
+            embedding_spec=specs_by_kb[kid],
+            ws_conns=ws_conns,
+            llm_connection_id=llm_connection_id,
+            judge_llm_connection_id=judge_llm_connection_id,
+            reranker_override=effective_reranker_override,
+            require_chat_llm=require_chat_llm,
+            factory=factory,
+        )
+        for kid in deduped_ids
+    ]
+
+
+async def load_multi_kb_contexts(
+    *,
+    workspace_id: str,
+    kb_ids: List[str],
+    llm_connection_id: Optional[str] = None,
+    judge_llm_connection_id: Optional[str] = None,
+    reranker_override: Optional[str] = None,
+    config_overrides: Optional[Dict[str, Any]] = None,
+    disable_memory: bool = False,
+    require_chat_llm: bool = False,
+    embedding_registry: Optional[EmbeddingCatalogRegistry] = None,
+    llm_factory: Optional[LLMProviderFactory] = None,
+    connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+) -> List[ResolvedRagContext]:
+    """Async wrapper around load_multi_kb_contexts_sync."""
+    return await run_db(
+        load_multi_kb_contexts_sync,
+        workspace_id=workspace_id,
+        kb_ids=kb_ids,
+        llm_connection_id=llm_connection_id,
+        judge_llm_connection_id=judge_llm_connection_id,
+        reranker_override=reranker_override,
+        config_overrides=config_overrides,
+        disable_memory=disable_memory,
+        require_chat_llm=require_chat_llm,
+        embedding_registry=embedding_registry,
+        llm_factory=llm_factory,
+        connection_pool=connection_pool,
     )
 
 
@@ -335,7 +527,10 @@ async def load_rag_context(
     workspace_id: str,
     kb_id: str,
     llm_connection_id: Optional[str] = None,
+    judge_llm_connection_id: Optional[str] = None,
     reranker_override: Optional[str] = None,
+    config_overrides: Optional[Dict[str, Any]] = None,
+    disable_memory: bool = False,
     require_chat_llm: bool = False,
     embedding_registry: Optional[EmbeddingCatalogRegistry] = None,
     llm_factory: Optional[LLMProviderFactory] = None,
@@ -347,7 +542,10 @@ async def load_rag_context(
         workspace_id=workspace_id,
         kb_id=kb_id,
         llm_connection_id=llm_connection_id,
+        judge_llm_connection_id=judge_llm_connection_id,
         reranker_override=reranker_override,
+        config_overrides=config_overrides,
+        disable_memory=disable_memory,
         require_chat_llm=require_chat_llm,
         embedding_registry=embedding_registry,
         llm_factory=llm_factory,
@@ -367,12 +565,20 @@ def record_usage_event_sync(
     output_tokens: int = 0,
     latency_ms: int = 0,
     grounding_score: Optional[float] = None,
+    stage_timings_ms: Optional[Dict[str, int]] = None,
+    cache_hit: bool = False,
+    queried_kb_ids: Optional[List[str]] = None,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
     """Insert a usage_events telemetry row for retrieve or chat_completion."""
     if not is_valid_uuid(workspace_id) or not is_valid_uuid(kb_id):
         return
     valid_key_id = api_key_id if is_valid_uuid(api_key_id) else None
+    valid_queried_ids = (
+        [kid for kid in queried_kb_ids if is_valid_uuid(kid)]
+        if queried_kb_ids
+        else None
+    )
     sql = """
         INSERT INTO public.usage_events (
             workspace_id,
@@ -384,9 +590,12 @@ def record_usage_event_sync(
             input_tokens,
             output_tokens,
             latency_ms,
-            grounding_score
+            grounding_score,
+            stage_timings_ms,
+            cache_hit,
+            queried_kb_ids
         )
-        VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s::uuid[])
     """
     try:
         with get_db_connection(connection_pool) as conn:
@@ -406,6 +615,9 @@ def record_usage_event_sync(
                         round(float(grounding_score), 2)
                         if grounding_score is not None
                         else None,
+                        Json(stage_timings_ms) if stage_timings_ms is not None else None,
+                        bool(cache_hit),
+                        valid_queried_ids or None,
                     ),
                 )
             conn.commit()
@@ -425,6 +637,9 @@ async def record_usage_event(
     output_tokens: int = 0,
     latency_ms: int = 0,
     grounding_score: Optional[float] = None,
+    stage_timings_ms: Optional[Dict[str, int]] = None,
+    cache_hit: bool = False,
+    queried_kb_ids: Optional[List[str]] = None,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
     """Async wrapper around record_usage_event_sync."""
@@ -440,5 +655,8 @@ async def record_usage_event(
         output_tokens=output_tokens,
         latency_ms=latency_ms,
         grounding_score=grounding_score,
+        stage_timings_ms=stage_timings_ms,
+        cache_hit=cache_hit,
+        queried_kb_ids=queried_kb_ids,
         connection_pool=connection_pool,
     )

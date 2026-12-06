@@ -47,11 +47,26 @@ export async function GET(
     if (workspaceId) {
       upstreamHeaders["x-workspace-id"] = workspaceId;
     }
+    const rangeHeader = request.headers.get("range");
+    if (rangeHeader) {
+      upstreamHeaders["Range"] = rangeHeader;
+    }
 
     const response = await fetch(targetUrl, {
       headers: upstreamHeaders,
       cache: "no-store",
     });
+
+    if (response.status === 416) {
+      const headers416 = new Headers({
+        "Cache-Control": "private, no-store, max-age=0",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "SAMEORIGIN",
+      });
+      const contentRange = response.headers.get("Content-Range");
+      if (contentRange) headers416.set("Content-Range", contentRange);
+      return new Response(null, { status: 416, headers: headers416 });
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
@@ -72,17 +87,27 @@ export async function GET(
     const contentType = response.headers.get("Content-Type") || "application/octet-stream";
     const contentDisposition = response.headers.get("Content-Disposition") || "inline";
     const contentLength = response.headers.get("Content-Length");
+    const contentRange = response.headers.get("Content-Range");
+    const acceptRanges = response.headers.get("Accept-Ranges");
 
     headers.set("Content-Type", contentType);
     headers.set("Content-Disposition", contentDisposition);
     headers.set("Cache-Control", "private, no-store, max-age=0");
     headers.set("Pragma", "no-cache");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-Frame-Options", "SAMEORIGIN");
     if (contentLength) {
       headers.set("Content-Length", contentLength);
     }
+    if (contentRange) {
+      headers.set("Content-Range", contentRange);
+    }
+    if (acceptRanges) {
+      headers.set("Accept-Ranges", acceptRanges);
+    }
 
     return new Response(response.body, {
-      status: 200,
+      status: response.status,
       headers,
     });
   } catch (err: unknown) {

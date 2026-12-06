@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Cpu,
   FileText,
+  FlaskConical,
   Layers,
   Loader2,
   MessageSquare,
@@ -23,6 +24,7 @@ import {
   StatusBanner,
 } from "@/components/layout/page-shell";
 import { KbDocumentsTab } from "@/components/knowledge-bases/kb-documents-tab";
+import { DocumentMetadataDialog } from "@/components/knowledge-bases/document-metadata-dialog";
 import { KbChunkInspectorTab } from "@/components/knowledge-bases/kb-chunk-inspector-tab";
 import { KbRetrievalLlmTab } from "@/components/knowledge-bases/kb-retrieval-llm-tab";
 import { KbIndexingTab } from "@/components/knowledge-bases/kb-indexing-tab";
@@ -59,6 +61,22 @@ const PromptPersonaTab = dynamic(
       <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
         <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
         Loading prompt editor…
+      </div>
+    ),
+  }
+);
+
+const KbEvalStudioTab = dynamic(
+  () =>
+    import("@/components/knowledge-bases/eval-studio/kb-eval-studio-tab").then(
+      (mod) => mod.KbEvalStudioTab
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+        Loading Eval Studio…
       </div>
     ),
   }
@@ -236,7 +254,11 @@ export default function KnowledgeBaseDetailPage() {
           </TabsTrigger>
           <TabsTrigger value="indexing">
             <Cpu className="w-4 h-4" aria-hidden="true" />
-            Indexing &amp; Caps
+            Indexing &amp; Processing
+          </TabsTrigger>
+          <TabsTrigger value="eval">
+            <FlaskConical className="w-4 h-4" aria-hidden="true" />
+            Eval Studio
           </TabsTrigger>
         </TabsList>
 
@@ -246,6 +268,16 @@ export default function KnowledgeBaseDetailPage() {
             isReindexing={isReindexing}
             documents={studio.documents}
             filteredDocuments={studio.filteredDocuments}
+            freshnessFilter={studio.freshnessFilter}
+            onFreshnessFilterChange={studio.setFreshnessFilter}
+            freshnessCounts={studio.freshnessCounts}
+            selectedDocIds={studio.selectedDocIds}
+            onToggleSelectDoc={studio.toggleSelectDoc}
+            onToggleSelectAllFiltered={studio.toggleSelectAllFiltered}
+            onClearSelectedDocs={studio.clearSelectedDocs}
+            bulkActionBusy={studio.bulkActionBusy}
+            onBulkAction={studio.handleBulkDocumentAction}
+            onEditMetadata={studio.setEditingMetaDoc}
             loadingDocs={studio.loadingDocs}
             docSearch={studio.docSearch}
             onDocSearchChange={studio.setDocSearch}
@@ -275,6 +307,9 @@ export default function KnowledgeBaseDetailPage() {
         <TabsContent value="chunks">
           <KbChunkInspectorTab
             activeIndexVersion={kb.active_index_version}
+            canEdit={studio.canEdit}
+            patchingChunkId={studio.patchingChunkId}
+            onPatchChunk={studio.handlePatchChunk}
             documents={studio.documents}
             inspectDocId={studio.inspectDocId}
             onSelectDocId={(docId) => {
@@ -284,6 +319,11 @@ export default function KnowledgeBaseDetailPage() {
             chunkSearch={studio.chunkSearch}
             onChunkSearchChange={(val) => {
               studio.setChunkSearch(val);
+              studio.setChunkPage(1);
+            }}
+            chunkRoleFilter={studio.chunkRoleFilter}
+            onChunkRoleFilterChange={(role) => {
+              studio.setChunkRoleFilter(role);
               studio.setChunkPage(1);
             }}
             loadingChunks={studio.loadingChunks}
@@ -366,8 +406,24 @@ export default function KnowledgeBaseDetailPage() {
             onRerankerChange={studio.setReranker}
             nliEnabled={studio.nliEnabled}
             onNliEnabledChange={studio.setNliEnabled}
+            queryRewriteConfig={studio.queryRewriteConfig}
+            onQueryRewriteConfigChange={studio.setQueryRewriteConfig}
+            semanticCacheConfig={studio.semanticCacheConfig}
+            onSemanticCacheConfigChange={studio.setSemanticCacheConfig}
+            neighborWindow={studio.neighborWindow}
+            onNeighborWindowChange={studio.setNeighborWindow}
+            mmrEnabled={studio.mmrEnabled}
+            onMmrEnabledChange={studio.setMmrEnabled}
+            mmrLambda={studio.mmrLambda}
+            onMmrLambdaChange={studio.setMmrLambda}
+            excludeExpiredDocuments={studio.excludeExpiredDocuments}
+            onExcludeExpiredDocumentsChange={studio.setExcludeExpiredDocuments}
+            defaultFilterMode={studio.defaultFilterMode}
+            onDefaultFilterModeChange={studio.setDefaultFilterMode}
             defaultFilterPairs={studio.defaultFilterPairs}
             onDefaultFilterPairsChange={studio.setDefaultFilterPairs}
+            defaultFilterJson={studio.defaultFilterJson}
+            onDefaultFilterJsonChange={studio.setDefaultFilterJson}
             chatConnections={studio.chatConnections}
             defaultLlmId={studio.defaultLlmId}
             onDefaultLlmIdChange={studio.setDefaultLlmId}
@@ -403,8 +459,15 @@ export default function KnowledgeBaseDetailPage() {
             onChunkSizeChange={studio.setChunkSize}
             chunkOverlap={studio.chunkOverlap}
             onChunkOverlapChange={studio.setChunkOverlap}
+            chunkingConfig={studio.chunkingConfig}
+            onChunkingConfigChange={studio.setChunkingConfig}
+            chatConnections={studio.chatConnections}
             savingSettings={studio.savingSettings}
             settingsFeedback={studio.settingsFeedback}
+            processingConfig={studio.processingConfig}
+            onProcessingConfigChange={studio.setProcessingConfig}
+            savingProcessing={studio.savingProcessing}
+            processingFeedback={studio.processingFeedback}
             platformGuardrailLimits={studio.platformGuardrailLimits}
             onOpenReindex={() => {
               studio.setReindexError(null);
@@ -414,10 +477,20 @@ export default function KnowledgeBaseDetailPage() {
               }
             }}
             onSaveSettings={studio.handleSaveSettings}
+            onSaveProcessingConfig={studio.handleSaveProcessingConfig}
             onIngestionGuardrailsUpdated={(updatedKb, updatedWarnings) => {
               studio.setKb(updatedKb);
               studio.setKbWarnings(updatedWarnings);
             }}
+          />
+        </TabsContent>
+
+        <TabsContent value="eval">
+          <KbEvalStudioTab
+            kb={kb}
+            documents={studio.documents}
+            chatConnections={studio.chatConnections}
+            canEdit={studio.canEdit}
           />
         </TabsContent>
       </Tabs>
@@ -461,6 +534,13 @@ export default function KnowledgeBaseDetailPage() {
         onDeleteKbConfirmChange={studio.setDeleteKbConfirm}
         deletingKb={studio.deletingKb}
         onConfirmDeleteKb={studio.handleDeleteKb}
+      />
+
+      <DocumentMetadataDialog
+        doc={studio.editingMetaDoc}
+        saving={studio.savingDocMeta}
+        onClose={() => studio.setEditingMetaDoc(null)}
+        onSave={studio.handleUpdateDocumentMetadata}
       />
     </PageShell>
   );

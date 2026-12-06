@@ -9,17 +9,15 @@ import openpyxl
 
 from schemas.contracts import ExtractedSegment, NormalizedDocument
 from services.adapters.parsers.common import build_normalized_document
+from services.adapters.preprocessors.tabular_serializer import (
+    escape_table_cell,
+    serialize_table,
+)
 from services.ports.parser import BaseDocumentParser
 
 
-def _fmt_cell(val: object) -> str:
-    if val is None:
-        return ""
-    return " ".join(str(val).split()).replace("|", "\\|")
-
-
 class XlsxParser(BaseDocumentParser):
-    """Extracts per-sheet Markdown table segments preserving ``sheet_name`` and ``row_range``."""
+    """Extracts per-sheet table segments preserving ``sheet_name`` and ``row_range``."""
 
     supported_extensions: FrozenSet[str] = frozenset({".xlsx"})
 
@@ -41,9 +39,11 @@ class XlsxParser(BaseDocumentParser):
         workspace_id: str = "",
         kb_id: str = "",
         mime_type: Optional[str] = None,
+        tabular_mode: str = "markdown_table",
     ) -> NormalizedDocument:
         warnings: List[str] = []
         segments: List[ExtractedSegment] = []
+        sheets_with_tables = 0
 
         wb = openpyxl.load_workbook(
             io.BytesIO(file_bytes), read_only=True, data_only=True
@@ -61,18 +61,17 @@ class XlsxParser(BaseDocumentParser):
                     rows_batch: List[List[str]],
                     start_num: int,
                 ) -> None:
-                    col_count = max(len(hdr), max((len(r) for r in rows_batch), default=0))
-                    header_padded = (hdr + [""] * col_count)[:col_count]
-                    header_line = "| " + " | ".join(header_padded) + " |"
-                    sep_line = "| " + " | ".join(["---"] * col_count) + " |"
-                    lines = [f"## Sheet: {sheet}", "", header_line, sep_line]
-                    for r in rows_batch:
-                        padded = (r + [""] * col_count)[:col_count]
-                        lines.append("| " + " | ".join(padded) + " |")
+                    title = sheet if tabular_mode == "row_kv_records" else f"Sheet: {sheet}"
+                    rendered = serialize_table(
+                        hdr,
+                        rows_batch,
+                        mode=tabular_mode,
+                        title=title,
+                    )
                     row_end = start_num + len(rows_batch) - 1
                     segments.append(
                         ExtractedSegment(
-                            text="\n".join(lines),
+                            text=rendered,
                             metadata={
                                 "sheet_name": sheet,
                                 "row_range": f"{start_num}-{row_end}",
@@ -81,7 +80,7 @@ class XlsxParser(BaseDocumentParser):
                     )
 
                 for raw_row in ws.iter_rows(values_only=True):
-                    formatted = [_fmt_cell(c) for c in raw_row]
+                    formatted = [escape_table_cell(c) for c in raw_row]
                     if not any(formatted):
                         continue
                     while formatted and not formatted[-1]:
@@ -104,11 +103,21 @@ class XlsxParser(BaseDocumentParser):
                 if batch:
                     flush_batch(sheet_name, header, batch, data_row_count + 1)
                     data_row_count += len(batch)
+                    sheets_with_tables += 1
+                elif data_row_count > 0:
+                    sheets_with_tables += 1
                 elif data_row_count == 0:
-                    header_line = "| " + " | ".join(header) + " |"
+                    title = (
+                        sheet_name
+                        if tabular_mode == "row_kv_records"
+                        else f"Sheet: {sheet_name}"
+                    )
+                    rendered = serialize_table(
+                        header, [], mode=tabular_mode, title=title
+                    )
                     segments.append(
                         ExtractedSegment(
-                            text=f"## Sheet: {sheet_name}\n\n{header_line}",
+                            text=rendered,
                             metadata={"sheet_name": sheet_name, "row_range": "header"},
                         )
                     )
@@ -125,4 +134,5 @@ class XlsxParser(BaseDocumentParser):
             segments=segments,
             warnings=warnings,
             max_chars=self._max_extracted_chars,
+            metadata={"tables_extracted": sheets_with_tables},
         )

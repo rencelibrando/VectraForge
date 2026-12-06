@@ -200,17 +200,19 @@ def list_embedding_models_sync(
     for row in catalog_rows:
         deployment_type = str(row["deployment_type"])
         is_ready = True
+        is_downloaded: Optional[bool] = None
         readiness_reason: Optional[str] = None
         connected_key_hint: Optional[str] = None
         connection_id: Optional[str] = None
 
         if deployment_type == "local":
+            is_downloaded = is_hf_model_cached(str(row["model_name"]))
             if row.get("requires_remote_code") and not allow_remote:
                 is_ready = False
                 readiness_reason = (
                     "Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine."
                 )
-            elif offline_mode and not is_hf_model_cached(str(row["model_name"])):
+            elif offline_mode and not is_downloaded:
                 is_ready = False
                 readiness_reason = (
                     "Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally."
@@ -257,6 +259,7 @@ def list_embedding_models_sync(
                 "recommended_for": str(row.get("recommended_for") or ""),
                 "is_enabled": bool(row.get("is_enabled", True)),
                 "is_ready": is_ready,
+                "is_downloaded": is_downloaded,
                 "readiness_reason": readiness_reason,
                 "connected_key_hint": connected_key_hint,
                 "connection_id": connection_id,

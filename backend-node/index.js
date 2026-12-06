@@ -8,7 +8,9 @@ import adminBackupRoutes from './src/routes/adminBackups.js';
 import adminRuntimeRoutes from './src/routes/adminRuntime.js';
 import analyticsRoutes from './src/routes/analytics.js';
 import apiKeyRoutes from './src/routes/apiKeys.js';
+import auditLogRoutes from './src/routes/auditLogs.js';
 import documentRoutes, { documentPreviewRouter } from './src/routes/documents.js';
+import evaluationRoutes from './src/routes/evaluations.js';
 import knowledgeBaseRoutes from './src/routes/knowledgeBases.js';
 import llmConnectionRoutes from './src/routes/llmConnections.js';
 import modelRoutes from './src/routes/models.js';
@@ -154,9 +156,11 @@ app.use(express.json({ limit: jsonBodyLimit }));
 setupProxies(app);
 
 // Apply internal routes
+app.use('/api/workspaces/:workspaceId/audit-logs', auditLogRoutes);
 app.use('/api/workspaces', workspaceRoutes);
 app.use('/api/kbs', knowledgeBaseRoutes);
 app.use('/api/kbs/:kbId/documents', documentRoutes);
+app.use('/api/kbs/:kbId', evaluationRoutes);
 app.use('/api/models', modelRoutes);
 app.use('/api/llm-connections', llmConnectionRoutes);
 app.use('/api/api-keys', apiKeyRoutes);

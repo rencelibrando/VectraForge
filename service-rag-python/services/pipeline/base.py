@@ -14,6 +14,7 @@ from schemas.contracts import ContextState, EmbeddingModelSpec, RagStreamEvent
 from services.ports.embedder import BaseEmbedder
 from services.ports.llm import BaseLLMProvider
 from services.ports.reranker import RerankerRegistry
+from services.ports.semantic_cache import BaseSemanticCache
 from services.ports.vector_store import BaseVectorStore
 
 logger = logging.getLogger("vectraforge.rag.pipeline")
@@ -53,6 +54,11 @@ class PipelineRuntime:
     reranker_api_key: Optional[str] = None
     reranker_model_id: Optional[str] = None
     reranker_base_url: Optional[str] = None
+    semantic_cache: Optional[BaseSemanticCache] = None
+    bypass_cache: bool = False
+    acl_groups: Optional[List[str]] = None
+    queried_kb_ids: Optional[List[str]] = None
+    rewrite_llm: Optional[BaseLLMProvider] = None
     primary_llm: Optional[BaseLLMProvider] = None
     fallback_llm: Optional[BaseLLMProvider] = None
     active_llm: Optional[BaseLLMProvider] = None
@@ -114,15 +120,22 @@ class RagPipeline:
         for stage in self._stages:
             stage_start = time.monotonic()
             current = await stage.run(current, runtime)
-            timings[stage.name] = max(0, int((time.monotonic() - stage_start) * 1000))
+            stage_ms = max(0, int((time.monotonic() - stage_start) * 1000))
+            timings.update(current.stage_timings_ms)
+            timings[stage.name] = stage_ms
+        if current.queue_wait_ms is not None:
+            timings["queue_wait_ms"] = int(current.queue_wait_ms)
+        if current.ttft_ms is not None:
+            timings["ttft_ms"] = int(current.ttft_ms)
         elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
         req_id = request_id_var.get()
         logger.info(
-            "rag_pipeline mode=%s workspace=%s kb=%s latency_ms=%d stages=%s request_id=%s",
+            "rag_pipeline mode=%s workspace=%s kb=%s latency_ms=%d cache_hit=%s stages=%s request_id=%s",
             current.mode,
             current.workspace_id,
             current.kb_id,
             elapsed_ms,
+            current.cache_hit,
             timings,
             req_id or "-",
         )

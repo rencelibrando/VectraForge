@@ -9,6 +9,7 @@ import {
   Bot,
   Check,
   Copy,
+  FlaskConical,
   Loader2,
   User,
 } from "lucide-react";
@@ -23,6 +24,7 @@ interface ChatMessageItemProps {
   statusMessage: string | null;
   onSelectTurn: (msgId: string) => void;
   onOpenSources: (msgId: string) => void;
+  onSaveToEval?: (msg: PlaygroundMessage) => void;
 }
 
 export const ChatMessageItem = React.memo(function ChatMessageItem({
@@ -31,6 +33,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   statusMessage,
   onSelectTurn,
   onOpenSources,
+  onSaveToEval,
 }: ChatMessageItemProps) {
   const [copied, setCopied] = useState(false);
   const isUser = msg.role === "user";
@@ -154,29 +157,42 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(msg.content);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1500);
-                    } catch {}
-                  }}
-                  className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3 h-3 text-green" aria-hidden="true" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" aria-hidden="true" />
-                      Copy
-                    </>
+                <div className="flex items-center gap-2.5">
+                  {onSaveToEval && (
+                    <button
+                      type="button"
+                      onClick={() => onSaveToEval(msg)}
+                      className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <FlaskConical className="w-3 h-3" aria-hidden="true" />
+                      Save to Eval Dataset
+                    </button>
                   )}
-                </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(msg.content);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1500);
+                      } catch {}
+                    }}
+                    className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3 h-3 text-green" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" aria-hidden="true" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             )}
           </>

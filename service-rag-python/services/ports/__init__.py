@@ -2,6 +2,12 @@
 
 from services.ports.chunker import BaseChunker, ChunkerRegistry
 from services.ports.embedder import BaseEmbedder
+from services.ports.evaluation import (
+    BaseEvalMetric,
+    EvalEvaluationInput,
+    EvalMetricRegistry,
+    EvalMetricScore,
+)
 from services.ports.llm import BaseLLMProvider, LLMConnectionConfig, LLMProviderError
 from services.ports.ocr import (
     BaseOcrEngine,
@@ -10,12 +16,27 @@ from services.ports.ocr import (
     OcrEngineUnavailableError,
 )
 from services.ports.parser import BaseDocumentParser, ParserRegistry, UnsupportedDocumentFormatError
+from services.ports.preprocessor import (
+    BaseChunkFilter,
+    BaseDocumentPreprocessor,
+    PreprocessorRegistry,
+)
 from services.ports.reranker import BaseReranker, RerankerRegistry
+from services.ports.semantic_cache import (
+    BaseSemanticCache,
+    SemanticCacheEntry,
+    compute_semantic_config_hash,
+    compute_semantic_filter_hash,
+)
 from services.ports.vector_store import BaseVectorStore
 
 __all__ = [
     "BaseVectorStore",
     "BaseEmbedder",
+    "BaseEvalMetric",
+    "EvalEvaluationInput",
+    "EvalMetricRegistry",
+    "EvalMetricScore",
     "BaseDocumentParser",
     "ParserRegistry",
     "UnsupportedDocumentFormatError",
@@ -23,10 +44,17 @@ __all__ = [
     "OcrEngineRegistry",
     "OcrEngineError",
     "OcrEngineUnavailableError",
+    "BaseDocumentPreprocessor",
+    "BaseChunkFilter",
+    "PreprocessorRegistry",
     "BaseChunker",
     "ChunkerRegistry",
     "BaseReranker",
     "RerankerRegistry",
+    "BaseSemanticCache",
+    "SemanticCacheEntry",
+    "compute_semantic_config_hash",
+    "compute_semantic_filter_hash",
     "BaseLLMProvider",
     "LLMConnectionConfig",
     "LLMProviderError",

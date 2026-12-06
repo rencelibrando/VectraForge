@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
+import { CHUNKING_STRATEGY_OPTIONS } from "@/lib/chunking-config";
 import type {
   ChunkingStrategy,
   EmbeddingModel,
@@ -55,12 +56,8 @@ const EmbeddingModelPicker = dynamic(
   }
 );
 
-const STRATEGY_OPTIONS: Array<{ value: ChunkingStrategy; label: string }> = [
-  { value: "recursive", label: "Recursive" },
-  { value: "heading", label: "Heading-Aware" },
-  { value: "sentence", label: "Sentence" },
-  { value: "fixed_words", label: "Fixed Window" },
-];
+const STRATEGY_OPTIONS: Array<{ value: ChunkingStrategy; label: string }> =
+  CHUNKING_STRATEGY_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
 
 const REPARSE_OPTIONS: Array<{ value: ReparseMode; label: string }> = [
   {

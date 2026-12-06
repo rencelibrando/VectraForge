@@ -20,6 +20,7 @@ import {
 } from '../middleware/apiKeyAuth.js';
 import { requireAuth } from '../middleware/auth.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { dbPool } from '../services/db.js';
 
 const router = express.Router();
@@ -293,8 +294,19 @@ router.post(
         ]
       );
 
+      const createdKey = formatApiKeyRow(rows[0]);
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'api_key.created',
+        resourceType: 'api_key',
+        resourceId: createdKey.id,
+        summary: `Created API key ${name} (${keyPrefix}...)`,
+        diffMetadata: { name, key_prefix: keyPrefix, scopes, allowed_kb_ids: allowedKbIds },
+      });
+
       return res.status(201).json({
-        api_key: formatApiKeyRow(rows[0]),
+        api_key: createdKey,
         secret_key: rawKey,
       });
     } catch (err) {
@@ -330,9 +342,20 @@ router.delete(
 
       invalidateApiKeyCache({ id });
 
+      const revokedKey = formatApiKeyRow(rows[0]);
+      await recordWorkspaceAuditEvent({
+        workspaceId: req.workspaceId,
+        ...extractAuditActor(req),
+        action: 'api_key.revoked',
+        resourceType: 'api_key',
+        resourceId: revokedKey.id,
+        summary: `Revoked API key ${revokedKey.name} (${revokedKey.key_prefix}...)`,
+        diffMetadata: { name: revokedKey.name, key_prefix: revokedKey.key_prefix },
+      });
+
       return res.json({
         revoked: true,
-        api_key: formatApiKeyRow(rows[0]),
+        api_key: revokedKey,
       });
     } catch (err) {
       return next(err);

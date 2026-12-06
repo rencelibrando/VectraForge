@@ -16,8 +16,12 @@ import multer from 'multer';
 import dotenv from 'dotenv';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
 import { dbPool } from './db.js';
-import { getSupabaseStorageAdmin, removeStorageBlobs } from './workspaceCleanup.js';
-import { nudgeIngestionWorker } from '../utils/ragClient.js';
+import {
+  collectStoragePathsFromRows,
+  getSupabaseStorageAdmin,
+  removeStorageBlobs,
+} from './workspaceCleanup.js';
+import { cancelIngestionJobs, nudgeIngestionWorker } from '../utils/ragClient.js';
 
 dotenv.config({ quiet: true });
 
@@ -41,6 +45,9 @@ export const DOCUMENT_PUBLIC_COLUMNS = `
   mime_type,
   file_size_bytes,
   storage_path,
+  segments_storage_path,
+  detected_language,
+  quality_metrics,
   content_sha256,
   status,
   progress,
@@ -48,6 +55,9 @@ export const DOCUMENT_PUBLIC_COLUMNS = `
   token_count,
   error_message,
   metadata,
+  lifecycle_status,
+  effective_date,
+  expires_at,
   created_at,
   updated_at
 `;
@@ -61,6 +71,9 @@ const DOCUMENT_PUBLIC_COLUMNS_D = `
   d.mime_type,
   d.file_size_bytes,
   d.storage_path,
+  d.segments_storage_path,
+  d.detected_language,
+  d.quality_metrics,
   d.content_sha256,
   d.status,
   d.progress,
@@ -68,6 +81,9 @@ const DOCUMENT_PUBLIC_COLUMNS_D = `
   d.token_count,
   d.error_message,
   d.metadata,
+  d.lifecycle_status,
+  d.effective_date,
+  d.expires_at,
   d.created_at,
   d.updated_at
 `;
@@ -334,8 +350,24 @@ export async function loadScopedKb(workspaceId, kbId) {
   return rows[0];
 }
 
+export function computeFreshnessStatus(row) {
+  const lifecycle = row.lifecycle_status === 'archived' ? 'archived' : 'active';
+  if (lifecycle === 'archived') return 'archived';
+  if (row.expires_at) {
+    const expMs = Date.parse(String(row.expires_at));
+    if (!Number.isNaN(expMs)) {
+      const nowMs = Date.now();
+      if (expMs <= nowMs) return 'expired';
+      if (expMs <= nowMs + 30 * 24 * 60 * 60 * 1000) return 'expiring_soon';
+    }
+  }
+  return 'active';
+}
+
 export function formatDocumentRow(row, { includeInternalFileUrl = true } = {}) {
   const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const qualityMetrics =
+    row.quality_metrics && typeof row.quality_metrics === 'object' ? row.quality_metrics : {};
   const formatted = {
     id: row.id,
     workspace_id: row.workspace_id,
@@ -345,6 +377,9 @@ export function formatDocumentRow(row, { includeInternalFileUrl = true } = {}) {
     mime_type: row.mime_type,
     file_size_bytes: Number(row.file_size_bytes || 0),
     storage_path: row.storage_path,
+    segments_storage_path: row.segments_storage_path || null,
+    detected_language: row.detected_language || null,
+    quality_metrics: qualityMetrics,
     content_sha256: row.content_sha256,
     status: row.status,
     progress: Number(row.progress || 0),
@@ -353,6 +388,14 @@ export function formatDocumentRow(row, { includeInternalFileUrl = true } = {}) {
     error_message: row.error_message || null,
     metadata,
     warnings: Array.isArray(metadata.warnings) ? metadata.warnings : [],
+    lifecycle_status: row.lifecycle_status === 'archived' ? 'archived' : 'active',
+    effective_date: row.effective_date
+      ? row.effective_date instanceof Date
+        ? row.effective_date.toISOString().slice(0, 10)
+        : String(row.effective_date).slice(0, 10)
+      : null,
+    expires_at: row.expires_at || null,
+    freshness_status: computeFreshnessStatus(row),
     created_at: row.created_at,
     updated_at: row.updated_at,
     latest_job_status: row.latest_job_status || null,
@@ -371,6 +414,7 @@ export async function listKbDocuments({
   workspaceId,
   kbId,
   statusFilter = '',
+  freshnessFilter = '',
   search = '',
   limit = DEFAULT_DOCUMENT_LIST_LIMIT,
   offset = 0,
@@ -391,6 +435,22 @@ export async function listKbDocuments({
   if (statusFilter && statusFilter !== 'all') {
     params.push(statusFilter);
     conditions.push(`d.status = $${params.length}`);
+  }
+  if (freshnessFilter && freshnessFilter !== 'all') {
+    const cleanFresh = String(freshnessFilter).trim().toLowerCase();
+    if (cleanFresh === 'archived') {
+      conditions.push(`d.lifecycle_status = 'archived'`);
+    } else if (cleanFresh === 'expired') {
+      conditions.push(`d.lifecycle_status = 'active' AND d.expires_at IS NOT NULL AND d.expires_at <= NOW()`);
+    } else if (cleanFresh === 'expiring_soon') {
+      conditions.push(
+        `d.lifecycle_status = 'active' AND d.expires_at IS NOT NULL AND d.expires_at > NOW() AND d.expires_at <= NOW() + INTERVAL '30 days'`
+      );
+    } else if (cleanFresh === 'active') {
+      conditions.push(
+        `d.lifecycle_status = 'active' AND (d.expires_at IS NULL OR d.expires_at > NOW())`
+      );
+    }
   }
   if (search) {
     params.push(`%${search}%`);
@@ -559,14 +619,22 @@ export async function ingestUploadedDocuments({
         continue;
       }
 
-      if (existing.storage_path) {
-        await removeStorageBlobs([existing.storage_path]);
+      const blobPaths = collectStoragePathsFromRows([existing]);
+      if (blobPaths.length > 0) {
+        await removeStorageBlobs(blobPaths);
       }
       await dbPool.query(
         `DELETE FROM public.kb_documents
           WHERE id = $1::uuid AND workspace_id = $2::uuid`,
         [existing.id, workspaceId]
       );
+      if (isActiveDup) {
+        await cancelIngestionJobs({
+          workspaceId,
+          kbId: kb.id,
+          documentIds: [existing.id],
+        });
+      }
       existingByHash.delete(sha256);
       wasReplaced = true;
     }
@@ -677,7 +745,7 @@ export async function deleteKbDocument({ workspaceId, kbId, docId }) {
   }
 
   const { rows } = await dbPool.query(
-    `SELECT id, storage_path FROM public.kb_documents
+    `SELECT id, storage_path, segments_storage_path FROM public.kb_documents
       WHERE id = $1::uuid AND kb_id = $2::uuid AND workspace_id = $3::uuid
       LIMIT 1`,
     [cleanDocId, kb.id, workspaceId]
@@ -689,14 +757,27 @@ export async function deleteKbDocument({ workspaceId, kbId, docId }) {
     throw err;
   }
 
-  if (rows[0].storage_path) {
-    await removeStorageBlobs([rows[0].storage_path]);
+  const blobPaths = collectStoragePathsFromRows(rows);
+  if (blobPaths.length > 0) {
+    await removeStorageBlobs(blobPaths);
   }
 
   await dbPool.query(
     `DELETE FROM public.kb_documents
       WHERE id = $1::uuid AND kb_id = $2::uuid AND workspace_id = $3::uuid`,
     [cleanDocId, kb.id, workspaceId]
+  );
+
+  await cancelIngestionJobs({
+    workspaceId,
+    kbId: kb.id,
+    documentIds: [cleanDocId],
+  });
+
+  await dbPool.query(
+    `DELETE FROM public.semantic_cache_entries
+      WHERE workspace_id = $1::uuid AND kb_id = $2::uuid`,
+    [workspaceId, kb.id]
   );
 
   return { deleted: true, id: cleanDocId, document_id: cleanDocId };
