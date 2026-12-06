@@ -169,7 +169,7 @@ export function Header() {
               <span className="font-bold text-lg tracking-wide">VectraForge</span>
             </div>
             <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0">
-              <WorkspaceSwitcher compact />
+              <WorkspaceSwitcher compact onNavigate={() => setMobileNavOpen(false)} />
             </div>
             <SidebarNav className="flex-1 min-h-0" onNavigate={() => setMobileNavOpen(false)} />
           </SheetContent>

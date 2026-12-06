@@ -3,13 +3,14 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Cpu,
   Database,
   FileSearch,
   Filter,
+  History as HistoryIcon,
   Loader2,
   MessageSquare,
   PanelRightClose,
@@ -27,8 +28,10 @@ import { useChat, type PlaygroundMessage } from "@/context/chat-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { PageShell } from "@/components/layout/page-shell";
 import { SelectField } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ChatMessageItem } from "@/components/playground/chat-message-item";
+import { QueryHistoryPanel } from "@/components/playground/query-history-panel";
 import { RetrievalResultsView } from "@/components/playground/retrieval-results-view";
 import { SourcesGroundingDrawer } from "@/components/playground/sources-grounding-drawer";
 
@@ -62,6 +65,7 @@ import {
 import type { CitationItem } from "@/types/rag-contracts";
 
 function PlaygroundContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
   const { activeWorkspaceId, knowledgeBases, isLoading: loadingWorkspace } = useWorkspace();
@@ -76,6 +80,7 @@ function PlaygroundContent() {
     llmConnections,
     metadataFilters,
     setMetadataFilters,
+    sessionId,
     sessionTitle,
     messages,
     selectedTurnId,
@@ -107,6 +112,22 @@ function PlaygroundContent() {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const loadedParamRef = useRef<string>("");
+  const prevWorkspaceRef = useRef<string | null>(activeWorkspaceId);
+
+  const activeTab = searchParams.get("tab")?.trim() === "history" ? "history" : "playground";
+
+  // Clear workspace-scoped URL params (?session=, ?kb=) when switching workspaces
+  useEffect(() => {
+    if (prevWorkspaceRef.current && prevWorkspaceRef.current !== activeWorkspaceId) {
+      loadedParamRef.current = "";
+      if (searchParams.get("session") || searchParams.get("kb")) {
+        router.replace(activeTab === "history" ? "/playground?tab=history" : "/playground", {
+          scroll: false,
+        });
+      }
+    }
+    prevWorkspaceRef.current = activeWorkspaceId;
+  }, [activeWorkspaceId, activeTab, router, searchParams]);
 
   // Synchronize URL query parameters (?session=, ?kb=, ?prompt=, ?mode=)
   useEffect(() => {
@@ -136,6 +157,50 @@ function PlaygroundContent() {
     };
     void applyParams();
   }, [activeWorkspaceId, knowledgeBases, loadSession, searchParams, setMode, setSelectedKbId]);
+
+  const handleTabChange = useCallback(
+    (nextTab: string) => {
+      if (nextTab === "history") {
+        router.replace("/playground?tab=history", { scroll: false });
+        return;
+      }
+      router.replace(
+        sessionId ? `/playground?session=${encodeURIComponent(sessionId)}` : "/playground",
+        { scroll: false }
+      );
+    },
+    [router, sessionId]
+  );
+
+  const handleStartNewChat = useCallback(
+    (overrideKbId?: string) => {
+      startNewChat(overrideKbId);
+      if (searchParams.get("session") || searchParams.get("tab")) {
+        router.replace("/playground", { scroll: false });
+      }
+    },
+    [router, searchParams, startNewChat]
+  );
+
+  const handleSelectHistorySession = useCallback(
+    async (targetSessionId: string) => {
+      loadedParamRef.current = `${activeWorkspaceId || ""}|${targetSessionId}|||`;
+      router.replace(`/playground?session=${encodeURIComponent(targetSessionId)}`, {
+        scroll: false,
+      });
+      await loadSession(targetSessionId);
+    },
+    [activeWorkspaceId, loadSession, router]
+  );
+
+  const handleSessionDeleted = useCallback(
+    (deletedSessionId: string) => {
+      if (sessionId === deletedSessionId) {
+        startNewChat();
+      }
+    },
+    [sessionId, startNewChat]
+  );
 
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -191,7 +256,7 @@ function PlaygroundContent() {
     await sendQuery(trimmed);
   };
 
-  if (loadingWorkspace && knowledgeBases.length === 0) {
+  if (loadingWorkspace && knowledgeBases.length === 0 && activeTab !== "history") {
     return (
       <PageShell width="full" scroll="locked">
         <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border text-muted-foreground gap-2">
@@ -202,154 +267,176 @@ function PlaygroundContent() {
     );
   }
 
-  if (knowledgeBases.length === 0) {
-    return (
-      <PageShell width="full" scroll="locked">
-        <div className="flex-1 flex flex-col items-center justify-center bg-card rounded-2xl border border-border p-8 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
-            <Database className="w-6 h-6" aria-hidden="true" />
-          </div>
-          <div className="space-y-1 max-w-md">
-            <h1 className="text-base font-semibold text-foreground">Create a Knowledge Base First</h1>
-            <p className="text-xs text-muted-foreground">
-              Upload your team documents into a Knowledge Base to test hybrid retrieval, reranking,
-              guardrails, and cited RAG responses here.
-            </p>
-          </div>
-          <Link href="/knowledge-bases?create=1">
-            <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
-              <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
-              New Knowledge Base
-            </Button>
-          </Link>
-        </div>
-      </PageShell>
-    );
-  }
-
   return (
     <PageShell width="full" scroll="locked">
-      <div className="flex-1 min-h-0 flex flex-col bg-card rounded-2xl border border-border overflow-hidden shadow-xs">
-        {/* Top Playground Control Bar */}
-        <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            {/* Knowledge Base Selector */}
-            <div className="flex items-center gap-1.5 min-w-0 max-w-[260px]">
-              <Database className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
-              <SelectField
-                ariaLabel="Select Knowledge Base"
-                size="sm"
-                value={selectedKbId}
-                onValueChange={(nextKb) => {
-                  setSelectedKbId(nextKb);
-                  if (messages.length > 0) {
-                    startNewChat(nextKb);
-                  }
-                }}
-                options={knowledgeBases.map((kb) => ({
-                  value: kb.id,
-                  label: `${kb.name} (${kb.embedding_dim}d · ${kb.ready_document_count ?? 0} docs)`,
-                }))}
-              />
-            </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={handleTabChange}
+        className="flex-1 min-h-0 flex flex-col gap-0 bg-card rounded-2xl border border-border overflow-hidden shadow-xs"
+      >
+        {/* Top Playground View Tabs */}
+        <div className="px-3.5 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <TabsList aria-label="Playground sections" className="p-1 rounded-xl">
+            <TabsTrigger value="playground" className="px-3 py-1.5 text-xs rounded-lg">
+              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+              Playground
+            </TabsTrigger>
+            <TabsTrigger value="history" className="px-3 py-1.5 text-xs rounded-lg">
+              <HistoryIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              History
+            </TabsTrigger>
+          </TabsList>
 
-            {/* Mode Toggle: Full RAG Chat vs Retrieval-Only */}
-            <div className="inline-flex items-center rounded-xl border border-border bg-background p-0.5 h-8.5">
-              <button
-                type="button"
-                onClick={() => setMode("chat")}
-                className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  mode === "chat"
-                    ? "bg-primary text-primary-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                Full RAG
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("retrieve")}
-                className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  mode === "retrieve"
-                    ? "bg-primary text-primary-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <FileSearch className="w-3.5 h-3.5" aria-hidden="true" />
-                Retrieval-Only
-              </button>
-            </div>
-
-            {/* LLM Connection Selector */}
-            {mode === "chat" && (
-              <div className="flex items-center gap-1.5 min-w-0 max-w-[240px]">
-                <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
-                <SelectField
-                  ariaLabel="Select LLM Connection"
-                  size="sm"
-                  value={selectedLlmId}
-                  onValueChange={setSelectedLlmId}
-                  options={[
-                    { value: "", label: "KB / Workspace Default LLM" },
-                    ...llmConnections.map((conn) => ({
-                      value: conn.id,
-                      label: `${conn.name} (${conn.model_id})`,
-                    })),
-                  ]}
-                />
-              </div>
-            )}
-          </div>
-
-        {/* Right Controls: Metadata Filter, New Chat, Sources Drawer Toggle */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <Button
-            type="button"
-            variant={activeFilterCount > 0 ? "secondary" : "outline"}
-            size="sm"
-            onClick={() => setFilterOpen((prev) => !prev)}
-            className="h-8.5 px-2.5 text-xs rounded-xl cursor-pointer"
-          >
-            <Filter className="w-3.5 h-3.5 mr-1" />
-            Filters
-            {activeFilterCount > 0 && (
-              <Badge variant="default" className="ml-1.5 text-[10px] px-1.5 py-0 h-4">
-                {activeFilterCount}
-              </Badge>
-            )}
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => startNewChat()}
-            className="h-8.5 px-2.5 text-xs rounded-xl cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 mr-1" />
-            New Chat
-          </Button>
-
-          {mode === "chat" && (
+          <div className="flex items-center gap-1.5 shrink-0">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setDrawerOpen((prev) => !prev)}
-              className="h-8.5 px-2.5 text-xs rounded-xl cursor-pointer"
-              title="Toggle Sources & Grounding Drawer"
+              onClick={() => handleStartNewChat()}
+              className="h-8 px-2.5 text-xs rounded-xl cursor-pointer"
             >
-              {drawerOpen ? (
-                <PanelRightClose className="w-3.5 h-3.5 mr-1" />
-              ) : (
-                <PanelRightOpen className="w-3.5 h-3.5 mr-1" />
-              )}
-              Sources
+              <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+              New Chat
             </Button>
-          )}
+
+            {activeTab === "playground" && knowledgeBases.length > 0 && mode === "chat" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDrawerOpen((prev) => !prev)}
+                className="h-8 px-2.5 text-xs rounded-xl cursor-pointer"
+                title="Toggle Sources & Grounding Drawer"
+              >
+                {drawerOpen ? (
+                  <PanelRightClose className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+                )}
+                Sources
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+
+        <TabsContent
+          value="playground"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
+          {knowledgeBases.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
+                <Database className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <h1 className="text-base font-semibold text-foreground">
+                  Create a Knowledge Base First
+                </h1>
+                <p className="text-xs text-muted-foreground">
+                  Upload your team documents into a Knowledge Base to test hybrid retrieval,
+                  reranking, guardrails, and cited RAG responses here.
+                </p>
+              </div>
+              <Link href="/knowledge-bases?create=1">
+                <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
+                  <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+                  New Knowledge Base
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              {/* Playground Control Bar */}
+              <div className="px-3.5 py-2 border-b border-border bg-muted/15 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  {/* Knowledge Base Selector */}
+                  <div className="flex items-center gap-1.5 min-w-0 max-w-[260px]">
+                    <Database className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
+                    <SelectField
+                      ariaLabel="Select Knowledge Base"
+                      size="sm"
+                      value={selectedKbId}
+                      onValueChange={(nextKb) => {
+                        setSelectedKbId(nextKb);
+                        if (messages.length > 0) {
+                          handleStartNewChat(nextKb);
+                        }
+                      }}
+                      options={knowledgeBases.map((kb) => ({
+                        value: kb.id,
+                        label: `${kb.name} (${kb.embedding_dim}d · ${kb.ready_document_count ?? 0} docs)`,
+                      }))}
+                    />
+                  </div>
+
+                  {/* Mode Toggle: Full RAG Chat vs Retrieval-Only */}
+                  <div className="inline-flex items-center rounded-xl border border-border bg-background p-0.5 h-8.5">
+                    <button
+                      type="button"
+                      onClick={() => setMode("chat")}
+                      className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        mode === "chat"
+                          ? "bg-primary text-primary-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                      Full RAG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode("retrieve")}
+                      className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        mode === "retrieve"
+                          ? "bg-primary text-primary-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <FileSearch className="w-3.5 h-3.5" aria-hidden="true" />
+                      Retrieval-Only
+                    </button>
+                  </div>
+
+                  {/* LLM Connection Selector */}
+                  {mode === "chat" && (
+                    <div className="flex items-center gap-1.5 min-w-0 max-w-[240px]">
+                      <Cpu className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                      <SelectField
+                        ariaLabel="Select LLM Connection"
+                        size="sm"
+                        value={selectedLlmId}
+                        onValueChange={setSelectedLlmId}
+                        options={[
+                          { value: "", label: "KB / Workspace Default LLM" },
+                          ...llmConnections.map((conn) => ({
+                            value: conn.id,
+                            label: `${conn.name} (${conn.model_id})`,
+                          })),
+                        ]}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Metadata Filter Toggle */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant={activeFilterCount > 0 ? "secondary" : "outline"}
+                    size="sm"
+                    onClick={() => setFilterOpen((prev) => !prev)}
+                    className="h-8.5 px-2.5 text-xs rounded-xl cursor-pointer"
+                  >
+                    <Filter className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+                    Filters
+                    {activeFilterCount > 0 && (
+                      <Badge variant="default" className="ml-1.5 text-[10px] px-1.5 py-0 h-4">
+                        {activeFilterCount}
+                      </Badge>
+                    )}
+                  </Button>
+                </div>
+              </div>
 
       {/* Collapsible Metadata Filter Bar */}
       {filterOpen && (
@@ -636,7 +723,22 @@ function PlaygroundContent() {
           </div>
         </DialogContent>
       </Dialog>
-      </div>
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          value="history"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
+          <QueryHistoryPanel
+            activeSessionId={sessionId}
+            onSelectSession={handleSelectHistorySession}
+            onNewChat={() => handleStartNewChat()}
+            onSessionDeleted={handleSessionDeleted}
+          />
+        </TabsContent>
+      </Tabs>
     </PageShell>
   );
 }

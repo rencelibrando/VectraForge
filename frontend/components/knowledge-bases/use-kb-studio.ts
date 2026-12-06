@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
@@ -288,8 +288,14 @@ export function useKbStudio(kbId: string) {
     [activeWorkspaceId, kbId]
   );
 
+  const loadedWorkspaceIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!activeWorkspaceId || !kbId) return;
+    if (loadedWorkspaceIdRef.current && loadedWorkspaceIdRef.current !== activeWorkspaceId) {
+      router.replace("/knowledge-bases");
+      return;
+    }
     let cancelled = false;
     const init = async () => {
       try {
@@ -308,6 +314,7 @@ export function useKbStudio(kbId: string) {
           }).catch(() => ({ connections: [] })),
         ]);
         if (cancelled) return;
+        loadedWorkspaceIdRef.current = kbRes.knowledge_base.workspace_id || activeWorkspaceId;
         setKb(kbRes.knowledge_base);
         setKbWarnings(kbRes.warnings || []);
         if (kbRes.platform_guardrail_limits) {
@@ -339,7 +346,7 @@ export function useKbStudio(kbId: string) {
     return () => {
       cancelled = true;
     };
-  }, [activeWorkspaceId, kbId, hydrateFormsFromKb]);
+  }, [activeWorkspaceId, kbId, hydrateFormsFromKb, router]);
 
   const hasActiveIngestion = useMemo(
     () =>

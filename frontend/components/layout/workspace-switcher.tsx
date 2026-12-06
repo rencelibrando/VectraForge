@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -41,13 +42,21 @@ const PLAN_LABELS: Record<PlanTier, string> = {
   enterprise: "Enterprise",
 };
 
-export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
+export function WorkspaceSwitcher({
+  compact = false,
+  onNavigate,
+}: {
+  compact?: boolean;
+  onNavigate?: () => void;
+}) {
   const router = useRouter();
   const {
     workspaces,
     activeWorkspace,
     isLoading,
+    error,
     switchWorkspace,
+    refreshWorkspaces,
     createWorkspace,
   } = useWorkspace();
 
@@ -121,46 +130,75 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
         </DropdownMenuTrigger>
 
         <DropdownMenuContent className="w-72 p-1.5" align="start">
-          <DropdownMenuLabel className="px-2 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
-            Workspaces ({workspaces.length})
-          </DropdownMenuLabel>
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="px-2 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+              Workspaces ({workspaces.length})
+            </DropdownMenuLabel>
 
-          <div className="max-h-60 overflow-y-auto space-y-0.5">
-            {workspaces.map((ws) => {
-              const isSelected = ws.id === activeWorkspace?.id;
-              return (
-                <DropdownMenuItem
-                  key={ws.id}
-                  onClick={() => switchWorkspace(ws.id)}
-                  className={cn(
-                    "flex items-center justify-between gap-2 px-2 py-2 rounded-lg cursor-pointer",
-                    isSelected && "bg-accent/70 font-medium"
-                  )}
+            {isLoading && workspaces.length === 0 ? (
+              <div className="px-2 py-3 text-xs text-muted-foreground flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Loading workspaces…</span>
+              </div>
+            ) : error && workspaces.length === 0 ? (
+              <div className="px-2 py-2 space-y-1.5">
+                <p className="text-xs text-destructive">{error}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refreshWorkspaces()}
+                  className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm text-foreground truncate">
-                        {ws.name}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] h-4 px-1.5 capitalize shrink-0"
-                      >
-                        {ws.role || "member"}
-                      </Badge>
-                    </div>
-                    <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                      {ws.slug}
-                      {typeof ws.member_count === "number"
-                        ? ` · ${ws.member_count} ${ws.member_count === 1 ? "member" : "members"}`
-                        : ""}
-                    </p>
-                  </div>
-                  {isSelected && <Check className="h-4 w-4 text-primary shrink-0" />}
-                </DropdownMenuItem>
-              );
-            })}
-          </div>
+                  Retry
+                </Button>
+              </div>
+            ) : workspaces.length === 0 ? (
+              <p className="px-2 py-2 text-xs text-muted-foreground">
+                No workspaces available yet.
+              </p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto space-y-0.5">
+                {workspaces.map((ws) => {
+                  const isSelected = ws.id === activeWorkspace?.id;
+                  return (
+                    <DropdownMenuItem
+                      key={ws.id}
+                      onClick={() => {
+                        switchWorkspace(ws.id);
+                        onNavigate?.();
+                      }}
+                      className={cn(
+                        "flex items-center justify-between gap-2 px-2 py-2 rounded-lg cursor-pointer",
+                        isSelected && "bg-accent/70 font-medium"
+                      )}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm text-foreground truncate">
+                            {ws.name}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] h-4 px-1.5 capitalize shrink-0"
+                          >
+                            {ws.role || "member"}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          {ws.slug}
+                          {typeof ws.member_count === "number"
+                            ? ` · ${ws.member_count} ${ws.member_count === 1 ? "member" : "members"}`
+                            : ""}
+                        </p>
+                      </div>
+                      {isSelected && <Check className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </div>
+            )}
+          </DropdownMenuGroup>
 
           <DropdownMenuSeparator className="my-1.5" />
 
@@ -171,15 +209,18 @@ export function WorkspaceSwitcher({ compact = false }: { compact?: boolean }) {
             }}
             className="cursor-pointer px-2 py-2 rounded-lg text-primary focus:text-primary font-medium"
           >
-            <Plus className="h-4 w-4 mr-1.5" />
+            <Plus className="h-4 w-4 mr-1.5" aria-hidden="true" />
             Create Workspace
           </DropdownMenuItem>
 
           <DropdownMenuItem
-            onClick={() => router.push("/settings?tab=workspace")}
+            onClick={() => {
+              router.push("/workspace");
+              onNavigate?.();
+            }}
             className="cursor-pointer px-2 py-2 rounded-lg"
           >
-            <Settings2 className="h-4 w-4 mr-1.5" />
+            <Settings2 className="h-4 w-4 mr-1.5" aria-hidden="true" />
             Workspace &amp; Team Settings
           </DropdownMenuItem>
         </DropdownMenuContent>

@@ -8,7 +8,7 @@ import {
   MessageSquare,
   Cpu,
   KeyRound,
-  History,
+  Building2,
   Settings,
   LogOut,
 } from "lucide-react";
@@ -43,9 +43,9 @@ const sidebarNavItems = [
     icon: KeyRound,
   },
   {
-    title: "Query History",
-    href: "/history",
-    icon: History,
+    title: "Workspace",
+    href: "/workspace",
+    icon: Building2,
   },
 ];
 

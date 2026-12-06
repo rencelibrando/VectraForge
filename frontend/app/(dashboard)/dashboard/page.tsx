@@ -831,7 +831,7 @@ export default function DashboardPage() {
                 Latest document pipeline updates and workspace chat sessions
               </CardDescription>
             </div>
-            <Link href="/history">
+            <Link href="/playground?tab=history">
               <Button variant="ghost" size="sm" className="h-7 text-xs rounded-lg cursor-pointer">
                 History
                 <ArrowRight className="w-3 h-3 ml-1" />

@@ -3,26 +3,13 @@
 import React, { Suspense, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  Building2,
-  Cloud,
-  Cpu,
-  Loader2,
-  Sparkles,
-  User,
-  Users,
-} from "lucide-react";
+import { Cloud, Cpu, Loader2, User } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { apiFetch } from "@/lib/api-client";
-import { useWorkspace } from "@/context/workspace-context";
 import { PageHeader, PageShell } from "@/components/layout/page-shell";
 import { ProfileInfoCard } from "@/components/settings/profile-info-card";
 import { SecurityPasswordCard } from "@/components/settings/security-password-card";
 import { AccountDangerCard } from "@/components/settings/account-danger-card";
-import { WorkspaceIdentityTab } from "@/components/settings/workspace-identity-tab";
-import { WorkspaceAiDefaultsTab } from "@/components/settings/workspace-ai-defaults-tab";
-import { WorkspaceTeamTab } from "@/components/settings/workspace-team-tab";
-import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const RuntimeQueueSettingsTab = dynamic(
@@ -55,29 +42,26 @@ const CloudBackupsTab = dynamic(
   }
 );
 
-type SettingsTabId =
-  | "profile"
-  | "workspace"
-  | "ai-defaults"
-  | "team"
-  | "runtime"
-  | "backups";
+type SettingsTabId = "profile" | "runtime" | "backups";
 
-const STANDARD_TABS = new Set<SettingsTabId>([
-  "profile",
-  "workspace",
-  "ai-defaults",
-  "team",
-]);
+const WORKSPACE_REDIRECT_TABS = new Set(["workspace", "ai-defaults", "team"]);
 
 function SettingsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { activeWorkspace, activeRole } = useWorkspace();
 
   const [email, setEmail] = useState("");
   const [isPlatformOwner, setIsPlatformOwner] = useState(false);
   const [ownerChecked, setOwnerChecked] = useState(false);
+
+  const requestedTab = searchParams.get("tab") || "profile";
+  const isWorkspaceRedirect = WORKSPACE_REDIRECT_TABS.has(requestedTab);
+
+  useEffect(() => {
+    if (isWorkspaceRedirect) {
+      router.replace(`/workspace?tab=${encodeURIComponent(requestedTab)}`);
+    }
+  }, [isWorkspaceRedirect, requestedTab, router]);
 
   useEffect(() => {
     let cancelled = false;
@@ -108,11 +92,21 @@ function SettingsContent() {
     };
   }, []);
 
-  const rawTab = (searchParams.get("tab") || "profile") as SettingsTabId;
+  if (isWorkspaceRedirect) {
+    return (
+      <PageShell width="standard">
+        <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          Redirecting to Workspace settings…
+        </div>
+      </PageShell>
+    );
+  }
+
   const activeTab: SettingsTabId = (() => {
-    if (STANDARD_TABS.has(rawTab)) return rawTab;
-    if (rawTab === "runtime" || rawTab === "backups") {
-      if (!ownerChecked || isPlatformOwner) return rawTab;
+    if (requestedTab === "profile") return "profile";
+    if (requestedTab === "runtime" || requestedTab === "backups") {
+      if (!ownerChecked || isPlatformOwner) return requestedTab;
       return "profile";
     }
     return "profile";
@@ -126,15 +120,7 @@ function SettingsContent() {
     <PageShell width="standard">
       <PageHeader
         title="Settings"
-        description="Manage personal security, workspace identity, default AI behavior, team access, and platform operations."
-        badge={
-          activeWorkspace ? (
-            <Badge variant="outline" className="text-xs font-normal">
-              Workspace: {activeWorkspace.name}
-              {activeRole ? ` (${activeRole})` : ""}
-            </Badge>
-          ) : null
-        }
+        description="Manage personal account security and platform operations."
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
@@ -142,18 +128,6 @@ function SettingsContent() {
           <TabsTrigger value="profile">
             <User className="w-4 h-4" aria-hidden="true" />
             Profile &amp; Security
-          </TabsTrigger>
-          <TabsTrigger value="workspace">
-            <Building2 className="w-4 h-4" aria-hidden="true" />
-            Workspace
-          </TabsTrigger>
-          <TabsTrigger value="ai-defaults">
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
-            AI Defaults
-          </TabsTrigger>
-          <TabsTrigger value="team">
-            <Users className="w-4 h-4" aria-hidden="true" />
-            Team &amp; Access
           </TabsTrigger>
           {isPlatformOwner && (
             <TabsTrigger value="runtime">
@@ -175,18 +149,6 @@ function SettingsContent() {
             <SecurityPasswordCard email={email} />
           </div>
           <AccountDangerCard />
-        </TabsContent>
-
-        <TabsContent value="workspace">
-          <WorkspaceIdentityTab />
-        </TabsContent>
-
-        <TabsContent value="ai-defaults">
-          <WorkspaceAiDefaultsTab />
-        </TabsContent>
-
-        <TabsContent value="team">
-          <WorkspaceTeamTab />
         </TabsContent>
 
         {isPlatformOwner && (
