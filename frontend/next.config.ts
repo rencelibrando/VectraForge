@@ -1,6 +1,4 @@
 import type { NextConfig } from "next";
-import fs from "fs";
-import path from "path";
 
 const backendUrl =
   process.env.BACKEND_URL ||
@@ -8,17 +6,13 @@ const backendUrl =
   process.env.NEXT_PUBLIC_BACKEND_URL ||
   "http://localhost:4000";
 
-const parentDir = path.resolve(process.cwd(), "..");
-const hasWorkspaceParent =
-  process.env.BUILD_STANDALONE !== "true" &&
-  fs.existsSync(path.join(parentDir, "package.json"));
-
 const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "recharts", "@base-ui/react"],
   },
+  // Anchor Turbopack and file tracing to the frontend app directory so Vercel builds do not double-prefix `frontend/`
   turbopack: {
-    root: hasWorkspaceParent ? parentDir : process.cwd(),
+    root: process.cwd(),
   },
   // Output standalone build for containers when explicitly requested
   output: process.env.BUILD_STANDALONE === "true" ? "standalone" : undefined,

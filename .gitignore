@@ -38,6 +38,7 @@ coverage/
 next-env.d.ts
 
 # Misc, OS & Editor swap files
+.vscode/
 .DS_Store
 Thumbs.db
 *.pem

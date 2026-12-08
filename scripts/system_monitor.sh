@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# VectraForge Live System, Resource & LLM Concurrency Queue Monitor
+# VectraForge Live System, RAG Pipeline & Runtime Monitor
 # Displays real-time host hardware metrics (CPU, RAM, Swap, Disk, Net I/O),
-# per-core CPU load, service process resources, service health statuses,
-# a scrollable online users directory, and live LLM inference concurrency queue statistics.
+# per-core CPU load, service process resources, DB pools, ingestion worker,
+# OCR/embedding runtime, online users directory, and RAG pipeline telemetry.
 
 set -u
 
@@ -22,15 +22,33 @@ for env_file in "${ROOT_DIR}/.env" "${ROOT_DIR}/service-rag-python/.env" "${ROOT
   fi
 done
 
+parse_url_port() {
+  local url=$1
+  local fallback=$2
+  if [[ "$url" =~ ^https?://[^:/]+:([0-9]+) ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "${fallback}"
+  fi
+}
+
 SESSION_NAME="${TMUX_SESSION:-vectraforge}"
 MONITOR_WINDOW_NAME="System-Monitor"
+DEVTUNNEL_NAME="${DEVTUNNEL_NAME:-vectraforge-tunnel}"
+
+FRONTEND_PORT="${FRONTEND_PORT:-3000}"
+BACKEND_PORT="${PORT:-4000}"
+DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8000")"
+RAG_PORT="${RAG_PORT:-${UVICORN_PORT:-${DEFAULT_RAG_PORT}}}"
+SUPABASE_API_PORT="$(parse_url_port "${SUPABASE_URL:-}" "54421")"
+SUPABASE_DB_PORT="${SUPABASE_DB_PORT:-54422}"
 
 # Shared memory cache paths for ultra-fast non-blocking data exchange
 CACHE_DIR="/dev/shm"
 [ ! -d "$CACHE_DIR" ] && CACHE_DIR="/tmp"
 QUEUE_CACHE="${CACHE_DIR}/vectraforge_mon_queue.json"
 USERS_CACHE="${CACHE_DIR}/vectraforge_mon_users.json"
-LM_CACHE="${CACHE_DIR}/vectraforge_mon_lm.json"
+GW_CACHE="${CACHE_DIR}/vectraforge_mon_gw.json"
 POLL_LOCK="${CACHE_DIR}/vectraforge_mon_poll.lock"
 
 # ANSI Color & Formatting Tokens
@@ -239,16 +257,20 @@ update_proc_metrics() {
   [ -f "${pid_dir}/frontend.pid" ] && p_fe=$(cat "${pid_dir}/frontend.pid" 2>/dev/null || true)
   [ -f "${pid_dir}/backend.pid" ] && p_be=$(cat "${pid_dir}/backend.pid" 2>/dev/null || true)
   [ -f "${pid_dir}/python-rag.pid" ] && p_py=$(cat "${pid_dir}/python-rag.pid" 2>/dev/null || true)
-  [ -f "${pid_dir}/azure-tunnel.pid" ] && p_tu=$(cat "${pid_dir}/azure-tunnel.pid" 2>/dev/null || true)
+  if [ -f "${pid_dir}/tunnel.pid" ]; then
+    p_tu=$(cat "${pid_dir}/tunnel.pid" 2>/dev/null || true)
+  elif [ -f "${pid_dir}/azure-tunnel.pid" ]; then
+    p_tu=$(cat "${pid_dir}/azure-tunnel.pid" 2>/dev/null || true)
+  fi
 
   if [ -z "$p_fe" ] || ! kill -0 "$p_fe" 2>/dev/null; then
-    p_fe=$(fuser 3000/tcp 2>/dev/null | awk '{print $1}')
+    p_fe=$(fuser "${FRONTEND_PORT}/tcp" 2>/dev/null | awk '{print $1}')
   fi
   if [ -z "$p_be" ] || ! kill -0 "$p_be" 2>/dev/null; then
-    p_be=$(fuser 4000/tcp 2>/dev/null | awk '{print $1}')
+    p_be=$(fuser "${BACKEND_PORT}/tcp" 2>/dev/null | awk '{print $1}')
   fi
   if [ -z "$p_py" ] || ! kill -0 "$p_py" 2>/dev/null; then
-    p_py=$(fuser 8000/tcp 2>/dev/null | awk '{print $NF}')
+    p_py=$(fuser "${RAG_PORT}/tcp" 2>/dev/null | awk '{print $NF}')
   fi
   if [ -z "$p_tu" ] || ! kill -0 "$p_tu" 2>/dev/null; then
     p_tu=$(pgrep -f "devtunnel host" 2>/dev/null | head -n 1 || true)
@@ -340,6 +362,25 @@ draw_mini_bar() {
   printf "%b %2d%%" "$b" "$p"
 }
 
+# Poll Python RAG and Backend Node telemetry endpoints into shared memory cache
+poll_endpoints() {
+  local rag_url="${RAG_SERVICE_URL:-http://127.0.0.1:${RAG_PORT}}"
+  rag_url="${rag_url%/}"
+  local -a rag_headers=()
+  if [ -n "${INTERNAL_SERVICE_SECRET:-}" ]; then
+    rag_headers=(-H "X-Internal-Service-Key: ${INTERNAL_SERVICE_SECRET}")
+  fi
+  curl -sf --connect-timeout 0.6 --max-time 1.2 "${rag_headers[@]}" "${rag_url}/system/queue-status" > "${QUEUE_CACHE}.tmp" 2>/dev/null && \
+    mv -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null || rm -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null
+
+  local gw_port="${BACKEND_PORT}"
+  curl -sf --connect-timeout 0.5 --max-time 1.0 "http://127.0.0.1:${gw_port}/api/system/online-users" > "${USERS_CACHE}.tmp" 2>/dev/null && \
+    mv -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null || rm -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null
+
+  curl -sf --connect-timeout 0.6 --max-time 1.2 "http://127.0.0.1:${gw_port}/api/system/status" > "${GW_CACHE}.tmp" 2>/dev/null && \
+    mv -f "${GW_CACHE}.tmp" "$GW_CACHE" 2>/dev/null || rm -f "${GW_CACHE}.tmp" "$GW_CACHE" 2>/dev/null
+}
+
 # Non-blocking Asynchronous API Poller (debounced every 3s in memory)
 trigger_background_poll() {
   local force=${1:-false}
@@ -353,36 +394,13 @@ trigger_background_poll() {
   fi
   LAST_POLL_TIME=$now
 
-  (
-    # 1. Fetch Python RAG queue status with internal service key authentication
-    local rag_url="${RAG_SERVICE_URL:-http://127.0.0.1:8000}"
-    rag_url="${rag_url%/}"
-    local -a rag_headers=()
-    if [ -n "${INTERNAL_SERVICE_SECRET:-}" ]; then
-      rag_headers=(-H "X-Internal-Service-Key: ${INTERNAL_SERVICE_SECRET}")
-    fi
-    curl -s --connect-timeout 0.6 --max-time 1.2 "${rag_headers[@]}" "${rag_url}/system/queue-status" > "${QUEUE_CACHE}.tmp" 2>/dev/null && \
-      mv -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null || rm -f "${QUEUE_CACHE}.tmp" "$QUEUE_CACHE" 2>/dev/null
-
-    # 2. Fetch Backend Node online users
-    local gw_port="${PORT:-4000}"
-    curl -s --connect-timeout 0.5 --max-time 1.0 "http://127.0.0.1:${gw_port}/api/system/online-users" > "${USERS_CACHE}.tmp" 2>/dev/null && \
-      mv -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null || rm -f "${USERS_CACHE}.tmp" "$USERS_CACHE" 2>/dev/null
-
-    # 3. Direct local LLM models check (configured via env, no hardcoded LAN IPs)
-    local lm_endpoint="${PLATFORM_LOCAL_LLM_URL:-${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}}"
-    local lm_base="${lm_endpoint%/v1}"
-    lm_base="${lm_base%/v1/}"
-    lm_base="${lm_base%/}"
-    curl -s --connect-timeout 0.6 --max-time 1.2 "${lm_base}/api/v0/models" > "${LM_CACHE}.tmp" 2>/dev/null && \
-      mv -f "${LM_CACHE}.tmp" "$LM_CACHE" 2>/dev/null || rm -f "${LM_CACHE}.tmp" "$LM_CACHE" 2>/dev/null
-  ) &
+  poll_endpoints &
 }
 
 # Initial synchronization if cache does not exist
-if [ ! -f "$QUEUE_CACHE" ] || [ ! -f "$USERS_CACHE" ] || [ ! -f "$LM_CACHE" ]; then
-  trigger_background_poll true
-  sleep 0.15
+if [ ! -f "$QUEUE_CACHE" ] || [ ! -f "$USERS_CACHE" ] || [ ! -f "$GW_CACHE" ]; then
+  poll_endpoints
+  LAST_POLL_TIME=$(date +%s)
 fi
 
 # Dedicated Tmux Launcher Subroutine
@@ -534,99 +552,60 @@ generate_frame() {
   local disk_info="${CACHED_DISK_INFO:--}"
   local disk_pct="${CACHED_DISK_PCT:-0}"
 
-  # Read Python RAG queue status from cached JSON in /dev/shm
+  # Read Python RAG telemetry from cached JSON in /dev/shm
   local queue_json=""
   [ -f "$QUEUE_CACHE" ] && queue_json=$(cat "$QUEUE_CACHE" 2>/dev/null || true)
 
-  local active_queries=0 queued_queries=0 max_concurrent=1 total_served=0 avg_latency="0.0"
-  local lm_server_online=false lm_model_loaded=false lm_latency="-" lm_url="${PLATFORM_LOCAL_LLM_URL:-${LM_STUDIO_URL:-http://127.0.0.1:1234/v1}}"
-  local active_model="None" lm_ctx=""
-  local -a active_slot_lines=()
-  local -a waiter_lines=()
+  local rag_telemetry_ok=false
+  local active_queries=0 total_served=0
+  local active_cloud=0 total_cloud=0
+  local ing_running=false ing_active=0 ing_max=0
+  local embed_dev="${EMBEDDING_DEVICE:-cpu}" ocr_eng="${OCR_ENGINE:-paddleocr_onnx}" ocr_loaded=false ocr_langs="${OCR_LANGUAGES:-en}"
+  local py_pool_out=0 py_pool_max=0 stream_active=0 stream_retained=0
 
   if [ -n "$queue_json" ] && command -v jq >/dev/null 2>&1; then
-    # Parse scalar queue metrics with non-empty placeholders to prevent TSV column shifts
-    local q_srv_online q_mod_loaded q_lat q_model q_ctx
-    IFS=$'\t' read -r max_concurrent active_queries queued_queries total_served avg_latency q_srv_online q_mod_loaded q_lat q_model q_ctx < <(
-      echo "$queue_json" | jq -r '[
-        (.max_concurrent // 1),
-        (.active_queries // 0),
-        (.queued_queries // 0),
-        (.total_served // 0),
-        (.avg_latency_sec // 0.0),
-        (if (.lm_studio.server_online // .lm_studio.online) then "true" else "false" end),
-        (if .lm_studio.model_loaded then "true" else "false" end),
-        (if (.lm_studio.latency_ms == null or .lm_studio.latency_ms == "") then "-" else (.lm_studio.latency_ms|tostring) end),
-        (if (.lm_studio.active_model != null and .lm_studio.active_model != "") then .lm_studio.active_model elif (.lm_studio.models[0] != null and .lm_studio.models[0] != "") then .lm_studio.models[0] else "-" end),
-        (if (.lm_studio.context_length != null and .lm_studio.context_length != "" and .lm_studio.context_length != 0) then (.lm_studio.context_length|tostring) else "-" end)
-      ] | @tsv' 2>/dev/null || echo -e "1\t0\t0\t0\t0.0\tfalse\tfalse\t-\t-\t-"
-    )
-    [ "$q_srv_online" = "true" ] && lm_server_online=true
-    [ "$q_mod_loaded" = "true" ] && lm_model_loaded=true
-    if [ "$q_lat" != "-" ] && [ -n "$q_lat" ]; then
-      lm_latency="${q_lat}ms"
-    fi
-    if [ "$q_model" != "-" ] && [ -n "$q_model" ]; then
-      active_model="$q_model"
-    fi
-    if [ "$q_ctx" != "-" ] && [ -n "$q_ctx" ]; then
-      lm_ctx="$q_ctx"
-    fi
-
-    # Parse active slots with non-empty placeholders
-    while IFS=$'\t' read -r t_num u_display u_mail run_sec; do
-      [ -z "$t_num" ] && continue
-      [ "$u_mail" = "-" ] && u_mail=""
-      active_slot_lines+=("$t_num	$u_display	$u_mail	$run_sec")
-    done < <(echo "$queue_json" | jq -r '(.active_slots // [])[] | [
-      (.ticket|tostring),
-      ([.user_name, .user_email, .user_id] | map(select(. != null and . != "")) | first // "Unknown"),
-      (if (.user_email == null or .user_email == "") then "-" else .user_email end),
-      ((.running_time_sec // 0)|tostring)
+    local q_tsv=""
+    q_tsv=$(echo "$queue_json" | jq -r '[
+      (.active_queries // 0),
+      (.total_served // 0),
+      (.active_cloud_queries // 0),
+      (.total_cloud_served // 0),
+      (if .ingestion_worker.running then "true" else "false" end),
+      (.ingestion_worker.active_jobs // 0),
+      (.ingestion_worker.max_concurrent // 0),
+      (.embedding_device // "cpu"),
+      (.ocr_engine // "none"),
+      (if .ocr_loaded then "true" else "false" end),
+      ((.ocr_languages // ["en"]) | if type == "array" then join(",") else tostring end),
+      (.db_pool.checked_out // 0),
+      (.db_pool.maxconn // 0),
+      (.stream_jobs.active_jobs // 0),
+      (.stream_jobs.retained_jobs // 0)
     ] | @tsv' 2>/dev/null || true)
 
-    # Parse waiters with non-empty placeholders
-    while IFS=$'\t' read -r pos t_num u_display u_mail wait_sec; do
-      [ -z "$t_num" ] && continue
-      [ "$u_mail" = "-" ] && u_mail=""
-      waiter_lines+=("$pos	$t_num	$u_display	$u_mail	$wait_sec")
-    done < <(echo "$queue_json" | jq -r '(.waiters // [])[] | [
-      ((.position // 1)|tostring),
-      (.ticket|tostring),
-      ([.user_name, .user_email, .user_id] | map(select(. != null and . != "")) | first // "Unknown"),
-      (if (.user_email == null or .user_email == "") then "-" else .user_email end),
-      ((.wait_time_sec // 0)|tostring)
-    ] | @tsv' 2>/dev/null || true)
+    if [ -n "$q_tsv" ]; then
+      local q_ing_run q_ocr_load
+      IFS=$'\t' read -r active_queries total_served active_cloud total_cloud q_ing_run ing_active ing_max embed_dev ocr_eng q_ocr_load ocr_langs py_pool_out py_pool_max stream_active stream_retained <<< "$q_tsv"
+      rag_telemetry_ok=true
+      [ "$q_ing_run" = "true" ] && ing_running=true
+      [ "$q_ocr_load" = "true" ] && ocr_loaded=true
+    fi
   fi
 
-  # Direct LM Studio status fallback/reconciliation from LM_CACHE
-  local lm_json=""
-  [ -f "$LM_CACHE" ] && lm_json=$(cat "$LM_CACHE" 2>/dev/null || true)
-  if [ -n "$lm_json" ] && command -v jq >/dev/null 2>&1; then
-    local d_valid d_loaded d_model d_ctx
-    IFS=$'\t' read -r d_valid d_loaded d_model d_ctx < <(
-      echo "$lm_json" | jq -r '[
-        (if (.data | type == "array") then "true" else "false" end),
-        ([.data[]? | select(.state == "loaded")] | length > 0),
-        ([.data[]? | select(.state == "loaded") | .id] | first // "-"),
-        ([.data[]? | select(.state == "loaded") | (.loaded_context_length // .max_context_length)] | first // "-")
-      ] | @tsv' 2>/dev/null || echo -e "false\tfalse\t-\t-"
+  # Read Node Gateway telemetry from cached JSON in /dev/shm
+  local gw_json=""
+  [ -f "$GW_CACHE" ] && gw_json=$(cat "$GW_CACHE" 2>/dev/null || true)
+  local gw_pool_total=0 gw_pool_idle=0 gw_pool_wait=0 gw_pool_max=0 gw_el_p95="0"
+  if [ -n "$gw_json" ] && command -v jq >/dev/null 2>&1; then
+    IFS=$'\t' read -r gw_pool_total gw_pool_idle gw_pool_wait gw_pool_max gw_el_p95 < <(
+      echo "$gw_json" | jq -r '[
+        (.gateway.dbPool.totalCount // 0),
+        (.gateway.dbPool.idleCount // 0),
+        (.gateway.dbPool.waitingCount // 0),
+        (.gateway.dbPool.max // 0),
+        (.gateway.eventLoopDelayMs.p95 // 0)
+      ] | @tsv' 2>/dev/null || echo -e "0\t0\t0\t0\t0"
     )
-    if [ "$d_valid" = "true" ]; then
-      lm_server_online=true
-      if [ "$d_loaded" = "true" ]; then
-        lm_model_loaded=true
-        if [ "$d_model" != "-" ] && [ -n "$d_model" ]; then
-          active_model="$d_model"
-        fi
-        if [ "$d_ctx" != "-" ] && [ -n "$d_ctx" ]; then
-          lm_ctx="$d_ctx"
-        fi
-      else
-        lm_model_loaded=false
-        active_model="None"
-      fi
-    fi
   fi
 
   # Read Online Users from cached JSON in /dev/shm
@@ -646,7 +625,7 @@ generate_frame() {
     done < <(echo "$users_json" | jq -r '(.users // [])[] | [
       (if (.fullName == null or .fullName == "") then "-" else .fullName end),
       (if (.email == null or .email == "") then "-" else .email end),
-      (if (.status == null or .status == "") then "Active" else .status end),
+      ([.currentView, .status] | map(select(. != null and . != "")) | first // "Active"),
       ((.lastSeenSec // 0)|tostring),
       (if (.ip == null or .ip == "") then "-" else .ip end),
       (if (.client == null or .client == "") then "Browser" else .client end)
@@ -654,41 +633,12 @@ generate_frame() {
   fi
 
   # Service Port Statuses
-  local st_fe st_be st_py st_db st_sb st_lm st_tu
-  check_port 3000 && st_fe="${GREEN}● ONLINE${RESET}" || st_fe="${RED}○ OFFLINE${RESET}"
-  check_port 4000 && st_be="${GREEN}● ONLINE${RESET}" || st_be="${RED}○ OFFLINE${RESET}"
-  check_port 8000 && st_py="${GREEN}● ONLINE${RESET}" || st_py="${RED}○ OFFLINE${RESET}"
-  check_port 54422 && st_db="${GREEN}● ONLINE${RESET}" || st_db="${RED}○ OFFLINE${RESET}"
-  check_port 54421 && st_sb="${GREEN}● ONLINE${RESET}" || st_sb="${RED}○ OFFLINE${RESET}"
-  if [ "$lm_server_online" = true ]; then
-    st_lm="${GREEN}● CONNECTED ${DIM}(${lm_latency})${RESET}"
-  else
-    st_lm="${RED}○ DISCONNECTED${RESET}"
-  fi
-
-  local ctx_tag=""
-  if [ -n "$lm_ctx" ] && [ "$lm_ctx" -gt 0 ] 2>/dev/null; then
-    if [ "$lm_ctx" -ge 1000 ]; then
-      ctx_tag="$(( lm_ctx / 1000 )).$(( (lm_ctx % 1000) / 100 ))k ctx"
-    else
-      ctx_tag="${lm_ctx} ctx"
-    fi
-  fi
-
-  local model_display=""
-  if [ "$lm_server_online" = true ]; then
-    if [ "$lm_model_loaded" = true ]; then
-      local ctx_disp=""
-      [ -n "$ctx_tag" ] && ctx_disp=" ${DIM}(${ctx_tag})${RESET}"
-      model_display="${GREEN}● LOADED${RESET} ${CYAN}${active_model}${RESET}${ctx_disp}"
-    else
-      model_display="${YELLOW}${BOLD}○ NO MODEL LOADED${RESET} ${DIM}(Load in LM Studio)${RESET}"
-      active_model="None (Not Loaded)"
-    fi
-  else
-    model_display="${DIM}○ Offline / None${RESET}"
-    active_model="Offline / None"
-  fi
+  local st_fe st_be st_py st_db st_sb st_tu
+  check_port "$FRONTEND_PORT" && st_fe="${GREEN}● ONLINE${RESET}" || st_fe="${RED}○ OFFLINE${RESET}"
+  check_port "$BACKEND_PORT" && st_be="${GREEN}● ONLINE${RESET}" || st_be="${RED}○ OFFLINE${RESET}"
+  check_port "$RAG_PORT" && st_py="${GREEN}● ONLINE${RESET}" || st_py="${RED}○ OFFLINE${RESET}"
+  check_port "$SUPABASE_DB_PORT" && st_db="${GREEN}● ONLINE${RESET}" || st_db="${RED}○ OFFLINE${RESET}"
+  check_port "$SUPABASE_API_PORT" && st_sb="${GREEN}● ONLINE${RESET}" || st_sb="${RED}○ OFFLINE${RESET}"
 
   local devtunnel_pid
   devtunnel_pid=$(pgrep -f "devtunnel host" 2>/dev/null | head -n 1 || true)
@@ -725,79 +675,71 @@ generate_frame() {
   fi
   frame+="${BOX_MID}"
 
-  # Section 1: LLM Inference & Concurrency Queue
-  frame+="${BOLD}${BLUE}║${RESET} ${BOLD}${MAGENTA} LLM INFERENCE & CONCURRENCY QUEUE (STRICT 6GB VRAM LIMITER)${RESET}${CLEAR_LINE}\n"
+  # Section 1: VectraForge RAG Pipeline, Ingestion & Query Telemetry
+  frame+="${BOLD}${BLUE}║${RESET} ${BOLD}${MAGENTA} VECTRAFORGE RAG PIPELINE, INGESTION & CONCURRENCY${RESET}${CLEAR_LINE}\n"
 
-  if [ "$term_cols" -ge 140 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Server:${RESET} ${WHITE}${lm_url}${RESET} -> ${st_lm}  ${DIM}│ Model:${RESET} ${model_display}  ${DIM}│ Limit:${RESET} ${YELLOW}${max_concurrent} Query Concurrency (Strict 6GB VRAM)${RESET}  ${DIM}│ Provider:${RESET} ${WHITE}LM Studio / Local Engine${RESET}${CLEAR_LINE}\n"
-  elif [ "$term_cols" -ge 105 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Server:${RESET} ${WHITE}${lm_url}${RESET} -> ${st_lm}  ${DIM}│ Model:${RESET} ${model_display}  ${DIM}│ Limit:${RESET} ${YELLOW}${max_concurrent} Query Concurrency (VRAM Safety)${RESET}${CLEAR_LINE}\n"
-  else
-    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Server:${RESET} ${WHITE}${lm_url}${RESET} -> ${st_lm}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Model :${RESET} ${model_display}  ${DIM}│ Limit:${RESET} ${YELLOW}${max_concurrent} Query Concurrency (VRAM Safety)${RESET}${CLEAR_LINE}\n"
-  fi
-
-  local query_util_pct=0
-  if [ "$max_concurrent" -gt 0 ]; then
-    query_util_pct=$(( (active_queries * 100) / max_concurrent ))
-  fi
-  local concurrency_badge="${GREEN}IDLE${RESET}"
-  if [ "$lm_server_online" = false ]; then
-    concurrency_badge="${RED}OFFLINE${RESET}"
-  elif [ "$lm_model_loaded" = false ]; then
-    concurrency_badge="${YELLOW}${BOLD}PAUSED (NO MODEL)${RESET}"
-  elif [ "$active_queries" -ge "$max_concurrent" ]; then
-    concurrency_badge="${RED}${BOLD}BUSY (FULL CAP)${RESET}"
-  elif [ "$active_queries" -gt 0 ]; then
-    concurrency_badge="${YELLOW}${BOLD}ACTIVE${RESET}"
-  fi
-
-  local bar_str
-  bar_str=$(draw_bar "$query_util_pct" "$main_bar_width" "$MAGENTA")
-  local queue_badge="${DIM}0 Waiting (Empty)${RESET}"
-  [ "$queued_queries" -gt 0 ] && queue_badge="${YELLOW}${BOLD}${queued_queries} Waiting in FIFO line${RESET}"
-
-  if [ "$term_cols" -ge 110 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Slots :${RESET} [${bar_str}] ${WHITE}${active_queries}/${max_concurrent} Active${RESET} -> ${concurrency_badge}  ${DIM}│ Queue:${RESET} ${queue_badge}  ${DIM}│ Served:${RESET} ${WHITE}${total_served}${RESET}  ${DIM}│ Avg Latency:${RESET} ${WHITE}${avg_latency}s${RESET}${CLEAR_LINE}\n"
-  else
-    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Slots :${RESET} [${bar_str}] ${WHITE}${active_queries}/${max_concurrent} Active${RESET} -> ${concurrency_badge}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Queue :${RESET} ${queue_badge}  ${DIM}│ Served:${RESET} ${WHITE}${total_served}${RESET}  ${DIM}│ Latency:${RESET} ${WHITE}${avg_latency}s${RESET}${CLEAR_LINE}\n"
-  fi
-
-  if [ ${#active_slot_lines[@]} -gt 0 ]; then
-    for as_line in "${active_slot_lines[@]}"; do
-      IFS=$'\t' read -r as_ticket as_display as_mail as_sec <<< "$as_line"
-      local as_id_str="${BOLD}${WHITE}${as_display}${RESET}"
-      if [ "$term_cols" -ge 115 ] && [ -n "$as_mail" ] && [ "$as_mail" != "$as_display" ]; then
-        as_id_str+=" ${DIM}<${as_mail}>${RESET}"
-      fi
-
-      frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Running Ticket #${as_ticket}:${RESET} ${as_id_str} ${DIM}(${as_sec}s running · Model: ${active_model})${RESET}${CLEAR_LINE}\n"
-    done
-  else
-    if [ "$lm_server_online" = false ]; then
-      frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Active Queue:${RESET} ${DIM}LM Studio server disconnected or unreachable${RESET}${CLEAR_LINE}\n"
-    elif [ "$lm_model_loaded" = false ]; then
-      frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Active Queue:${RESET} ${YELLOW}LM Studio connected, but NO model is loaded into memory (Inference paused)${RESET}${CLEAR_LINE}\n"
+  local ing_badge="${DIM}○ STOPPED${RESET}"
+  if [ "$rag_telemetry_ok" != true ]; then
+    ing_badge="${RED}○ OFFLINE${RESET}"
+  elif [ "$ing_running" = true ]; then
+    if [ "$ing_active" -gt 0 ]; then
+      ing_badge="${YELLOW}${BOLD}● INGESTING (${ing_active}/${ing_max})${RESET}"
     else
-      frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Active Queue:${RESET} ${DIM}No active query running (GPU Idle & Available)${RESET}${CLEAR_LINE}\n"
+      ing_badge="${GREEN}● IDLE (0/${ing_max})${RESET}"
     fi
   fi
+  local ocr_state="Lazy"
+  [ "$ocr_loaded" = true ] && ocr_state="Loaded"
 
-  if [ ${#waiter_lines[@]} -gt 0 ]; then
-    local w_max=2
-    [ "$term_lines" -ge 36 ] && w_max=4
-    local w_cnt=0
-    for w_line in "${waiter_lines[@]}"; do
-      w_cnt=$((w_cnt + 1))
-      [ "$w_cnt" -gt "$w_max" ] && break
-      IFS=$'\t' read -r w_pos w_ticket w_display w_mail w_sec <<< "$w_line"
-      local w_id_str="${BOLD}${WHITE}${w_display}${RESET}"
-      if [ "$term_cols" -ge 115 ] && [ -n "$w_mail" ] && [ "$w_mail" != "$w_display" ]; then
-        w_id_str+=" ${DIM}<${w_mail}>${RESET}"
-      fi
-      frame+="${BOLD}${BLUE}║${RESET}  ${YELLOW}↳ Waiting #${w_pos}:${RESET} ${YELLOW}Ticket #${w_ticket}${RESET} │ ${w_id_str} ${DIM}(${w_sec}s in line)${RESET}${CLEAR_LINE}\n"
-    done
+  local total_active_queries=$(( active_cloud + active_queries ))
+  local total_served_all=$(( total_cloud + total_served ))
+
+  if [ "$term_cols" -ge 140 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Worker:${RESET} ${ing_badge}  ${DIM}│ Embed:${RESET} ${CYAN}${embed_dev}${RESET}  ${DIM}│ OCR:${RESET} ${WHITE}${ocr_eng}${RESET} ${DIM}(${ocr_state}, ${ocr_langs})${RESET}  ${DIM}│ SSE Streams:${RESET} ${WHITE}${stream_active} active / ${stream_retained} kept${RESET}  ${DIM}│ LLM Mode:${RESET} ${CYAN}Cloud / Tenant BYOM${RESET}${CLEAR_LINE}\n"
+  elif [ "$term_cols" -ge 105 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Worker:${RESET} ${ing_badge}  ${DIM}│ Embed:${RESET} ${CYAN}${embed_dev}${RESET}  ${DIM}│ OCR:${RESET} ${WHITE}${ocr_eng}${RESET} ${DIM}(${ocr_state})${RESET}  ${DIM}│ SSE:${RESET} ${WHITE}${stream_active}/${stream_retained}${RESET}  ${DIM}│ Mode:${RESET} ${CYAN}Cloud/BYOM${RESET}${CLEAR_LINE}\n"
+  else
+    frame+="${BOLD}${BLUE}║${RESET}  ${DIM}Worker:${RESET} ${ing_badge}  ${DIM}│ Embed:${RESET} ${CYAN}${embed_dev}${RESET}  ${DIM}│ OCR:${RESET} ${WHITE}${ocr_eng}${RESET}  ${DIM}│ SSE:${RESET} ${WHITE}${stream_active}/${stream_retained}${RESET}${CLEAR_LINE}\n"
+  fi
+
+  local ing_util_pct=0
+  if [ "$ing_max" -gt 0 ]; then
+    ing_util_pct=$(( (ing_active * 100) / ing_max ))
+  fi
+
+  local pipeline_badge="${CYAN}CLOUD / BYOM READY${RESET}"
+  if [ "$rag_telemetry_ok" != true ]; then
+    pipeline_badge="${RED}ENGINE OFFLINE${RESET}"
+  elif [ "$ing_active" -ge "$ing_max" ] && [ "$ing_max" -gt 0 ]; then
+    pipeline_badge="${RED}${BOLD}INGEST FULL (${ing_active}/${ing_max})${RESET}"
+  elif [ "$ing_active" -gt 0 ] && [ "$total_active_queries" -gt 0 ]; then
+    pipeline_badge="${YELLOW}${BOLD}INGEST + QUERY ACTIVE${RESET}"
+  elif [ "$ing_active" -gt 0 ]; then
+    pipeline_badge="${YELLOW}${BOLD}INGESTING (${ing_active}/${ing_max})${RESET}"
+  elif [ "$total_active_queries" -gt 0 ]; then
+    pipeline_badge="${CYAN}${BOLD}STREAMING (${total_active_queries} ACTIVE)${RESET}"
+  fi
+
+  local ing_bar_str
+  ing_bar_str=$(draw_bar "$ing_util_pct" "$main_bar_width" "$MAGENTA")
+
+  if [ "$term_cols" -ge 110 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Ingest Slots:${RESET} [${ing_bar_str}] ${WHITE}${ing_active}/${ing_max} Jobs${RESET}  ${DIM}│ Queries:${RESET} ${CYAN}${total_active_queries} Active${RESET} · ${WHITE}${total_served_all} Served${RESET}  ${DIM}│ Status:${RESET} ${pipeline_badge}${CLEAR_LINE}\n"
+  else
+    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Ingest:${RESET} [${ing_bar_str}] ${WHITE}${ing_active}/${ing_max} Jobs${RESET} -> ${pipeline_badge}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  ${BOLD}Queries:${RESET} ${CYAN}${total_active_queries} Active${RESET}  ${DIM}│ Served:${RESET} ${WHITE}${total_served_all}${RESET}  ${DIM}│ DB Pool:${RESET} ${WHITE}${py_pool_out}/${py_pool_max}${RESET}${CLEAR_LINE}\n"
+  fi
+
+  if [ "$rag_telemetry_ok" != true ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Pipeline Activity:${RESET} ${DIM}Waiting for Python RAG telemetry on port ${RAG_PORT}${RESET}${CLEAR_LINE}\n"
+  elif [ "$total_active_queries" -gt 0 ] && [ "$ing_active" -gt 0 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Pipeline Activity:${RESET} ${CYAN}${total_active_queries} Cloud/BYOM query stream(s)${RESET} · ${YELLOW}${ing_active} ingestion job(s) running${RESET}${CLEAR_LINE}\n"
+  elif [ "$total_active_queries" -gt 0 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Pipeline Activity:${RESET} ${CYAN}${total_active_queries} concurrent Cloud/BYOM query stream(s) running (${stream_active} SSE active)${RESET}${CLEAR_LINE}\n"
+  elif [ "$ing_active" -gt 0 ]; then
+    frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Pipeline Activity:${RESET} ${YELLOW}Processing ${ing_active}/${ing_max} document ingestion job(s) in worker pool${RESET}${CLEAR_LINE}\n"
+  else
+    frame+="${BOLD}${BLUE}║${RESET}  ${MAGENTA}↳ Pipeline Activity:${RESET} ${DIM}Cloud/BYOM RAG pipeline ready · Ingestion & query streams idle${RESET}${CLEAR_LINE}\n"
   fi
 
   frame+="${BOX_MID}"
@@ -805,20 +747,17 @@ generate_frame() {
   # Section 2: Online Platform Users
   local fixed_lines=0
   fixed_lines=$(( fixed_lines + 4 ))
-  fixed_lines=$(( fixed_lines + 1 ))
-  [ "$term_cols" -ge 105 ] && fixed_lines=$(( fixed_lines + 1 )) || fixed_lines=$(( fixed_lines + 2 ))
+  fixed_lines=$(( fixed_lines + 2 ))
   [ "$term_cols" -ge 110 ] && fixed_lines=$(( fixed_lines + 1 )) || fixed_lines=$(( fixed_lines + 2 ))
-  local llm_slots_lines=${#active_slot_lines[@]}
-  [ "$llm_slots_lines" -eq 0 ] && llm_slots_lines=1
-  fixed_lines=$(( fixed_lines + llm_slots_lines ))
-  [ ${#waiter_lines[@]} -gt 0 ] && fixed_lines=$(( fixed_lines + ${#waiter_lines[@]} ))
+  fixed_lines=$(( fixed_lines + 1 ))
   fixed_lines=$(( fixed_lines + 1 ))
 
   fixed_lines=$(( fixed_lines + 1 ))
   [ "$term_cols" -ge 115 ] && fixed_lines=$(( fixed_lines + 1 ))
   fixed_lines=$(( fixed_lines + 1 ))
 
-  fixed_lines=$(( fixed_lines + 6 ))
+  fixed_lines=$(( fixed_lines + 5 ))
+  [ ${#CORE_PCTS[@]} -gt 0 ] && fixed_lines=$(( fixed_lines + 1 ))
   fixed_lines=$(( fixed_lines + 5 ))
   fixed_lines=$(( fixed_lines + 2 ))
 
@@ -961,13 +900,13 @@ generate_frame() {
     local empty_content=""
     if [ "$term_cols" -ge 160 ]; then
       local empty_row
-      printf -v empty_row "%-26.26s  %-30.30s  %-16.16s  %-22.22s  %-12.12s  %-16.16s  %-24.24s  %s" \
-        "[Slot #${slot_num} Available]" "--" "--" "Standby / Ready" "--" "--" "--" "Connection pool standby"
+      printf -v empty_row "%-26.26s  %-30.30s  %-22.22s  %-12.12s  %-16.16s  %-24.24s  %s" \
+        "[Slot #${slot_num} Available]" "--" "Standby / Ready" "--" "--" "--" "Connection pool standby"
       empty_content="  ${DIM}·  ${empty_row}${RESET}"
     elif [ "$term_cols" -ge 115 ]; then
       local empty_row
-      printf -v empty_row "%-24.24s  %-26.26s  %-14.14s  %-18.18s  %-10.10s  %-22.22s" \
-        "[Slot #${slot_num} Available]" "--" "--" "Standby / Ready" "--" "--"
+      printf -v empty_row "%-24.24s  %-26.26s  %-18.18s  %-10.10s  %-22.22s" \
+        "[Slot #${slot_num} Available]" "--" "Standby / Ready" "--" "--"
       empty_content="  ${DIM}·  ${empty_row}${RESET}"
     else
       empty_content="  ${DIM}·  [Slot #${slot_num} Available] -- Standby / Ready${RESET}"
@@ -1061,27 +1000,33 @@ generate_frame() {
   frame+="${BOLD}${BLUE}║${RESET} ${BOLD}${GREEN} SERVICE INFRASTRUCTURE & PROCESS STATUS${RESET}${CLEAR_LINE}\n"
 
   local fe_detail="" be_detail="" py_detail="" tu_detail=""
+  local gw_pool_in_use=$(( gw_pool_total - gw_pool_idle ))
+  [ "$gw_pool_in_use" -lt 0 ] && gw_pool_in_use=0
   [ "$FE_STATS" != "-" ] && fe_detail=" ${DIM}[${FE_STATS}]${RESET}"
-  [ "$BE_STATS" != "-" ] && be_detail=" ${DIM}[${BE_STATS}]${RESET}"
-  [ "$PY_STATS" != "-" ] && py_detail=" ${DIM}[${PY_STATS}]${RESET}"
-  [ "$TU_STATS" != "-" ] && tu_detail=" ${DIM}[${TU_STATS}]${RESET}"
+  if [ "$BE_STATS" != "-" ]; then
+    be_detail=" ${DIM}[${BE_STATS} · Pool ${gw_pool_in_use}/${gw_pool_max} · EL ${gw_el_p95}ms]${RESET}"
+  fi
+  if [ "$PY_STATS" != "-" ]; then
+    py_detail=" ${DIM}[${PY_STATS} · Pool ${py_pool_out}/${py_pool_max}]${RESET}"
+  fi
+  [ "$TU_STATS" != "-" ] && tu_detail=" ${DIM}[${TU_STATS} · ${DEVTUNNEL_NAME}]${RESET}"
 
   if [ "$term_cols" -ge 140 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  Frontend (3000)   : ${st_fe}${fe_detail}   ${DIM}│${RESET} Backend Node (4000)  : ${st_be}${be_detail}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  Python RAG (8000) : ${st_py}${py_detail}   ${DIM}│${RESET} Supabase DB (54422)  : ${st_db} ${DIM}[PostgreSQL 17 Container · Port 54422 · Healthy]${RESET}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  Supabase API(54421): ${st_sb} ${DIM}[Kong API Gateway · Port 54421 · Healthy]${RESET}    ${DIM}│${RESET} Azure Tunnel         : ${st_tu}${tu_detail}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Frontend (${FRONTEND_PORT})   : ${st_fe}${fe_detail}   ${DIM}│${RESET} Backend Node (${BACKEND_PORT})  : ${st_be}${be_detail}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Python RAG (${RAG_PORT}) : ${st_py}${py_detail}   ${DIM}│${RESET} Supabase DB (${SUPABASE_DB_PORT})  : ${st_db} ${DIM}[PostgreSQL 17 + pgvector · Port ${SUPABASE_DB_PORT}]${RESET}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Supabase API(${SUPABASE_API_PORT}): ${st_sb} ${DIM}[Supabase Gateway · Port ${SUPABASE_API_PORT}]${RESET}    ${DIM}│${RESET} Azure Tunnel         : ${st_tu}${tu_detail}${CLEAR_LINE}\n"
   elif [ "$term_cols" -ge 110 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  Frontend (3000)   : ${st_fe}${fe_detail}   │ Backend Node (4000)  : ${st_be}${be_detail}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  Python RAG (8000) : ${st_py}${py_detail}   │ Supabase DB (54422)  : ${st_db} ${DIM}[PostgreSQL]${RESET}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  Supabase API(54421): ${st_sb} ${DIM}[Kong API]${RESET}    │ Azure Tunnel         : ${st_tu}${tu_detail}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Frontend (${FRONTEND_PORT})   : ${st_fe}${fe_detail}   │ Backend Node (${BACKEND_PORT})  : ${st_be}${be_detail}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Python RAG (${RAG_PORT}) : ${st_py}${py_detail}   │ Supabase DB (${SUPABASE_DB_PORT})  : ${st_db} ${DIM}[PG17 + pgvector]${RESET}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  Supabase API(${SUPABASE_API_PORT}): ${st_sb} ${DIM}[Gateway]${RESET}    │ Azure Tunnel         : ${st_tu}${tu_detail}${CLEAR_LINE}\n"
   elif [ "$term_cols" -ge 92 ]; then
-    frame+="${BOLD}${BLUE}║${RESET}  FE (3000): ${st_fe}${fe_detail} │ BE (4000): ${st_be}${be_detail}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  PY (8000): ${st_py}${py_detail} │ DB (54422): ${st_db}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  API(54421): ${st_sb} │ Tunnel: ${st_tu}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  FE (${FRONTEND_PORT}): ${st_fe}${fe_detail} │ BE (${BACKEND_PORT}): ${st_be}${be_detail}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  PY (${RAG_PORT}): ${st_py}${py_detail} │ DB (${SUPABASE_DB_PORT}): ${st_db}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  API(${SUPABASE_API_PORT}): ${st_sb} │ Tunnel: ${st_tu}${CLEAR_LINE}\n"
   else
-    frame+="${BOLD}${BLUE}║${RESET}  FE(3000): ${st_fe} ${DIM}${FE_STATS}${RESET} │ BE(4000): ${st_be} ${DIM}${BE_STATS}${RESET}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  PY(8000): ${st_py} ${DIM}${PY_STATS}${RESET} │ DB(54422): ${st_db}${CLEAR_LINE}\n"
-    frame+="${BOLD}${BLUE}║${RESET}  API(54421): ${st_sb} │ Tunnel: ${st_tu}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  FE(${FRONTEND_PORT}): ${st_fe} ${DIM}${FE_STATS}${RESET} │ BE(${BACKEND_PORT}): ${st_be} ${DIM}${BE_STATS}${RESET}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  PY(${RAG_PORT}): ${st_py} ${DIM}${PY_STATS}${RESET} │ DB(${SUPABASE_DB_PORT}): ${st_db}${CLEAR_LINE}\n"
+    frame+="${BOLD}${BLUE}║${RESET}  API(${SUPABASE_API_PORT}): ${st_sb} │ Tunnel: ${st_tu}${CLEAR_LINE}\n"
   fi
 
   # Section: Footer Controls
@@ -1232,8 +1177,7 @@ case "${1:-}" in
     launch_in_tmux
     ;;
   --once|-1|-once|once)
-    trigger_background_poll true
-    sleep 0.1
+    poll_endpoints
     read -r t_lines t_cols < <(get_terminal_dimensions)
     generate_frame "$t_lines" "$t_cols"
     exit 0

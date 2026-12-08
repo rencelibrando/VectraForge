@@ -2,7 +2,7 @@
 
 # VectraForge Multi-Service Unified Controller & Process Manager
 # Manages Frontend (Next.js), Backend Gateway (Node.js), Python RAG Engine (FastAPI),
-# local Supabase awareness (54421/54422), and opt-in Azure Dev Tunnel.
+# local Supabase awareness (54421/54422), and Azure Dev Tunnel.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -69,8 +69,8 @@ ENABLE_INGESTION_WORKER="${ENABLE_INGESTION_WORKER:-true}"
 INGESTION_MAX_CONCURRENT="${INGESTION_MAX_CONCURRENT:-2}"
 UVICORN_RELOAD="${UVICORN_RELOAD:-0}"
 
-# Opt-in runtime flags
-ENABLE_TUNNEL="${ENABLE_TUNNEL:-false}"
+# Runtime flags (Azure Dev Tunnel enabled by default; pass --no-tunnel to disable)
+ENABLE_TUNNEL="${ENABLE_TUNNEL:-true}"
 START_SUPABASE="${START_SUPABASE:-false}"
 
 # ANSI colors & style tokens
@@ -445,7 +445,7 @@ start_all_services() {
   if [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
     start_tunnel
   else
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Azure Dev Tunnel disabled (pass --tunnel or set ENABLE_TUNNEL=true to start)" >> "${TUNNEL_LOG}"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SYSTEM] Azure Dev Tunnel disabled (set ENABLE_TUNNEL=true or omit --no-tunnel to start)" >> "${TUNNEL_LOG}"
   fi
 }
 
@@ -559,7 +559,7 @@ get_tunnel_badge() {
   elif [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
     echo -e "${DIM}[STOPPED]${RESET}"
   else
-    echo -e "${DIM}[DISABLED] (--tunnel)${RESET}"
+    echo -e "${DIM}[DISABLED] (--no-tunnel)${RESET}"
   fi
 }
 
@@ -692,7 +692,8 @@ show_usage() {
   echo -e "  ${BOLD}-h, --help${RESET}          Show this help message"
   echo -e ""
   echo -e "Modifiers:"
-  echo -e "  ${BOLD}--tunnel${RESET}            Opt-in to launching Azure Dev Tunnel (or set ENABLE_TUNNEL=true)"
+  echo -e "  ${BOLD}--tunnel${RESET}            Ensure Azure Dev Tunnel is enabled (default: enabled)"
+  echo -e "  ${BOLD}--no-tunnel${RESET}         Disable Azure Dev Tunnel (or set ENABLE_TUNNEL=false)"
   echo -e "  ${BOLD}--supabase${RESET}          Auto-run 'npx supabase start' if ports ${SUPABASE_API_PORT}/${SUPABASE_DB_PORT} are offline"
   echo -e "  ${BOLD}--reload${RESET}            Run Python RAG with uvicorn --reload instead of locked --workers 1"
   echo -e ""
@@ -1238,6 +1239,10 @@ while [ "$#" -gt 0 ]; do
       ENABLE_TUNNEL="true"
       shift
       ;;
+    --no-tunnel)
+      ENABLE_TUNNEL="false"
+      shift
+      ;;
     --supabase)
       START_SUPABASE="true"
       shift
@@ -1312,10 +1317,15 @@ case "${COMMAND:-}" in
     fe_pid=$(read_service_pid "${FRONTEND_PID_FILE}")
     be_pid=$(read_service_pid "${BACKEND_PID_FILE}")
     py_pid=$(read_service_pid "${PYTHON_PID_FILE}")
+    tu_pid=$(read_service_pid "${TUNNEL_PID_FILE}")
     if [ -z "$fe_pid" ] || ! is_pid_alive "$fe_pid" || [ -z "$be_pid" ] || ! is_pid_alive "$be_pid" || [ -z "$py_pid" ] || ! is_pid_alive "$py_pid"; then
       kill_existing_processes
       start_all_services
       wait_for_services_ready 20
+    elif [ "${ENABLE_TUNNEL}" = "true" ] || [ "${ENABLE_TUNNEL}" = "1" ]; then
+      if [ -z "$tu_pid" ] || ! is_pid_alive "$tu_pid"; then
+        start_tunnel
+      fi
     fi
     run_controller
     exit 0
