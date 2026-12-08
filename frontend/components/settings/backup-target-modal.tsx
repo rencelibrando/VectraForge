@@ -84,10 +84,6 @@ interface BackupTargetModalProps {
   onSave: () => Promise<void>;
 }
 
-/**
- * Modal dialog for creating or updating an encrypted cloud backup target.
- * Includes the provider selector and in-modal validation feedback.
- */
 export function BackupTargetModal({
   open,
   onOpenChange,
@@ -123,20 +119,20 @@ export function BackupTargetModal({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-        <DialogHeader className="p-5 pb-4 border-b border-border/60">
-          <DialogTitle className="text-base font-semibold">
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        <DialogHeader className="border-b border-border px-5 py-4">
+          <DialogTitle>
             {form.id ? "Edit Cloud Backup Target" : "Add Encrypted Cloud Backup Target"}
           </DialogTitle>
-          <DialogDescription className="text-xs mt-1">
+          <DialogDescription>
             Credentials are encrypted with AES-256-GCM before saving. Leave credential fields blank
             when editing to keep existing encrypted keys.
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <DialogBody className="p-5 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <DialogBody className="space-y-4 px-5 py-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="backup-name" className="text-xs font-medium">
                   Display Name
@@ -146,7 +142,7 @@ export function BackupTargetModal({
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   placeholder="Production R2 Vault"
-                  className="rounded-xl h-9 text-xs"
+                  className="text-xs"
                 />
               </div>
 
@@ -174,7 +170,7 @@ export function BackupTargetModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="backup-bucket" className="text-xs font-medium">
                   Bucket Name
@@ -185,7 +181,7 @@ export function BackupTargetModal({
                   onChange={(e) => setForm({ ...form, bucket: e.target.value })}
                   placeholder="vectraforge-prod-backups"
                   spellCheck={false}
-                  className="rounded-xl h-9 text-xs font-mono"
+                  className="font-mono text-xs"
                 />
               </div>
               <div className="space-y-1.5">
@@ -198,7 +194,7 @@ export function BackupTargetModal({
                   onChange={(e) => setForm({ ...form, region: e.target.value })}
                   placeholder="auto or us-east-1"
                   spellCheck={false}
-                  className="rounded-xl h-9 text-xs font-mono"
+                  className="font-mono text-xs"
                 />
               </div>
               <div className="space-y-1.5">
@@ -211,7 +207,7 @@ export function BackupTargetModal({
                   onChange={(e) => setForm({ ...form, path_prefix: e.target.value })}
                   placeholder="vectraforge-backups"
                   spellCheck={false}
-                  className="rounded-xl h-9 text-xs font-mono"
+                  className="font-mono text-xs"
                 />
               </div>
             </div>
@@ -233,14 +229,14 @@ export function BackupTargetModal({
                       : "https://s3.us-west-004.backblazeb2.com"
                   }
                   spellCheck={false}
-                  className="rounded-xl h-9 text-xs font-mono"
+                  className="font-mono text-xs"
                 />
               </div>
             )}
 
-            <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Shield className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+            <div className="space-y-3 border-t border-border pt-4">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 Credentials (Write-Only)
               </div>
 
@@ -255,14 +251,14 @@ export function BackupTargetModal({
                     onChange={(e) => setForm({ ...form, service_account_json: e.target.value })}
                     rows={4}
                     spellCheck={false}
-                    placeholder='{"type": "service_account", "project_id": "..."}'
+                    placeholder='{"type": "service_account", "project_id": "…"}'
                     className="font-mono text-xs"
                   />
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {form.provider === "cloudflare_r2" && (
-                    <div className="sm:col-span-2 space-y-1.5">
+                    <div className="space-y-1.5 sm:col-span-2">
                       <Label htmlFor="backup-account-id" className="text-xs font-medium">
                         Cloudflare Account ID (optional if Endpoint URL is set)
                       </Label>
@@ -272,7 +268,7 @@ export function BackupTargetModal({
                         onChange={(e) => setForm({ ...form, account_id: e.target.value })}
                         placeholder="32-hex Cloudflare Account ID"
                         spellCheck={false}
-                        className="rounded-xl h-9 text-xs font-mono"
+                        className="font-mono text-xs"
                       />
                     </div>
                   )}
@@ -286,7 +282,7 @@ export function BackupTargetModal({
                       onChange={(e) => setForm({ ...form, access_key_id: e.target.value })}
                       placeholder={form.id ? "Leave blank to keep existing" : "AKIA…"}
                       spellCheck={false}
-                      className="rounded-xl h-9 text-xs font-mono"
+                      className="font-mono text-xs"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -299,14 +295,14 @@ export function BackupTargetModal({
                       value={form.secret_access_key}
                       onChange={(e) => setForm({ ...form, secret_access_key: e.target.value })}
                       placeholder={form.id ? "Leave blank to keep existing" : "Secret access key"}
-                      className="rounded-xl h-9 text-xs font-mono"
+                      className="font-mono text-xs"
                     />
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="backup-retention" className="text-xs font-medium">
                   Retain Latest Snapshots
@@ -332,7 +328,7 @@ export function BackupTargetModal({
                         : Math.max(1, Math.min(365, parsed)),
                     });
                   }}
-                  className="rounded-xl h-9 text-xs"
+                  className="text-xs tabular-nums"
                 />
               </div>
 
@@ -362,14 +358,14 @@ export function BackupTargetModal({
                         : Math.max(1, Math.min(720, parsed)),
                     });
                   }}
-                  className="rounded-xl h-9 text-xs"
+                  className="text-xs tabular-nums"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 p-3">
-                <Label htmlFor="backup-include-files" className="text-xs font-medium cursor-pointer">
+            <div className="divide-y divide-border border-y border-border">
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <Label htmlFor="backup-include-files" className="cursor-pointer text-xs font-medium">
                   Include Storage Files
                 </Label>
                 <Switch
@@ -381,8 +377,8 @@ export function BackupTargetModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 p-3">
-                <Label htmlFor="backup-enable-schedule" className="text-xs font-medium cursor-pointer">
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <Label htmlFor="backup-enable-schedule" className="cursor-pointer text-xs font-medium">
                   Automated Schedule
                 </Label>
                 <Switch
@@ -394,8 +390,8 @@ export function BackupTargetModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 p-3">
-                <Label htmlFor="backup-path-style" className="text-xs font-medium cursor-pointer">
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <Label htmlFor="backup-path-style" className="cursor-pointer text-xs font-medium">
                   Force S3 Path Style
                 </Label>
                 <Switch
@@ -407,8 +403,8 @@ export function BackupTargetModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 p-3">
-                <Label htmlFor="backup-default-target" className="text-xs font-medium cursor-pointer">
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <Label htmlFor="backup-default-target" className="cursor-pointer text-xs font-medium">
                   Set as Default Target
                 </Label>
                 <Switch
@@ -424,26 +420,20 @@ export function BackupTargetModal({
             {displayError && <StatusBanner variant="error">{displayError}</StatusBanner>}
           </DialogBody>
 
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={() => onOpenChange(false)}
               disabled={saving}
-              className="rounded-xl cursor-pointer"
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={saving}
-              className="rounded-xl cursor-pointer"
-            >
+            <Button type="submit" size="sm" disabled={saving}>
               {saving ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Encrypting &amp; Saving…
                 </>
               ) : form.id ? (

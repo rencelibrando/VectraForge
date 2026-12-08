@@ -1,18 +1,18 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, Building2, Check, Copy, Loader2, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, Loader2, Trash2 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
-import { ReadOnlyNotice, StatusBanner } from "@/components/layout/page-shell";
+import {
+  PropertyList,
+  PropertyRow,
+  ReadOnlyNotice,
+  SectionGroup,
+  SectionRow,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Dialog,
   DialogBody,
@@ -21,7 +21,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -118,19 +117,17 @@ function WorkspaceIdentityForm({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!canAdmin && (
         <ReadOnlyNotice roleLabel={activeRole} scope="workspace identity" />
       )}
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <Building2 className="w-5 h-5 text-primary" aria-hidden="true" />
-              <CardTitle className="text-base font-semibold">Workspace Identity</CardTitle>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+      <SectionGroup>
+        <SectionRow
+          title="Workspace Identity"
+          description="Isolate knowledge bases, model connections, API keys, and audit logs per tenant."
+          meta={
+            <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant="outline" className="text-[11px] capitalize">
                 Role: {activeRole || "member"}
               </Badge>
@@ -138,18 +135,12 @@ function WorkspaceIdentityForm({
                 Plan: {workspace.plan_tier}
               </Badge>
             </div>
-          </div>
-          <CardDescription className="text-xs">
-            Isolate knowledge bases, model connections, API keys, and audit logs per tenant.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5">
+          }
+        >
           <form onSubmit={handleSaveIdentity} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="ws-identity-name" className="text-sm font-medium">
-                  Workspace Name
-                </Label>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="ws-identity-name">Workspace Name</Label>
                 <Input
                   id="ws-identity-name"
                   value={wsName}
@@ -158,14 +149,11 @@ function WorkspaceIdentityForm({
                   minLength={2}
                   maxLength={80}
                   required
-                  className="rounded-xl h-10"
                 />
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="ws-identity-slug" className="text-sm font-medium">
-                  Workspace Slug
-                </Label>
+              <div className="space-y-1.5">
+                <Label htmlFor="ws-identity-slug">Workspace Slug</Label>
                 <Input
                   id="ws-identity-slug"
                   value={wsSlug}
@@ -173,36 +161,39 @@ function WorkspaceIdentityForm({
                   disabled={!canAdmin || savingIdentity}
                   maxLength={63}
                   spellCheck={false}
-                  className="rounded-xl h-10 font-mono text-xs"
+                  className="font-mono text-xs"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5">
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-muted-foreground">Workspace ID</p>
-                <p className="text-xs font-mono text-foreground truncate">{workspace.id}</p>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleCopyWorkspaceId}
-                className="rounded-lg h-8 text-xs cursor-pointer shrink-0"
-              >
-                {copiedId ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 mr-1 text-green" aria-hidden="true" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-                    Copy ID
-                  </>
-                )}
-              </Button>
-            </div>
+            <PropertyList>
+              <PropertyRow
+                label="Workspace ID"
+                description={
+                  <span className="font-mono text-xs text-foreground">{workspace.id}</span>
+                }
+                control={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={handleCopyWorkspaceId}
+                  >
+                    {copiedId ? (
+                      <>
+                        <Check className="size-3.5 text-green" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3.5" aria-hidden="true" />
+                        Copy ID
+                      </>
+                    )}
+                  </Button>
+                }
+              />
+            </PropertyList>
 
             {identityFeedback && (
               <StatusBanner variant={identityFeedback.type}>
@@ -214,12 +205,12 @@ function WorkspaceIdentityForm({
               <div className="flex justify-end">
                 <Button
                   type="submit"
+                  size="sm"
                   disabled={savingIdentity || wsName.trim().length < 2}
-                  className="rounded-xl px-5 cursor-pointer"
                 >
                   {savingIdentity ? (
                     <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                       Saving…
                     </>
                   ) : (
@@ -229,31 +220,33 @@ function WorkspaceIdentityForm({
               </div>
             )}
           </form>
-        </CardContent>
-      </Card>
+        </SectionRow>
 
-      {isOwner && (
-        <Card className="bg-card border border-destructive/30 rounded-2xl shadow-sm">
-          <CardHeader className="pb-3 border-b border-destructive/20">
-            <div className="flex items-center gap-2.5">
-              <ShieldAlert className="w-5 h-5 text-destructive" aria-hidden="true" />
-              <CardTitle className="text-base font-semibold text-destructive">
-                Workspace Danger Zone
-              </CardTitle>
-            </div>
-            <CardDescription className="text-xs">
-              Deleting a workspace permanently removes its knowledge bases, documents, indexed
-              vectors, API keys, and chat history.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-medium text-foreground">
-                Delete &ldquo;{workspace.name}&rdquo;
-              </h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                This action is permanent and cannot be undone.
-              </p>
+        {isOwner && (
+          <SectionRow
+            title={<span className="text-destructive">Workspace Danger Zone</span>}
+            description="Deleting a workspace permanently removes its knowledge bases, documents, indexed vectors, API keys, and chat history."
+          >
+            <div className="flex flex-col justify-between gap-4 rounded-lg border border-destructive/30 bg-card px-4 py-3.5 sm:flex-row sm:items-center">
+              <div className="min-w-0 space-y-0.5">
+                <h3 className="text-[13px] font-semibold text-foreground">
+                  Delete &ldquo;{workspace.name}&rdquo;
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  This action is permanent and cannot be undone.
+                </p>
+              </div>
+
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={() => setDeleteDialogOpen(true)}
+                className="shrink-0 self-start sm:self-center"
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                Delete Workspace
+              </Button>
             </div>
 
             <Dialog
@@ -266,26 +259,13 @@ function WorkspaceIdentityForm({
                 }
               }}
             >
-              <DialogTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    className="rounded-xl shrink-0 cursor-pointer"
-                  />
-                }
-              >
-                <Trash2 className="h-4 w-4 mr-1.5" aria-hidden="true" />
-                Delete Workspace
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-                <DialogHeader className="p-5 pb-4 border-b border-border/60">
-                  <DialogTitle className="text-base font-semibold text-destructive flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+                <DialogHeader className="border-b border-border px-5 py-4">
+                  <DialogTitle className="flex items-center gap-2 text-destructive">
+                    <AlertTriangle className="size-4" aria-hidden="true" />
                     Delete Workspace
                   </DialogTitle>
-                  <DialogDescription className="text-xs text-muted-foreground mt-1">
+                  <DialogDescription>
                     Type{" "}
                     <span className="font-mono font-semibold text-foreground">
                       {workspace.slug}
@@ -293,7 +273,7 @@ function WorkspaceIdentityForm({
                     to confirm permanent deletion of this workspace and all tenant data.
                   </DialogDescription>
                 </DialogHeader>
-                <DialogBody className="p-5 space-y-3">
+                <DialogBody className="space-y-3 px-5 py-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="confirm-delete-ws-slug" className="text-xs font-medium">
                       Confirmation slug
@@ -304,21 +284,20 @@ function WorkspaceIdentityForm({
                       onChange={(e) => setDeleteConfirmText(e.target.value)}
                       placeholder={workspace.slug}
                       spellCheck={false}
-                      className="rounded-xl h-10 font-mono text-xs"
+                      className="font-mono text-xs"
                     />
                   </div>
                   {deleteWorkspaceError && (
                     <StatusBanner variant="error">{deleteWorkspaceError}</StatusBanner>
                   )}
                 </DialogBody>
-                <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+                <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     onClick={() => setDeleteDialogOpen(false)}
                     disabled={deletingWorkspace}
-                    className="rounded-xl cursor-pointer"
                   >
                     Cancel
                   </Button>
@@ -332,11 +311,10 @@ function WorkspaceIdentityForm({
                       (deleteConfirmText !== workspace.slug &&
                         deleteConfirmText !== workspace.name)
                     }
-                    className="rounded-xl cursor-pointer"
                   >
                     {deletingWorkspace ? (
                       <>
-                        <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                         Deleting…
                       </>
                     ) : (
@@ -346,25 +324,22 @@ function WorkspaceIdentityForm({
                 </DialogFooter>
               </DialogContent>
             </Dialog>
-          </CardContent>
-        </Card>
-      )}
+          </SectionRow>
+        )}
+      </SectionGroup>
     </div>
   );
 }
 
-/**
- * Workspace Identity & Danger Zone settings tab.
- */
 export function WorkspaceIdentityTab() {
   const { activeWorkspace, activeRole, canAdmin, isOwner, updateWorkspace, deleteWorkspace } =
     useWorkspace();
 
   if (!activeWorkspace) {
     return (
-      <Card className="bg-card border border-border rounded-2xl p-6 text-sm text-muted-foreground">
+      <div className="rounded-lg border border-border bg-card px-6 py-10 text-center text-sm text-muted-foreground">
         Select or create a workspace to manage identity settings.
-      </Card>
+      </div>
     );
   }
 

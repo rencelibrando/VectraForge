@@ -19,9 +19,12 @@ function ChatRedirectHandler() {
   }, [router, searchParams]);
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center gap-2.5 bg-card rounded-2xl border border-border text-muted-foreground">
-      <Loader2 className="w-6 h-6 animate-spin text-primary" />
-      <p className="text-xs font-medium">Redirecting to RAG Playground...</p>
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-background text-muted-foreground">
+      <Loader2
+        className="size-5 animate-spin text-primary"
+        aria-hidden="true"
+      />
+      <p className="text-xs font-medium">Redirecting to RAG Playground…</p>
     </div>
   );
 }
@@ -30,8 +33,11 @@ export default function ChatRedirectPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex-1 flex items-center justify-center bg-card rounded-2xl border border-border">
-          <Loader2 className="w-6 h-6 animate-spin text-primary" />
+        <div className="flex flex-1 items-center justify-center bg-background">
+          <Loader2
+            className="size-5 animate-spin text-primary"
+            aria-hidden="true"
+          />
         </div>
       }
     >

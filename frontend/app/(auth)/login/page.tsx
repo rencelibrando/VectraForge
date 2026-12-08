@@ -4,49 +4,58 @@ import { useState, useEffect, useRef, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Mail,
-  Lock,
-  ArrowRight,
+  AlertCircle,
   ArrowLeft,
-  Loader2,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
-  AlertCircle,
-  ShieldCheck,
-  Clock,
-  WifiOff,
-  ServerOff,
+  Loader2,
+  Lock,
+  Mail,
   RefreshCw,
+  ServerOff,
+  ShieldCheck,
   Trash2,
-  CheckCircle2,
+  WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { PasswordChecklist } from "@/components/auth/password-checklist";
 import { validatePassword } from "@/lib/password-policy";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/context/auth-context";
 import {
   AUTH_STORAGE_KEYS,
-  getRemainingLockoutSeconds,
-  resetThrottleState,
   SESSION_MAX_AGE_DAYS,
   checkAndConsumeJustLoggedOut,
+  getRemainingLockoutSeconds,
+  resetThrottleState,
 } from "@/lib/auth-storage";
 import {
-  mapAuthException,
   isProductionSupabaseMisconfigured,
+  mapAuthException,
   type AuthErrorKind,
 } from "@/lib/auth-errors";
 
 function LoginFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { signIn, isAuthenticated, isLoading: isAuthLoading, logoutReason, resendVerificationOtp } = useAuth();
+  const {
+    signIn,
+    isAuthenticated,
+    isLoading: isAuthLoading,
+    logoutReason,
+    resendVerificationOtp,
+  } = useAuth();
 
   const emailParam = searchParams.get("email");
   const initialResetMode =
-    searchParams.get("mode") === "reset" || searchParams.get("forgot") === "true";
+    searchParams.get("mode") === "reset" ||
+    searchParams.get("forgot") === "true";
 
   const [email, setEmail] = useState(() => emailParam || "");
   const [password, setPassword] = useState("");
@@ -55,8 +64,9 @@ function LoginFormContent() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [errorKind, setErrorKind] = useState<AuthErrorKind | null>(null);
-  // Lazily evaluated (no effect) to avoid cascading renders; SSR safely returns false.
-  const [isMisconfigured] = useState<boolean>(() => isProductionSupabaseMisconfigured());
+  const [isMisconfigured] = useState<boolean>(() =>
+    isProductionSupabaseMisconfigured()
+  );
   const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
 
@@ -67,15 +77,26 @@ function LoginFormContent() {
   const deleted = searchParams.get("deleted");
   const reset = searchParams.get("reset");
 
-  // In-place reset password state (no pop-up)
   const [isResetMode, setIsResetMode] = useState(initialResetMode);
-  const [resetStep, setResetStep] = useState<"email" | "otp" | "password">("email");
-  const [resetEmail, setResetEmail] = useState(() => (initialResetMode && emailParam ? emailParam : ""));
-  const [resetDigits, setResetDigits] = useState<string[]>(["", "", "", "", "", ""]);
+  const [resetStep, setResetStep] = useState<"email" | "otp" | "password">(
+    "email"
+  );
+  const [resetEmail, setResetEmail] = useState(() =>
+    initialResetMode && emailParam ? emailParam : ""
+  );
+  const [resetDigits, setResetDigits] = useState<string[]>([
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+  ]);
   const [resetNewPassword, setResetNewPassword] = useState("");
   const [resetConfirmPassword, setResetConfirmPassword] = useState("");
   const [showResetNewPassword, setShowResetNewPassword] = useState(false);
-  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] =
+    useState(false);
   const [isResetPasswordFocused, setIsResetPasswordFocused] = useState(false);
   const [isResetLoading, setIsResetLoading] = useState(false);
   const [resetError, setResetError] = useState("");
@@ -88,14 +109,12 @@ function LoginFormContent() {
   const resetPasteTimersRef = useRef<NodeJS.Timeout[]>([]);
   const resetNewPasswordRef = useRef<HTMLInputElement>(null);
 
-  // Clean up paste animation timers on unmount
   useEffect(() => {
     return () => {
       resetPasteTimersRef.current.forEach(clearTimeout);
     };
   }, []);
 
-  // Auto-focus New Password input when transitioning into step 3
   useEffect(() => {
     if (isResetMode && resetStep === "password") {
       const timer = setTimeout(() => {
@@ -105,7 +124,6 @@ function LoginFormContent() {
     }
   }, [isResetMode, resetStep]);
 
-  // Resend cooldown timer for reset password
   useEffect(() => {
     if (resetCooldown <= 0) return;
     const interval = setInterval(() => {
@@ -137,9 +155,14 @@ function LoginFormContent() {
       const { error } = await supabase.auth.resetPasswordForEmail(clean);
       if (error) {
         if (error.message?.toLowerCase().includes("rate limit")) {
-          setResetError("Too many password reset requests. Please wait a moment before trying again.");
+          setResetError(
+            "Too many password reset requests. Please wait a moment before trying again."
+          );
         } else {
-          setResetError(error.message || "Failed to send verification code. Please check your email.");
+          setResetError(
+            error.message ||
+              "Failed to send verification code. Please check your email."
+          );
         }
         setIsResetLoading(false);
         return;
@@ -149,7 +172,11 @@ function LoginFormContent() {
       setResetCooldown(60);
       setResetSuccess(`Verification code dispatched to ${clean}`);
     } catch (err: unknown) {
-      setResetError(err instanceof Error ? err.message : "Failed to initiate password reset.");
+      setResetError(
+        err instanceof Error
+          ? err.message
+          : "Failed to initiate password reset."
+      );
     } finally {
       setIsResetLoading(false);
     }
@@ -173,15 +200,20 @@ function LoginFormContent() {
     setResetError("");
 
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
+      const { error } = await supabase.auth.verifyOtp({
         email: clean,
         token: code,
         type: "recovery",
       });
 
       if (error) {
-        if (error.message?.toLowerCase().includes("expired") || error.message?.toLowerCase().includes("invalid")) {
-          setResetError("The code is invalid or has expired. Please verify or request a fresh code.");
+        if (
+          error.message?.toLowerCase().includes("expired") ||
+          error.message?.toLowerCase().includes("invalid")
+        ) {
+          setResetError(
+            "The code is invalid or has expired. Please verify or request a fresh code."
+          );
         } else {
           setResetError(error.message || "Failed to verify code.");
         }
@@ -189,23 +221,16 @@ function LoginFormContent() {
         return;
       }
 
-      if (data.session) {
-        setIsResetVerified(true);
-        await new Promise((resolve) => setTimeout(resolve, 380));
-        setResetStep("password");
-        setIsResetVerified(false);
-        setResetSuccess("");
-        setResetError("");
-      } else {
-        setIsResetVerified(true);
-        await new Promise((resolve) => setTimeout(resolve, 380));
-        setResetStep("password");
-        setIsResetVerified(false);
-        setResetSuccess("");
-        setResetError("");
-      }
+      setIsResetVerified(true);
+      await new Promise((resolve) => setTimeout(resolve, 380));
+      setResetStep("password");
+      setIsResetVerified(false);
+      setResetSuccess("");
+      setResetError("");
     } catch (err: unknown) {
-      setResetError(err instanceof Error ? err.message : "Verification error occurred.");
+      setResetError(
+        err instanceof Error ? err.message : "Verification error occurred."
+      );
     } finally {
       setIsResetLoading(false);
     }
@@ -234,7 +259,9 @@ function LoginFormContent() {
       });
 
       if (error) {
-        setResetError(error.message || "Failed to update password. Please try again.");
+        setResetError(
+          error.message || "Failed to update password. Please try again."
+        );
         setIsResetLoading(false);
         return;
       }
@@ -249,7 +276,9 @@ function LoginFormContent() {
       setResetSuccessBanner(true);
       setTimeout(() => setResetSuccessBanner(false), 8000);
     } catch (err: unknown) {
-      setResetError(err instanceof Error ? err.message : "Failed to update password.");
+      setResetError(
+        err instanceof Error ? err.message : "Failed to update password."
+      );
     } finally {
       setIsResetLoading(false);
     }
@@ -267,11 +296,14 @@ function LoginFormContent() {
     }
 
     if (char && index === 5 && newDigits.every((d) => d.length === 1)) {
-      handleVerifyResetOtp(newDigits.join(""));
+      void handleVerifyResetOtp(newDigits.join(""));
     }
   };
 
-  const handleResetKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleResetKeyDown = (
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
     if (e.key === "Backspace" && !resetDigits[index] && index > 0) {
       resetDigitRefs.current[index - 1]?.focus();
     }
@@ -279,10 +311,12 @@ function LoginFormContent() {
 
   const handleResetPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    const pasted = e.clipboardData.getData("text").replace(/[^0-9]/g, "").slice(0, 6);
+    const pasted = e.clipboardData
+      .getData("text")
+      .replace(/[^0-9]/g, "")
+      .slice(0, 6);
     if (!pasted) return;
 
-    // Reset any ongoing paste animation
     resetPasteTimersRef.current.forEach(clearTimeout);
     resetPasteTimersRef.current = [];
 
@@ -301,7 +335,7 @@ function LoginFormContent() {
 
         if (i === pasted.length - 1 && pasted.length === 6) {
           const settleTimer = setTimeout(() => {
-            handleVerifyResetOtp(pasted);
+            void handleVerifyResetOtp(pasted);
           }, 180);
           resetPasteTimersRef.current.push(settleTimer);
         }
@@ -311,7 +345,6 @@ function LoginFormContent() {
     }
   };
 
-  // Redirect if already logged in and not just logged out
   useEffect(() => {
     const justLoggedOut = checkAndConsumeJustLoggedOut();
     if (justLoggedOut) return;
@@ -323,18 +356,20 @@ function LoginFormContent() {
 
   const isLockedOut = lockoutSeconds > 0;
 
-  // Sync lockout timer on mount, across tabs (storage), and on tab focus (visibilitychange)
   useEffect(() => {
     const syncLockoutFromStorage = () => {
       const remaining = getRemainingLockoutSeconds();
       setLockoutSeconds(remaining);
       if (remaining === 0) {
         setErrorMsg((prevMsg) =>
-          prevMsg.includes("temporarily locked") || prevMsg.includes("Too many failed login attempts")
+          prevMsg.includes("temporarily locked") ||
+          prevMsg.includes("Too many failed login attempts")
             ? ""
             : prevMsg
         );
-        setErrorKind((prevKind) => (prevKind === "rate-limited" ? null : prevKind));
+        setErrorKind((prevKind) =>
+          prevKind === "rate-limited" ? null : prevKind
+        );
       }
     };
 
@@ -359,7 +394,6 @@ function LoginFormContent() {
     };
   }, []);
 
-  // Real-time wall-clock countdown while locked out; resets timer and throttle state at 0
   useEffect(() => {
     if (!isLockedOut) return;
 
@@ -378,7 +412,10 @@ function LoginFormContent() {
     return () => clearInterval(interval);
   }, [isLockedOut]);
 
-  const setFormError = (message: string, kind: AuthErrorKind | null = "unknown") => {
+  const setFormError = (
+    message: string,
+    kind: AuthErrorKind | null = "unknown"
+  ) => {
     setErrorMsg(message);
     setErrorKind(kind);
   };
@@ -427,26 +464,32 @@ function LoginFormContent() {
     try {
       const res = await signIn(email, password, rememberMe);
       if (!res.success) {
-        if (res.kind === "email-not-confirmed" || res.error?.toLowerCase().includes("email not confirmed")) {
+        if (
+          res.kind === "email-not-confirmed" ||
+          res.error?.toLowerCase().includes("email not confirmed")
+        ) {
           const cleanEmail = email.trim().toLowerCase();
           setUnverifiedEmail(cleanEmail);
           clearFormError();
           try {
             await resendVerificationOtp(cleanEmail);
           } catch {}
-          router.push(`/verify-email?email=${encodeURIComponent(cleanEmail)}&prompt=existing`);
+          router.push(
+            `/verify-email?email=${encodeURIComponent(cleanEmail)}&prompt=existing`
+          );
           return;
-        } else {
-          setUnverifiedEmail(null);
-          setFormError(res.error || "Invalid email or password.", res.kind ?? "unknown");
-          const remaining = getRemainingLockoutSeconds();
-          if (remaining > 0) {
-            setLockoutSeconds(remaining);
-          }
+        }
+        setUnverifiedEmail(null);
+        setFormError(
+          res.error || "Invalid email or password.",
+          res.kind ?? "unknown"
+        );
+        const remaining = getRemainingLockoutSeconds();
+        if (remaining > 0) {
+          setLockoutSeconds(remaining);
         }
       } else {
         clearFormError();
-        // Full window navigation ensures all React context trees and in-memory caches are fresh for the authenticated user
         window.location.href = redirectUrl;
       }
     } catch (err: unknown) {
@@ -469,7 +512,10 @@ function LoginFormContent() {
     await attemptSignIn();
   };
 
-  const isOutageError = errorKind === "offline" || errorKind === "auth-down" || errorKind === "backend-down";
+  const isOutageError =
+    errorKind === "offline" ||
+    errorKind === "auth-down" ||
+    errorKind === "backend-down";
 
   const getErrorTitle = (): string => {
     switch (errorKind) {
@@ -491,145 +537,210 @@ function LoginFormContent() {
   const isFormLocked = lockoutSeconds > 0 || isSubmitting;
 
   return (
-    <div className="w-full max-w-md mx-auto space-y-6 animate-fade-in">
+    <div className="mx-auto w-full max-w-sm space-y-6">
       {!isResetMode ? (
         <>
-          {/* Sign In Header */}
-          <div className="space-y-2 text-left">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+          <div className="space-y-1.5 text-left">
+            <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">
               Welcome back
             </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground mt-1.5 leading-relaxed">
-              Sign in to manage Knowledge Bases, test RAG pipelines, and configure LLM connections.
+            <p className="text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+              Sign in to manage Knowledge Bases, test RAG pipelines, and
+              configure LLM connections.
             </p>
           </div>
 
-          {/* Info/Notice Banners */}
-          {deleted && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-destructive/10 text-destructive text-xs sm:text-sm">
-              <Trash2 className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>Your account and all associated data have been permanently deleted.</span>
+          {deleted ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
+            >
+              <Trash2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>
+                Your account and all associated data have been permanently
+                deleted.
+              </span>
             </div>
-          )}
+          ) : null}
 
-          {(reset || resetSuccessBanner) && !deleted && !verified && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm">
-              <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Password reset successfully. Please enter your new password to sign in.</span>
+          {(reset || resetSuccessBanner) && !deleted && !verified ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-green/25 bg-green-soft p-3 text-xs text-green"
+            >
+              <ShieldCheck
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                Password reset successfully. Please enter your new password to
+                sign in.
+              </span>
             </div>
-          )}
+          ) : null}
 
-          {verified && !deleted && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm">
-              <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Email verified successfully. Please enter your credentials to sign in.</span>
+          {verified && !deleted ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-green/25 bg-green-soft p-3 text-xs text-green"
+            >
+              <ShieldCheck
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                Email verified successfully. Please enter your credentials to
+                sign in.
+              </span>
             </div>
-          )}
+          ) : null}
 
-          {unverifiedEmail && !verified && (
-            <div className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs sm:text-sm">
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          {unverifiedEmail && !verified ? (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-lg border border-gold/25 bg-gold-soft p-3 text-xs text-gold"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle
+                  className="mt-0.5 size-4 shrink-0"
+                  aria-hidden="true"
+                />
                 <div>
                   <p className="font-semibold">Email verification required</p>
-                  <p className="text-muted-foreground mt-0.5">
-                    Your email has not been confirmed yet. Please enter the 6-digit code sent to your inbox.
+                  <p className="mt-0.5 text-foreground/80">
+                    Your email has not been confirmed yet. Enter the 6-digit
+                    code sent to your inbox.
                   </p>
                 </div>
               </div>
               <Link
                 href={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}`}
-                className="shrink-0 inline-flex items-center gap-1 font-semibold px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 transition-colors whitespace-nowrap"
+                className="inline-flex shrink-0 items-center rounded-md border border-gold/30 bg-background/70 px-2.5 py-1 font-medium whitespace-nowrap text-gold transition-colors hover:bg-background"
               >
                 Verify Now →
               </Link>
             </div>
-          )}
+          ) : null}
 
-          {registered && !unverifiedEmail && !verified && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm">
-              <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Account created successfully. Please enter your credentials to sign in.</span>
-            </div>
-          )}
-
-          {(logoutReason || urlReason === "expired" || urlReason === "session_timeout") && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs sm:text-sm">
-              <Clock className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          {registered && !unverifiedEmail && !verified ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-green/25 bg-green-soft p-3 text-xs text-green"
+            >
+              <ShieldCheck
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
               <span>
-                {logoutReason || "Your session key has expired (15-day maximum policy). Please sign in to renew your access."}
+                Account created successfully. Please enter your credentials to
+                sign in.
               </span>
             </div>
-          )}
+          ) : null}
 
-          {/* Brute force lockout banner */}
-          {lockoutSeconds > 0 && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-destructive/10 text-destructive text-sm">
-              <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+          {logoutReason ||
+          urlReason === "expired" ||
+          urlReason === "session_timeout" ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-gold/25 bg-gold-soft p-3 text-xs text-gold"
+            >
+              <Clock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>
+                {logoutReason ||
+                  "Your session key has expired (15-day maximum policy). Please sign in to renew your access."}
+              </span>
+            </div>
+          ) : null}
+
+          {lockoutSeconds > 0 ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
+            >
+              <Clock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <div>
-                <span className="font-semibold block">Authentication Throttled</span>
-                <span className="text-xs">
+                <span className="block font-semibold">
+                  Authentication Throttled
+                </span>
+                <span className="tabular-nums">
                   Multiple failed attempts detected. Cooldown remaining:{" "}
                   <strong>{lockoutSeconds}s</strong>.
                 </span>
               </div>
             </div>
-          )}
+          ) : null}
 
-          {/* General Error Banner */}
-          {errorMsg && lockoutSeconds === 0 && (
+          {errorMsg && lockoutSeconds === 0 ? (
             <div
               role="alert"
               className={
                 errorKind === "offline"
-                  ? "flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/10 text-amber-800 dark:text-amber-300 text-sm animate-shake"
-                  : isOutageError
-                    ? "flex items-start gap-3 p-3.5 rounded-xl bg-destructive/10 text-destructive text-sm animate-shake"
-                    : "flex items-start gap-3 p-3.5 rounded-xl bg-destructive/10 text-destructive text-sm animate-shake"
+                  ? "flex items-start gap-2.5 rounded-lg border border-gold/25 bg-gold-soft p-3 text-xs text-gold"
+                  : "flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
               }
             >
               {errorKind === "offline" ? (
-                <WifiOff className="w-4 h-4 mt-0.5 shrink-0" />
+                <WifiOff
+                  className="mt-0.5 size-4 shrink-0"
+                  aria-hidden="true"
+                />
               ) : isOutageError ? (
-                <ServerOff className="w-4 h-4 mt-0.5 shrink-0" />
+                <ServerOff
+                  className="mt-0.5 size-4 shrink-0"
+                  aria-hidden="true"
+                />
               ) : (
-                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                <AlertCircle
+                  className="mt-0.5 size-4 shrink-0"
+                  aria-hidden="true"
+                />
               )}
-              <div className="flex-1 min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="font-semibold leading-snug">{getErrorTitle()}</p>
-                <p className="leading-snug mt-0.5">{errorMsg}</p>
-                {isOutageError && (
+                <p className="mt-0.5 leading-snug">{errorMsg}</p>
+                {isOutageError ? (
                   <button
                     type="button"
                     onClick={handleRetry}
                     disabled={isSubmitting}
-                    className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-background/60 hover:bg-background transition-colors disabled:opacity-50 cursor-pointer"
+                    className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-background disabled:opacity-50"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSubmitting ? "animate-spin" : ""}`} />
-                    {isSubmitting ? "Retrying..." : "Retry connection"}
+                    <RefreshCw
+                      className={`size-3 ${isSubmitting ? "animate-spin" : ""}`}
+                      aria-hidden="true"
+                    />
+                    {isSubmitting ? "Retrying…" : "Retry connection"}
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
-          )}
+          ) : null}
 
-          {/* Production misconfiguration hint (Azure build without proper env) */}
-          {isMisconfigured && !errorMsg && lockoutSeconds === 0 && (
-            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs sm:text-sm">
-              <ServerOff className="w-4 h-4 mt-0.5 shrink-0" />
+          {isMisconfigured && !errorMsg && lockoutSeconds === 0 ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-gold/25 bg-gold-soft p-3 text-xs text-gold"
+            >
+              <ServerOff
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
               <span>
-                Sign-in service may be misconfigured for this environment. If sign-in fails, please contact support.
+                Sign-in service may be misconfigured for this environment. If
+                sign-in fails, please contact support.
               </span>
             </div>
-          )}
+          ) : null}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="email" className="text-xs font-medium text-foreground">
-                Email Address
-              </label>
+              <Label htmlFor="email">Email Address</Label>
               <div className="relative">
-                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <Mail
+                  className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
                 <Input
                   id="email"
                   name="email"
@@ -640,17 +751,36 @@ function LoginFormContent() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="pl-10 h-11 bg-background border-border focus-visible:ring-primary/30 focus-visible:border-primary rounded-xl text-sm"
+                  className="h-9 pl-9"
                 />
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="password" className="text-xs font-medium text-foreground">
-                Password
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="password">Password</Label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetEmail(email.trim());
+                    setResetStep("email");
+                    setResetError("");
+                    setResetSuccess("");
+                    setResetDigits(["", "", "", "", "", ""]);
+                    setResetNewPassword("");
+                    setResetConfirmPassword("");
+                    setIsResetMode(true);
+                  }}
+                  className="cursor-pointer rounded text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <div className="relative">
-                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                <Lock
+                  className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
                 <Input
                   id="password"
                   name="password"
@@ -660,85 +790,74 @@ function LoginFormContent() {
                   disabled={isFormLocked}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="pl-10 pr-10 h-11 bg-background border-border focus-visible:ring-primary/30 focus-visible:border-primary rounded-xl text-sm"
+                  placeholder="Enter your password"
+                  className="h-9 pr-9 pl-9"
                 />
                 <button
                   type="button"
                   disabled={isFormLocked}
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer"
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showPassword ? (
+                    <EyeOff className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="size-4" aria-hidden="true" />
+                  )}
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
+            <div className="flex items-center justify-between pt-0.5">
+              <label className="flex cursor-pointer items-center gap-2 select-none">
+                <Checkbox
                   checked={rememberMe}
                   disabled={isFormLocked}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="rounded border-border text-primary focus:ring-primary h-4 w-4 cursor-pointer"
+                  onCheckedChange={setRememberMe}
                 />
-                <span className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span>Keep me signed in</span>
-                  <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-sm">
+                  <span className="rounded border border-border bg-muted px-1 py-0.25 text-[10px] tabular-nums">
                     {SESSION_MAX_AGE_DAYS}d
                   </span>
                 </span>
               </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setResetEmail(email.trim());
-                  setResetStep("email");
-                  setResetError("");
-                  setResetSuccess("");
-                  setResetDigits(["", "", "", "", "", ""]);
-                  setResetNewPassword("");
-                  setResetConfirmPassword("");
-                  setIsResetMode(true);
-                }}
-                className="text-xs font-medium text-primary hover:underline underline-offset-4 cursor-pointer"
-              >
-                Forgot password?
-              </button>
             </div>
 
             <Button
               type="submit"
+              size="lg"
               disabled={isFormLocked}
-              className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer mt-2"
+              className="w-full"
             >
               {isSubmitting ? (
                 <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Verifying credentials &amp; session key...
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                  Verifying credentials…
                 </>
               ) : lockoutSeconds > 0 ? (
                 <>
-                  <Clock className="w-4 h-4 mr-2" />
-                  Locked ({lockoutSeconds}s)
+                  <Clock aria-hidden="true" />
+                  <span className="tabular-nums">
+                    Locked ({lockoutSeconds}s)
+                  </span>
                 </>
               ) : (
                 <>
                   Sign In to VectraForge
-                  <ArrowRight className="w-4 h-4 ml-2" />
+                  <ArrowRight aria-hidden="true" />
                 </>
               )}
             </Button>
           </form>
 
-          <div className="text-center pt-2">
+          <div className="border-t border-border pt-4 text-center">
             <p className="text-xs text-muted-foreground">
               Don&apos;t have an account yet?{" "}
               <Link
                 href="/signup"
-                className="font-semibold text-primary hover:underline underline-offset-4 cursor-pointer"
+                className="rounded font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 Create an account
               </Link>
@@ -747,8 +866,7 @@ function LoginFormContent() {
         </>
       ) : (
         <>
-          {/* In-Place Reset Password Header */}
-          <div className="space-y-2 text-left animate-in fade-in duration-200">
+          <div className="space-y-1.5 text-left">
             <button
               type="button"
               onClick={() => {
@@ -756,51 +874,63 @@ function LoginFormContent() {
                 setResetError("");
                 setResetSuccess("");
               }}
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer mb-1"
+              className="mb-1 inline-flex cursor-pointer items-center gap-1.5 rounded text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
               <span>Back to Sign In</span>
             </button>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+            <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">
               {resetStep === "email" && "Reset Password"}
               {resetStep === "otp" && "Enter Verification Code"}
               {resetStep === "password" && "Create New Password"}
             </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground mt-1.5 leading-relaxed">
-              {resetStep === "email" && "Enter your registered email address to receive a 6-digit recovery code."}
-              {resetStep === "otp" && `Enter the 6-digit verification code sent to ${resetEmail}.`}
-              {resetStep === "password" && "Enter a new secure password meeting institutional security policies."}
+            <p className="text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+              {resetStep === "email" &&
+                "Enter your registered email address to receive a 6-digit recovery code."}
+              {resetStep === "otp" &&
+                `Enter the 6-digit verification code sent to ${resetEmail}.`}
+              {resetStep === "password" &&
+                "Enter a new secure password meeting workspace security policies."}
             </p>
           </div>
 
-          {/* Reset Error Banner */}
-          {resetError && (
+          {resetError ? (
             <div
               role="alert"
-              className="flex items-start gap-2.5 p-3.5 rounded-xl bg-destructive/10 text-destructive text-xs sm:text-sm animate-shake"
+              className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
             >
-              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <AlertCircle
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
               <span className="leading-snug">{resetError}</span>
             </div>
-          )}
+          ) : null}
 
-          {/* Reset Success Banner */}
-          {resetSuccess && resetStep !== "password" && (
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm animate-fade-in">
-              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          {resetSuccess && resetStep !== "password" ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-lg border border-green/25 bg-green-soft p-3 text-xs text-green"
+            >
+              <CheckCircle2
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
               <span className="leading-snug">{resetSuccess}</span>
             </div>
-          )}
+          ) : null}
 
-          {/* In-Place Step 1: Email Form */}
-          {resetStep === "email" && (
-            <form onSubmit={handleSendResetOtp} className="space-y-4 animate-in fade-in duration-200">
+          {resetStep === "email" ? (
+            <form onSubmit={handleSendResetOtp} className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="reset-in-place-email" className="text-xs font-medium text-foreground">
+                <Label htmlFor="reset-in-place-email">
                   Registered Email Address
-                </label>
+                </Label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+                  <Mail
+                    className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
                   <Input
                     id="reset-in-place-email"
                     type="email"
@@ -809,30 +939,31 @@ function LoginFormContent() {
                     value={resetEmail}
                     onChange={(e) => setResetEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="pl-10 h-11 bg-background border-border focus-visible:ring-primary/30 focus-visible:border-primary rounded-xl text-sm"
+                    className="h-9 pl-9"
                   />
                 </div>
               </div>
 
               <Button
                 type="submit"
+                size="lg"
                 disabled={isResetLoading || !resetEmail.trim()}
-                className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer"
+                className="w-full"
               >
                 {isResetLoading ? (
                   <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Dispatching 6-Digit Code...
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                    Dispatching 6-Digit Code…
                   </>
                 ) : (
                   <>
                     Send Verification Code
-                    <ArrowRight className="w-4 h-4 ml-2" />
+                    <ArrowRight aria-hidden="true" />
                   </>
                 )}
               </Button>
 
-              <div className="text-center pt-2">
+              <div className="pt-1 text-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -840,21 +971,25 @@ function LoginFormContent() {
                     setResetError("");
                     setResetSuccess("");
                   }}
-                  className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer"
+                  className="cursor-pointer text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                 >
                   Cancel and return to sign in
                 </button>
               </div>
             </form>
-          )}
+          ) : null}
 
-          {/* In-Place Step 2: 6-Digit OTP Form */}
-          {resetStep === "otp" && (
-            <div className="space-y-5 animate-in fade-in duration-200">
-              <div className="flex justify-center gap-2 sm:gap-2.5" onPaste={handleResetPaste}>
+          {resetStep === "otp" ? (
+            <div className="space-y-4">
+              <div
+                className="flex justify-center gap-2"
+                onPaste={handleResetPaste}
+              >
                 {resetDigits.map((digit, idx) => (
                   <input
                     key={idx}
+                    id={`reset-otp-digit-${idx + 1}`}
+                    name={`reset_otp_digit_${idx + 1}`}
                     ref={(el) => {
                       resetDigitRefs.current[idx] = el;
                     }}
@@ -864,20 +999,23 @@ function LoginFormContent() {
                     maxLength={1}
                     value={digit}
                     disabled={isResetLoading || isResetVerified}
-                    onChange={(e) => handleResetDigitChange(idx, e.target.value)}
+                    aria-label={`Recovery code digit ${idx + 1} of 6`}
+                    onChange={(e) =>
+                      handleResetDigitChange(idx, e.target.value)
+                    }
                     onKeyDown={(e) => handleResetKeyDown(idx, e)}
-                    className={`w-11 h-13 sm:w-12 sm:h-14 text-center text-xl font-bold rounded-xl border transition-all duration-200 text-foreground transform ${
+                    className={`h-12 w-10 rounded-md border text-center text-lg font-semibold tabular-nums transition-[border-color,background-color,color] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:w-11 ${
                       isResetVerified
-                        ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 ring-2 ring-emerald-500/30 scale-105"
+                        ? "border-green bg-green-soft text-green"
                         : digit
-                          ? "border-primary bg-primary/5 ring-1 ring-primary/30 scale-[1.02]"
-                          : "border-border bg-muted/20 hover:border-border/80 scale-100"
-                    } focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none`}
+                          ? "border-primary bg-muted/50 text-foreground"
+                          : "border-input bg-background text-foreground"
+                    }`}
                   />
                 ))}
               </div>
 
-              <div className="flex items-center justify-between text-xs pt-1">
+              <div className="flex items-center justify-between text-xs">
                 <button
                   type="button"
                   onClick={() => {
@@ -885,22 +1023,26 @@ function LoginFormContent() {
                     setResetError("");
                     setResetSuccess("");
                   }}
-                  className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
                 >
                   Change email
                 </button>
 
                 <button
                   type="button"
-                  disabled={isResetLoading || isResetVerified || resetCooldown > 0}
-                  onClick={() => handleSendResetOtp()}
-                  className="text-primary hover:underline underline-offset-4 disabled:opacity-50 disabled:no-underline cursor-pointer"
+                  disabled={
+                    isResetLoading || isResetVerified || resetCooldown > 0
+                  }
+                  onClick={() => void handleSendResetOtp()}
+                  className="cursor-pointer text-primary underline-offset-4 hover:underline disabled:opacity-50 disabled:no-underline"
                 >
                   {resetCooldown > 0 ? (
-                    `Resend code in ${resetCooldown}s`
+                    <span className="tabular-nums">
+                      Resend code in {resetCooldown}s
+                    </span>
                   ) : (
-                    <span className="flex items-center gap-1">
-                      <RefreshCw className="w-3 h-3" />
+                    <span className="inline-flex items-center gap-1">
+                      <RefreshCw className="size-3" aria-hidden="true" />
                       Resend code
                     </span>
                   )}
@@ -909,24 +1051,29 @@ function LoginFormContent() {
 
               <Button
                 type="button"
-                onClick={() => handleVerifyResetOtp()}
-                disabled={isResetLoading || isResetVerified || resetDigits.some((d) => !d)}
-                className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer"
+                size="lg"
+                onClick={() => void handleVerifyResetOtp()}
+                disabled={
+                  isResetLoading ||
+                  isResetVerified ||
+                  resetDigits.some((d) => !d)
+                }
+                className="w-full"
               >
                 {isResetLoading || isResetVerified ? (
                   <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Verifying Code...
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                    Verifying Code…
                   </>
                 ) : (
                   <>
                     Verify Code
-                    <ArrowRight className="w-4 h-4 ml-2" />
+                    <ArrowRight aria-hidden="true" />
                   </>
                 )}
               </Button>
 
-              <div className="text-center pt-1">
+              <div className="pt-1 text-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -934,171 +1081,222 @@ function LoginFormContent() {
                     setResetError("");
                     setResetSuccess("");
                   }}
-                  className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer"
+                  className="cursor-pointer text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
                 >
                   Cancel and return to sign in
                 </button>
               </div>
             </div>
-          )}
+          ) : null}
 
-          {/* In-Place Step 3: New Password Form */}
-          {resetStep === "password" && (() => {
-            const isConfirmTyped = resetConfirmPassword.length > 0;
-            const isPasswordMatch = isConfirmTyped && resetNewPassword.length > 0 && resetNewPassword === resetConfirmPassword;
-            const isPasswordMismatch = isConfirmTyped && resetNewPassword !== resetConfirmPassword;
+          {resetStep === "password"
+            ? (() => {
+                const isConfirmTyped = resetConfirmPassword.length > 0;
+                const isPasswordMatch =
+                  isConfirmTyped &&
+                  resetNewPassword.length > 0 &&
+                  resetNewPassword === resetConfirmPassword;
+                const isPasswordMismatch =
+                  isConfirmTyped && resetNewPassword !== resetConfirmPassword;
 
-            return (
-              <form onSubmit={handleSaveNewPassword} autoComplete="off" className="space-y-4 animate-in fade-in slide-in-from-right-3 duration-300 ease-out">
-                {/* Decoy fields to intercept aggressive browser password autofill */}
-                <div
-                  className="sr-only opacity-0 absolute -top-[9999px] -left-[9999px] h-0 w-0 pointer-events-none"
-                  aria-hidden="true"
-                  tabIndex={-1}
-                >
-                  <input
-                    type="text"
-                    name="prevent_autofill_username"
-                    tabIndex={-1}
-                    autoComplete="username"
-                    defaultValue=""
-                  />
-                  <input
-                    type="password"
-                    name="prevent_autofill_password"
-                    tabIndex={-1}
-                    autoComplete="current-password"
-                    defaultValue=""
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="reset-in-place-new-password" className="text-xs font-medium text-foreground">
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                    <Input
-                      ref={resetNewPasswordRef}
-                      id="reset-in-place-new-password"
-                      name="reset_new_password"
-                      type={showResetNewPassword ? "text" : "password"}
-                      autoComplete="new-password"
-                      required
-                      disabled={isResetLoading}
-                      value={resetNewPassword}
-                      onChange={(e) => {
-                        setResetNewPassword(e.target.value);
-                        if (resetError) setResetError("");
-                      }}
-                      onFocus={() => setIsResetPasswordFocused(true)}
-                      onBlur={() => setIsResetPasswordFocused(false)}
-                      placeholder="Enter new strong password"
-                      className="pl-10 pr-10 h-11 bg-background border-border focus-visible:ring-primary/30 focus-visible:border-primary rounded-xl text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetNewPassword(!showResetNewPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer"
-                      aria-label={showResetNewPassword ? "Hide password" : "Show password"}
-                    >
-                      {showResetNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="reset-in-place-confirm-password" className="text-xs font-medium text-foreground">
-                      Confirm New Password
-                    </label>
-                    {isPasswordMatch && (
-                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1 animate-fade-in">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Passwords match
-                      </span>
-                    )}
-                    {isPasswordMismatch && (
-                      <span className="text-[11px] text-destructive font-medium flex items-center gap-1 animate-fade-in">
-                        <AlertCircle className="w-3 h-3" />
-                        Passwords do not match
-                      </span>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-                    <Input
-                      id="reset-in-place-confirm-password"
-                      name="reset_confirm_password"
-                      type={showResetConfirmPassword ? "text" : "password"}
-                      autoComplete="new-password"
-                      required
-                      disabled={isResetLoading}
-                      value={resetConfirmPassword}
-                      onChange={(e) => {
-                        setResetConfirmPassword(e.target.value);
-                        if (resetError) setResetError("");
-                      }}
-                      placeholder="Confirm your new password"
-                      className={`pl-10 pr-10 h-11 bg-background transition-colors rounded-xl text-sm ${
-                        isPasswordMatch
-                          ? "border-emerald-500/60 focus-visible:ring-emerald-500/30 focus-visible:border-emerald-500"
-                          : isPasswordMismatch
-                            ? "border-destructive/60 focus-visible:ring-destructive/30 focus-visible:border-destructive"
-                            : "border-border focus-visible:ring-primary/30 focus-visible:border-primary"
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetConfirmPassword(!showResetConfirmPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer"
-                      aria-label={showResetConfirmPassword ? "Hide password" : "Show password"}
-                    >
-                      {showResetConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <PasswordChecklist
-                  id="reset-password-checklist"
-                  password={resetNewPassword}
-                  visible={isResetPasswordFocused || resetNewPassword.length > 0}
-                />
-
-                <Button
-                  type="submit"
-                  disabled={isResetLoading || !resetNewPassword || !resetConfirmPassword || isPasswordMismatch}
-                  className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer mt-2"
-                >
-                  {isResetLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Updating Password...
-                    </>
-                  ) : (
-                    <>
-                      Save New Password &amp; Sign In
-                      <ArrowRight className="w-4 h-4 ml-2" />
-                    </>
-                  )}
-                </Button>
-
-                <div className="text-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsResetMode(false);
-                      setResetError("");
-                      setResetSuccess("");
-                    }}
-                    className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer"
+                return (
+                  <form
+                    onSubmit={handleSaveNewPassword}
+                    autoComplete="off"
+                    className="space-y-4"
                   >
-                    Cancel and return to sign in
-                  </button>
-                </div>
-              </form>
-            );
-          })()}
+                    <div
+                      className="pointer-events-none sr-only absolute -top-[9999px] -left-[9999px] h-0 w-0 opacity-0"
+                      aria-hidden="true"
+                      tabIndex={-1}
+                    >
+                      <input
+                        type="text"
+                        name="prevent_autofill_username"
+                        tabIndex={-1}
+                        autoComplete="username"
+                        defaultValue=""
+                      />
+                      <input
+                        type="password"
+                        name="prevent_autofill_password"
+                        tabIndex={-1}
+                        autoComplete="current-password"
+                        defaultValue=""
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="reset-in-place-new-password">
+                        New Password
+                      </Label>
+                      <div className="relative">
+                        <Lock
+                          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <Input
+                          ref={resetNewPasswordRef}
+                          id="reset-in-place-new-password"
+                          name="reset_new_password"
+                          type={showResetNewPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          required
+                          disabled={isResetLoading}
+                          value={resetNewPassword}
+                          onChange={(e) => {
+                            setResetNewPassword(e.target.value);
+                            if (resetError) setResetError("");
+                          }}
+                          onFocus={() => setIsResetPasswordFocused(true)}
+                          onBlur={() => setIsResetPasswordFocused(false)}
+                          placeholder="Enter new strong password"
+                          className="h-9 pr-9 pl-9"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowResetNewPassword(!showResetNewPassword)
+                          }
+                          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
+                          aria-label={
+                            showResetNewPassword
+                              ? "Hide password"
+                              : "Show password"
+                          }
+                        >
+                          {showResetNewPassword ? (
+                            <EyeOff className="size-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="size-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="reset-in-place-confirm-password">
+                          Confirm New Password
+                        </Label>
+                        {isPasswordMatch ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-green">
+                            <CheckCircle2
+                              className="size-3"
+                              aria-hidden="true"
+                            />
+                            Passwords match
+                          </span>
+                        ) : null}
+                        {isPasswordMismatch ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-destructive">
+                            <AlertCircle
+                              className="size-3"
+                              aria-hidden="true"
+                            />
+                            Passwords do not match
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="relative">
+                        <Lock
+                          className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <Input
+                          id="reset-in-place-confirm-password"
+                          name="reset_confirm_password"
+                          type={showResetConfirmPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          required
+                          disabled={isResetLoading}
+                          value={resetConfirmPassword}
+                          onChange={(e) => {
+                            setResetConfirmPassword(e.target.value);
+                            if (resetError) setResetError("");
+                          }}
+                          placeholder="Confirm your new password"
+                          aria-invalid={isPasswordMismatch}
+                          className={`h-9 pr-9 pl-9 ${
+                            isPasswordMatch
+                              ? "border-green/60 focus-visible:border-green"
+                              : isPasswordMismatch
+                                ? "border-destructive"
+                                : ""
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShowResetConfirmPassword(
+                              !showResetConfirmPassword
+                            )
+                          }
+                          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
+                          aria-label={
+                            showResetConfirmPassword
+                              ? "Hide password"
+                              : "Show password"
+                          }
+                        >
+                          {showResetConfirmPassword ? (
+                            <EyeOff className="size-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="size-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <PasswordChecklist
+                      id="reset-password-checklist"
+                      password={resetNewPassword}
+                      visible={
+                        isResetPasswordFocused || resetNewPassword.length > 0
+                      }
+                    />
+
+                    <Button
+                      type="submit"
+                      size="lg"
+                      disabled={
+                        isResetLoading ||
+                        !resetNewPassword ||
+                        !resetConfirmPassword ||
+                        isPasswordMismatch
+                      }
+                      className="w-full"
+                    >
+                      {isResetLoading ? (
+                        <>
+                          <Loader2 className="animate-spin" aria-hidden="true" />
+                          Updating Password…
+                        </>
+                      ) : (
+                        <>
+                          Save New Password &amp; Sign In
+                          <ArrowRight aria-hidden="true" />
+                        </>
+                      )}
+                    </Button>
+
+                    <div className="pt-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsResetMode(false);
+                          setResetError("");
+                          setResetSuccess("");
+                        }}
+                        className="cursor-pointer text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                      >
+                        Cancel and return to sign in
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()
+            : null}
         </>
       )}
     </div>
@@ -1109,8 +1307,11 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="w-full max-w-md mx-auto flex items-center justify-center p-12">
-          <Loader2 className="w-6 h-6 animate-spin text-primary" />
+        <div className="mx-auto flex w-full max-w-sm items-center justify-center p-12">
+          <Loader2
+            className="size-5 animate-spin text-primary"
+            aria-hidden="true"
+          />
         </div>
       }
     >

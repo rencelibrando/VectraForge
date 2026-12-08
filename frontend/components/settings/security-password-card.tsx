@@ -1,19 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
+import { Check, Eye, EyeOff, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { validatePassword } from "@/lib/password-policy";
 import { PasswordChecklist } from "@/components/auth/password-checklist";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { SectionRow, StatusBanner } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -21,10 +14,6 @@ interface SecurityPasswordCardProps {
   email: string;
 }
 
-/**
- * Security card for updating the authenticated user's password after
- * verifying the current credential.
- */
 export function SecurityPasswordCard({ email }: SecurityPasswordCardProps) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -102,165 +91,149 @@ export function SecurityPasswordCard({ email }: SecurityPasswordCardProps) {
   };
 
   return (
-    <Card className="bg-card border border-border rounded-2xl shadow-sm">
-      <CardHeader className="pb-4 border-b border-border/60">
-        <div className="flex items-center gap-2.5">
-          <KeyRound className="w-5 h-5 text-primary" aria-hidden="true" />
-          <CardTitle className="text-base font-semibold">Security &amp; Password</CardTitle>
+    <SectionRow
+      title="Security & Password"
+      description="Confirm your current password before setting a stronger credential."
+    >
+      <form onSubmit={handleUpdatePassword} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="settings-current-password">Current Password</Label>
+          <div className="relative">
+            <Input
+              id="settings-current-password"
+              type={showCurrentPassword ? "text" : "password"}
+              value={currentPassword}
+              onChange={(e) => {
+                setCurrentPassword(e.target.value);
+                if (passwordError) setPasswordError("");
+              }}
+              autoComplete="current-password"
+              placeholder="Enter current password"
+              className="pr-9"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCurrentPassword((prev) => !prev)}
+              aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {showCurrentPassword ? (
+                <EyeOff className="size-4" aria-hidden="true" />
+              ) : (
+                <Eye className="size-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
-        <CardDescription className="text-xs">
-          Confirm your current password before setting a stronger credential.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="pt-5">
-        <form onSubmit={handleUpdatePassword} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="settings-current-password" className="text-sm font-medium">
-              Current Password
-            </Label>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-new-password">New Password</Label>
             <div className="relative">
               <Input
-                id="settings-current-password"
-                type={showCurrentPassword ? "text" : "password"}
-                value={currentPassword}
+                id="settings-new-password"
+                type={showNewPassword ? "text" : "password"}
+                value={newPassword}
+                onFocus={() => setIsNewPasswordFocused(true)}
+                onBlur={() => setIsNewPasswordFocused(false)}
                 onChange={(e) => {
-                  setCurrentPassword(e.target.value);
+                  setNewPassword(e.target.value);
                   if (passwordError) setPasswordError("");
                 }}
-                autoComplete="current-password"
-                placeholder="Enter current password"
-                className="rounded-xl h-10 pr-10"
+                aria-describedby="settings-password-requirements"
+                autoComplete="new-password"
+                placeholder="Enter new password"
+                className="pr-9"
               />
               <button
                 type="button"
-                onClick={() => setShowCurrentPassword((prev) => !prev)}
-                aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
+                onClick={() => setShowNewPassword((prev) => !prev)}
+                aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {showCurrentPassword ? (
-                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                {showNewPassword ? (
+                  <EyeOff className="size-4" aria-hidden="true" />
                 ) : (
-                  <Eye className="h-4 w-4" aria-hidden="true" />
+                  <Eye className="size-4" aria-hidden="true" />
                 )}
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="settings-new-password" className="text-sm font-medium">
-                New Password
-              </Label>
-              <div className="relative">
-                <Input
-                  id="settings-new-password"
-                  type={showNewPassword ? "text" : "password"}
-                  value={newPassword}
-                  onFocus={() => setIsNewPasswordFocused(true)}
-                  onBlur={() => setIsNewPasswordFocused(false)}
-                  onChange={(e) => {
-                    setNewPassword(e.target.value);
-                    if (passwordError) setPasswordError("");
-                  }}
-                  aria-describedby="settings-password-requirements"
-                  autoComplete="new-password"
-                  placeholder="Enter new password"
-                  className="rounded-xl h-10 pr-10"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowNewPassword((prev) => !prev)}
-                  aria-label={showNewPassword ? "Hide new password" : "Show new password"}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
-                >
-                  {showNewPassword ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="settings-confirm-password" className="text-sm font-medium">
-                Confirm New Password
-              </Label>
-              <div className="relative">
-                <Input
-                  id="settings-confirm-password"
-                  type={showConfirmPassword ? "text" : "password"}
-                  value={confirmPassword}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    if (passwordError) setPasswordError("");
-                  }}
-                  autoComplete="new-password"
-                  placeholder="Confirm new password"
-                  className="rounded-xl h-10 pr-10"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword((prev) => !prev)}
-                  aria-label={
-                    showConfirmPassword ? "Hide confirm password" : "Show confirm password"
-                  }
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
-                >
-                  {showConfirmPassword ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <PasswordChecklist
-            id="settings-password-requirements"
-            password={newPassword}
-            visible={isNewPasswordFocused || newPassword.length > 0}
-          />
-
-          {passwordError && (
-            <StatusBanner variant="error">{passwordError}</StatusBanner>
-          )}
-
-          <div className="pt-1 flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              disabled={
-                passwordStatus === "saving" ||
-                !currentPassword ||
-                !newPassword ||
-                !confirmPassword
-              }
-              variant="outline"
-              className="rounded-xl px-5 cursor-pointer"
-            >
-              {passwordStatus === "saving" ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                  Updating…
-                </>
-              ) : (
-                "Update Password"
-              )}
-            </Button>
-
-            {passwordStatus === "saved" && (
-              <span
-                role="status"
-                className="text-xs font-medium text-green flex items-center gap-1"
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-confirm-password">Confirm New Password</Label>
+            <div className="relative">
+              <Input
+                id="settings-confirm-password"
+                type={showConfirmPassword ? "text" : "password"}
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (passwordError) setPasswordError("");
+                }}
+                autoComplete="new-password"
+                placeholder="Confirm new password"
+                className="pr-9"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                aria-label={
+                  showConfirmPassword ? "Hide confirm password" : "Show confirm password"
+                }
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Check className="w-4 h-4" aria-hidden="true" />
-                Password updated successfully.
-              </span>
-            )}
+                {showConfirmPassword ? (
+                  <EyeOff className="size-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="size-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
-        </form>
-      </CardContent>
-    </Card>
+        </div>
+
+        <PasswordChecklist
+          id="settings-password-requirements"
+          password={newPassword}
+          visible={isNewPasswordFocused || newPassword.length > 0}
+        />
+
+        {passwordError && <StatusBanner variant="error">{passwordError}</StatusBanner>}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            disabled={
+              passwordStatus === "saving" ||
+              !currentPassword ||
+              !newPassword ||
+              !confirmPassword
+            }
+          >
+            {passwordStatus === "saving" ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                Updating…
+              </>
+            ) : (
+              "Update Password"
+            )}
+          </Button>
+
+          {passwordStatus === "saved" && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-1 text-xs font-medium text-green"
+            >
+              <Check className="size-3.5" aria-hidden="true" />
+              Password updated successfully.
+            </span>
+          )}
+        </div>
+      </form>
+    </SectionRow>
   );
 }

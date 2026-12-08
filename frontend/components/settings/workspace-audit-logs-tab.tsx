@@ -7,21 +7,16 @@ import {
   Download,
   Loader2,
   RefreshCw,
-  ScrollText,
   Search,
 } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
@@ -108,9 +103,6 @@ function buildFilterParams({
   return qs;
 }
 
-/**
- * Append-only Workspace Audit Logs viewer with filtering, diff inspection, and CSV/JSON export.
- */
 export function WorkspaceAuditLogsTab() {
   const { token, session } = useAuth();
   const authToken = token || session?.access_token || getActiveAccessToken();
@@ -242,269 +234,242 @@ export function WorkspaceAuditLogsTab() {
 
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const hasFilters = Boolean(actionFilter || resourceFilter || actorFilter || fromDate || toDate);
 
   return (
     <div className="space-y-4">
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <CardTitle className="text-sm font-semibold flex items-center gap-2">
-              <ScrollText className="w-4 h-4 text-primary" aria-hidden="true" />
-              Workspace Audit Trail
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Immutable, secret-redacted governance events for documents, chunks, KBs, keys, and team
-              roles.
-            </CardDescription>
+      {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
+
+      <FilterToolbar>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <div className="w-44">
+            <SelectField
+              ariaLabel="Filter by audit action"
+              size="sm"
+              value={actionFilter}
+              onValueChange={(v) => {
+                setActionFilter(v);
+                setOffset(0);
+              }}
+              options={ACTION_OPTIONS}
+            />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
+          <div className="w-40">
+            <SelectField
+              ariaLabel="Filter by resource type"
               size="sm"
-              disabled={exporting !== null}
-              onClick={() => void handleExport("csv")}
-              className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
-            >
-              {exporting === "csv" ? (
-                <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" aria-hidden="true" />
-              ) : (
-                <Download className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-              )}
-              Export CSV
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={exporting !== null}
-              onClick={() => void handleExport("json")}
-              className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
-            >
-              {exporting === "json" ? (
-                <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" aria-hidden="true" />
-              ) : (
-                <Download className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-              )}
-              Export JSON
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={loading}
-              onClick={() => setRefreshTick((n) => n + 1)}
-              aria-label="Refresh audit logs"
-              className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-            </Button>
-          </div>
-        </CardHeader>
-
-        <CardContent className="space-y-4">
-          {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 rounded-xl border border-border/70 bg-muted/20 p-3">
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">Action</Label>
-              <SelectField
-                ariaLabel="Filter by audit action"
-                size="sm"
-                value={actionFilter}
-                onValueChange={(v) => {
-                  setActionFilter(v);
-                  setOffset(0);
-                }}
-                options={ACTION_OPTIONS}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">Resource Type</Label>
-              <SelectField
-                ariaLabel="Filter by resource type"
-                size="sm"
-                value={resourceFilter}
-                onValueChange={(v) => {
-                  setResourceFilter(v);
-                  setOffset(0);
-                }}
-                options={RESOURCE_TYPE_OPTIONS}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="audit-actor-filter" className="text-[11px] text-muted-foreground">
-                Actor Email / UUID
-              </Label>
-              <div className="relative">
-                <Search
-                  className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2"
-                  aria-hidden="true"
-                />
-                <Input
-                  id="audit-actor-filter"
-                  value={actorFilter}
-                  onChange={(e) => {
-                    setActorFilter(e.target.value);
-                    setOffset(0);
-                  }}
-                  placeholder="user@domain.com…"
-                  className="pl-8 h-9 rounded-xl text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="audit-from-date" className="text-[11px] text-muted-foreground">
-                From Date
-              </Label>
-              <Input
-                id="audit-from-date"
-                type="date"
-                value={fromDate}
-                onChange={(e) => {
-                  setFromDate(e.target.value);
-                  setOffset(0);
-                }}
-                className="h-9 rounded-xl text-xs"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="audit-to-date" className="text-[11px] text-muted-foreground">
-                To Date
-              </Label>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  id="audit-to-date"
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => {
-                    setToDate(e.target.value);
-                    setOffset(0);
-                  }}
-                  className="h-9 rounded-xl text-xs"
-                />
-                {(actionFilter || resourceFilter || actorFilter || fromDate || toDate) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleResetFilters}
-                    className="h-9 px-2 text-xs shrink-0 cursor-pointer"
-                  >
-                    Reset
-                  </Button>
-                )}
-              </div>
-            </div>
+              value={resourceFilter}
+              onValueChange={(v) => {
+                setResourceFilter(v);
+                setOffset(0);
+              }}
+              options={RESOURCE_TYPE_OPTIONS}
+            />
           </div>
 
-          {loading ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading workspace audit trail…
-            </div>
-          ) : entries.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
-              No audit log entries match the active filters.
-            </div>
-          ) : (
-            <div className="divide-y divide-border/70 border border-border/70 rounded-xl overflow-hidden">
-              {entries.map((entry) => (
-                <div key={entry.id} className="p-3.5 bg-card space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge
-                        variant="outline"
-                        className="font-mono text-[10px] bg-blue-soft text-blue-text border-blue-text/30"
-                      >
-                        {entry.action}
-                      </Badge>
-                      <Badge variant="secondary" className="text-[10px]">
-                        {entry.resource_type}
-                      </Badge>
-                      {entry.resource_id && (
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          #{entry.resource_id.slice(0, 8)}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-muted-foreground">
-                      {new Date(entry.created_at).toLocaleString()}
-                    </span>
-                  </div>
+          <div className="relative w-48">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Filter by actor email or UUID"
+              value={actorFilter}
+              onChange={(e) => {
+                setActorFilter(e.target.value);
+                setOffset(0);
+              }}
+              placeholder="Actor email / UUID…"
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
 
-                  <p className="text-xs font-medium text-foreground">{entry.summary}</p>
+          <Input
+            aria-label="From date"
+            type="date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setOffset(0);
+            }}
+            className="h-8 w-36 text-xs"
+          />
 
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                    <span>
-                      Actor:{" "}
-                      <span className="text-foreground">
-                        {entry.actor_email ||
-                          (entry.api_key_id
-                            ? `API Key ${entry.api_key_id.slice(0, 8)}`
-                            : entry.actor_type)}
-                      </span>
-                    </span>
-                    {entry.ip_address && <span>IP: {entry.ip_address}</span>}
-                    {entry.request_id && (
-                      <span className="font-mono">req:{entry.request_id.slice(0, 8)}</span>
-                    )}
-                  </div>
+          <Input
+            aria-label="To date"
+            type="date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setOffset(0);
+            }}
+            className="h-8 w-36 text-xs"
+          />
 
-                  {entry.diff_metadata && Object.keys(entry.diff_metadata).length > 0 && (
-                    <details className="text-[11px] text-muted-foreground pt-0.5">
-                      <summary className="cursor-pointer hover:text-foreground select-none">
-                        Event Details JSON
-                      </summary>
-                      <pre className="mt-1.5 rounded-lg bg-muted/40 border border-border/70 p-2.5 overflow-x-auto text-[11px] font-mono text-foreground">
-                        {JSON.stringify(entry.diff_metadata, null, 2)}
-                      </pre>
-                    </details>
-                  )}
-                </div>
-              ))}
-            </div>
+          {hasFilters && (
+            <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
+              Reset
+            </Button>
           )}
+        </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <p className="text-xs text-muted-foreground">
-              Page {currentPage} of {totalPages} ({total.toLocaleString()} total events)
-            </p>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exporting !== null}
+            onClick={() => void handleExport("csv")}
+          >
+            {exporting === "csv" ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="size-3.5" aria-hidden="true" />
+            )}
+            CSV
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exporting !== null}
+            onClick={() => void handleExport("json")}
+          >
+            {exporting === "json" ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="size-3.5" aria-hidden="true" />
+            )}
+            JSON
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            disabled={loading}
+            onClick={() => setRefreshTick((n) => n + 1)}
+            aria-label="Refresh audit logs"
+          >
+            <RefreshCw
+              className={`size-3.5 ${loading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </Button>
+        </div>
+      </FilterToolbar>
+
+      <DataTableShell
+        header={
+          <>
+            <span className="text-xs font-medium text-foreground">
+              Workspace Audit Trail
+            </span>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {total.toLocaleString()} {total === 1 ? "event" : "events"}
+            </span>
+          </>
+        }
+        loading={loading}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading workspace audit trail…
+          </div>
+        }
+        empty={!loading && entries.length === 0}
+        emptyState={
+          <p className="text-xs text-muted-foreground">
+            No audit log entries match the active filters.
+          </p>
+        }
+        footer={
+          <>
+            <span className="tabular-nums">
+              Page {currentPage} of {totalPages} ({total.toLocaleString()} total)
+            </span>
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 disabled={offset <= 0 || loading}
                 onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
               >
-                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
                 Prev
               </Button>
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 disabled={offset + PAGE_SIZE >= total || loading}
                 onClick={() => setOffset(offset + PAGE_SIZE)}
-                className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
               >
                 Next
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <ChevronRight className="size-3.5" aria-hidden="true" />
               </Button>
             </div>
-          </div>
-        </CardContent>
-      </Card>
+          </>
+        }
+      >
+        <div className="divide-y divide-border">
+          {entries.map((entry) => (
+            <div
+              key={entry.id}
+              className="space-y-1.5 px-4 py-3 transition-colors hover:bg-muted/25"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="info" className="font-mono text-[10px]">
+                    {entry.action}
+                  </Badge>
+                  <Badge variant="secondary" className="text-[10px]">
+                    {entry.resource_type}
+                  </Badge>
+                  {entry.resource_id && (
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      #{entry.resource_id.slice(0, 8)}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {new Date(entry.created_at).toLocaleString()}
+                </span>
+              </div>
+
+              <p className="text-xs font-medium text-foreground">{entry.summary}</p>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                <span>
+                  Actor:{" "}
+                  <span className="text-foreground">
+                    {entry.actor_email ||
+                      (entry.api_key_id
+                        ? `API Key ${entry.api_key_id.slice(0, 8)}`
+                        : entry.actor_type)}
+                  </span>
+                </span>
+                {entry.ip_address && <span className="font-mono">IP: {entry.ip_address}</span>}
+                {entry.request_id && (
+                  <span className="font-mono">req:{entry.request_id.slice(0, 8)}</span>
+                )}
+              </div>
+
+              {entry.diff_metadata && Object.keys(entry.diff_metadata).length > 0 && (
+                <details className="pt-0.5 text-[11px] text-muted-foreground">
+                  <summary className="cursor-pointer select-none hover:text-foreground">
+                    Event Details JSON
+                  </summary>
+                  <pre className="mt-1.5 overflow-x-auto rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[11px] text-foreground">
+                    {JSON.stringify(entry.diff_metadata, null, 2)}
+                  </pre>
+                </details>
+              )}
+            </div>
+          ))}
+        </div>
+      </DataTableShell>
     </div>
   );
 }

@@ -3,13 +3,23 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Menu, Settings, LogOut } from "lucide-react";
+import { LogOut, Menu, Settings } from "lucide-react";
 import { VectraForgeLogo } from "@/components/icons";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
-import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
+import {
+  HeaderWorkspaceSwitcher,
+  MobileWorkspaceSwitcher,
+} from "@/components/layout/workspace-switcher";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,7 +48,6 @@ export function Header() {
 
       setUserEmail(session.user.email || "");
 
-      // Instant hydration from client device cache
       const cached = getCachedProfile(userId);
       const metaAvatar =
         session.user.user_metadata?.avatar_url ||
@@ -62,7 +71,6 @@ export function Header() {
       const authToken = token || session.access_token;
       if (!authToken) return;
 
-      // Background SWR revalidation with fast direct route
       const primaryUrl = apiUrl("/api/profiles/me");
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3500);
@@ -88,7 +96,12 @@ export function Header() {
       if (res && res.ok) {
         const data = await res.json();
         if (data && data.id && data.id !== userId) {
-          console.warn("[Header] Cross-user profile response rejected:", data.id, "expected:", userId);
+          console.warn(
+            "[Header] Cross-user profile response rejected:",
+            data.id,
+            "expected:",
+            userId
+          );
           return;
         }
 
@@ -98,7 +111,8 @@ export function Header() {
 
         saveCachedProfile(userId, {
           id: userId,
-          full_name: data.full_name || session.user.user_metadata?.full_name || "User",
+          full_name:
+            data.full_name || session.user.user_metadata?.full_name || "User",
           avatar_url: resolvedAvatar,
           email: session.user.email,
         });
@@ -154,67 +168,109 @@ export function Header() {
     : "U";
 
   return (
-    <header className="h-14 2xl:h-16 border-b border-border bg-background text-foreground flex items-center justify-between px-3.5 sm:px-4 2xl:px-6 z-10 sticky top-0 backdrop-blur-md shrink-0">
-      <div className="flex items-center gap-2.5 sm:gap-3">
-        <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-          <SheetTrigger render={
-            <Button variant="ghost" size="icon" className="lg:hidden h-9 w-9 text-muted-foreground hover:text-foreground" />
-          }>
-            <Menu className="h-5 w-5" />
+    <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-background px-3 text-foreground sm:px-4">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+        <Sheet
+          open={mobileNavOpen}
+          onOpenChange={setMobileNavOpen}
+          side="left"
+        >
+          <SheetTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground lg:hidden"
+              />
+            }
+          >
+            <Menu className="size-4" aria-hidden="true" />
             <span className="sr-only">Toggle navigation menu</span>
           </SheetTrigger>
-          <SheetContent side="left" className="w-[85vw] sm:w-72 max-w-xs p-0 flex flex-col gap-0 overflow-hidden">
-            <div className="flex items-center gap-2.5 p-5 border-b border-border shrink-0">
-              <VectraForgeLogo size={22} className="text-primary shrink-0" />
-              <span className="font-bold text-lg tracking-wide">VectraForge</span>
+          <SheetContent
+            side="left"
+            className="flex w-[85vw] max-w-xs flex-col gap-0 overflow-hidden p-0 sm:w-72"
+          >
+            <SheetHeader className="sr-only">
+              <SheetTitle>Workspace Navigation</SheetTitle>
+              <SheetDescription>
+                Navigate between workspaces and platform modules.
+              </SheetDescription>
+            </SheetHeader>
+            <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+              <VectraForgeLogo size={20} className="shrink-0 text-primary" />
+              <span className="text-sm font-semibold tracking-tight text-foreground">
+                VectraForge
+              </span>
             </div>
-            <div className="px-3 pt-3 pb-2 border-b border-border/60 shrink-0">
-              <WorkspaceSwitcher compact onNavigate={() => setMobileNavOpen(false)} />
+            <div className="shrink-0 border-b border-border px-3 py-2.5">
+              <MobileWorkspaceSwitcher
+                onNavigate={() => setMobileNavOpen(false)}
+              />
             </div>
-            <SidebarNav className="flex-1 min-h-0" onNavigate={() => setMobileNavOpen(false)} />
+            <SidebarNav
+              className="min-h-0 flex-1"
+              onNavigate={() => setMobileNavOpen(false)}
+            />
           </SheetContent>
         </Sheet>
-        <Link href="/dashboard" className="font-bold text-base sm:text-lg tracking-wide flex items-center gap-2 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none rounded-md shrink-0">
-          <VectraForgeLogo size={22} className="text-primary shrink-0" />
+
+        <Link
+          href="/dashboard"
+          className="flex shrink-0 items-center gap-2 rounded-md text-sm font-semibold tracking-tight text-foreground transition-colors hover:text-foreground/90 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+        >
+          <VectraForgeLogo size={20} className="shrink-0 text-primary" />
           <span>VectraForge</span>
         </Link>
-        <div className="hidden sm:block w-px h-5 bg-border mx-0.5" />
-        <div className="hidden sm:block">
-          <WorkspaceSwitcher />
+
+        <div
+          className="mx-0.5 hidden h-4 w-px bg-border sm:block"
+          aria-hidden="true"
+        />
+        <div className="hidden min-w-0 sm:block">
+          <HeaderWorkspaceSwitcher />
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <ThemeToggle />
-        
-        <div className="w-px h-6 bg-border mx-1"></div>
+
+        <div className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
 
         <DropdownMenu>
-          <DropdownMenuTrigger className="relative h-9 w-9 rounded-full ml-1 outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-transform active:scale-95 cursor-pointer">
-            <Avatar className="h-9 w-9 border border-border shadow-xs">
-              <AvatarImage src={avatarUrl || undefined} alt={userName} className="object-cover" />
-              <AvatarFallback className="bg-primary/10 text-primary font-semibold text-xs">
+          <DropdownMenuTrigger
+            aria-label="Account menu"
+            className="relative flex size-8 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            <Avatar className="size-7.5 border border-border">
+              <AvatarImage
+                src={avatarUrl || undefined}
+                alt={userName}
+                className="object-cover"
+              />
+              <AvatarFallback className="bg-muted text-[11px] font-semibold text-foreground">
                 {initials}
               </AvatarFallback>
             </Avatar>
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-60 sm:w-64 max-w-[90vw] p-2" align="end">
-            <div className="px-2 py-2">
-              <p className="text-sm font-semibold leading-none text-foreground truncate">{userName}</p>
-              {userEmail && (
-                <p className="text-xs text-muted-foreground truncate mt-1">{userEmail}</p>
-              )}
+          <DropdownMenuContent className="w-60 max-w-[90vw]" align="end">
+            <div className="px-2 py-1.5">
+              <p className="truncate text-xs font-semibold text-foreground">
+                {userName}
+              </p>
+              {userEmail ? (
+                <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                  {userEmail}
+                </p>
+              ) : null}
             </div>
-            <DropdownMenuSeparator className="my-1" />
-            <DropdownMenuItem
-              onClick={() => router.push("/settings")}
-              className="cursor-pointer"
-            >
-              <Settings className="w-4 h-4 mr-2" />
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => router.push("/settings")}>
+              <Settings className="size-3.5" aria-hidden="true" />
               Profile &amp; Settings
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive focus:bg-destructive/10 cursor-pointer">
-              <LogOut className="w-4 h-4 mr-2" />
+            <DropdownMenuItem variant="destructive" onClick={handleLogout}>
+              <LogOut className="size-3.5" aria-hidden="true" />
               Log out
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -26,6 +26,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
+import { FilterToolbar } from "@/components/layout/structural-primitives";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
@@ -115,7 +116,9 @@ export function DashboardAnalyticsSection({
 }: DashboardAnalyticsSectionProps) {
   const router = useRouter();
   const isClient = useIsClient();
-  const [rightPanelTab, setRightPanelTab] = useState<"kbs" | "grounding">("kbs");
+  const [rightPanelTab, setRightPanelTab] = useState<"kbs" | "grounding">(
+    "kbs"
+  );
 
   const hasQueryVolume = useMemo(
     () =>
@@ -160,19 +163,21 @@ export function DashboardAnalyticsSection({
   );
 
   return (
-    <section aria-label="Workspace RAG Telemetry" className="space-y-4">
-      {/* Filter Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+    <section aria-label="Workspace RAG Telemetry" className="space-y-3.5">
+      <FilterToolbar>
         <div className="flex items-center gap-2">
-          <BarChart3 className="w-4 h-4 text-primary" />
-          <h2 className="text-sm sm:text-base font-semibold text-foreground">
-            Workspace RAG Telemetry
+          <BarChart3
+            className="size-4 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">
+            Workspace Telemetry
           </h2>
-          {data?.generated_at && (
-            <span className="hidden sm:inline text-[11px] text-muted-foreground">
+          {data?.generated_at ? (
+            <span className="hidden text-[11px] text-muted-foreground tabular-nums sm:inline">
               · Updated {new Date(data.generated_at).toLocaleTimeString()}
             </span>
-          )}
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -184,7 +189,10 @@ export function DashboardAnalyticsSection({
               onValueChange={onKbChange}
               options={[
                 { value: "all", label: "All Knowledge Bases" },
-                ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
+                ...knowledgeBases.map((kb) => ({
+                  value: kb.id,
+                  label: kb.name,
+                })),
               ]}
             />
           </div>
@@ -208,81 +216,109 @@ export function DashboardAnalyticsSection({
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="icon-sm"
             disabled={loading || refreshing}
             onClick={onRefresh}
-            className="h-8 px-2.5 rounded-xl text-xs cursor-pointer"
             aria-label="Refresh analytics"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
+              className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
+              aria-hidden="true"
             />
           </Button>
         </div>
-      </div>
+      </FilterToolbar>
 
-      {error && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive flex items-center justify-between gap-2">
+      {error ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-destructive/25 bg-destructive-soft px-3.5 py-2.5 text-xs text-destructive"
+        >
           <span className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             {error}
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onRefresh}
-            className="h-7 text-[11px] rounded-lg cursor-pointer"
-          >
+          <Button type="button" variant="outline" size="xs" onClick={onRefresh}>
             Retry
           </Button>
         </div>
-      )}
+      ) : null}
 
       {loading && !data ? (
         <AnalyticsSkeleton />
       ) : !data ? null : (
         <div className="space-y-4">
-          {/* Row 1: Query Volume Timeline (7 cols) + Ingestion Pipeline Health (5 cols) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <ChartCard
               className="xl:col-span-7"
               title="Query Volume Timeline"
               description="Playground vs. Developer API (/v1) retrieval & chat requests"
-              icon={<Activity className="w-4 h-4 text-primary" />}
+              icon={<Activity className="size-4" />}
               ariaLabel="Query volume timeline chart"
               headerRight={
-                <Badge variant="secondary" className="text-[10px] font-mono">
+                <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
                   {data.summary.total_queries.toLocaleString()} total
                 </Badge>
               }
             >
               {!hasQueryVolume ? (
                 <ChartEmptyState
-                  icon={<Activity className="w-7 h-7" />}
+                  icon={<Activity className="size-6" />}
                   title="No queries logged in this window"
                   description="Run a test query in RAG Playground or call POST /v1/kbs/:kbId/chat to populate live traffic trends."
                   actionLabel="Open Playground"
                   onAction={() => router.push("/playground")}
                 />
               ) : isClient ? (
-                <div className="h-[235px] w-full min-w-0">
+                <div className="h-[230px] w-full min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart
                       data={data.query_timeline}
                       margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
                     >
                       <defs>
-                        <linearGradient id="vfPlaygroundGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.35} />
-                          <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.02} />
+                        <linearGradient
+                          id="vfPlaygroundGrad"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="5%"
+                            stopColor="var(--chart-1)"
+                            stopOpacity={0.3}
+                          />
+                          <stop
+                            offset="95%"
+                            stopColor="var(--chart-1)"
+                            stopOpacity={0.02}
+                          />
                         </linearGradient>
-                        <linearGradient id="vfApiGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.35} />
-                          <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.02} />
+                        <linearGradient
+                          id="vfApiGrad"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="5%"
+                            stopColor="var(--chart-2)"
+                            stopOpacity={0.3}
+                          />
+                          <stop
+                            offset="95%"
+                            stopColor="var(--chart-2)"
+                            stopOpacity={0.02}
+                          />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.5} />
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="var(--border)"
+                        opacity={0.5}
+                      />
                       <XAxis
                         dataKey="label"
                         tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
@@ -353,14 +389,11 @@ export function DashboardAnalyticsSection({
               className="xl:col-span-5"
               title="Ingestion Pipeline Health"
               description="Document indexing status across ready, processing, and error stages"
-              icon={<FileCheck2 className="w-4 h-4 text-primary" />}
+              icon={<FileCheck2 className="size-4" />}
               ariaLabel="Ingestion pipeline health chart"
               headerRight={
                 data.ingestion_health.success_rate_percent !== null ? (
-                  <Badge
-                    variant="outline"
-                    className="text-[10px] border-green/30 bg-green-soft text-green"
-                  >
+                  <Badge variant="success" className="text-[10px] tabular-nums">
                     {data.ingestion_health.success_rate_percent}% success
                   </Badge>
                 ) : null
@@ -368,16 +401,16 @@ export function DashboardAnalyticsSection({
             >
               {data.summary.total_documents === 0 ? (
                 <ChartEmptyState
-                  icon={<FileCheck2 className="w-7 h-7" />}
+                  icon={<FileCheck2 className="size-6" />}
                   title="No documents ingested yet"
                   description="Upload PDF, DOCX, CSV, XLSX, PPTX, HTML, JSON, or Markdown files to track ingestion pipeline health."
                   actionLabel="Upload Documents"
                   onAction={() => router.push("/knowledge-bases")}
                 />
               ) : (
-                <div className="flex flex-col sm:flex-row items-center gap-4 flex-1">
-                  {isClient && (
-                    <div className="w-[155px] h-[155px] shrink-0">
+                <div className="flex flex-1 flex-col items-center gap-4 sm:flex-row">
+                  {isClient ? (
+                    <div className="size-[150px] shrink-0">
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
@@ -385,7 +418,7 @@ export function DashboardAnalyticsSection({
                             dataKey="count"
                             nameKey="label"
                             innerRadius={44}
-                            outerRadius={68}
+                            outerRadius={66}
                             paddingAngle={3}
                             strokeWidth={0}
                           >
@@ -399,13 +432,21 @@ export function DashboardAnalyticsSection({
                           <Tooltip
                             content={({ active, payload }) => {
                               if (!active || !payload?.length) return null;
-                              const st = payload[0].payload as IngestionStageMetric;
+                              const st = payload[0]
+                                .payload as IngestionStageMetric;
                               return (
                                 <AnalyticsTooltipBox
                                   title={st.label}
                                   rows={[
-                                    { label: "Documents", value: st.count, color: INGESTION_COLORS[st.key] },
-                                    { label: "Share", value: `${st.share_percent}%` },
+                                    {
+                                      label: "Documents",
+                                      value: st.count,
+                                      color: INGESTION_COLORS[st.key],
+                                    },
+                                    {
+                                      label: "Share",
+                                      value: `${st.share_percent}%`,
+                                    },
                                   ]}
                                 />
                               );
@@ -414,24 +455,26 @@ export function DashboardAnalyticsSection({
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
-                  )}
+                  ) : null}
 
-                  <div className="flex-1 w-full space-y-2.5 min-w-0">
+                  <div className="w-full min-w-0 flex-1 space-y-2.5">
                     {data.ingestion_health.stages.map((stage) => (
                       <div key={stage.key} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5 text-foreground font-medium">
+                          <span className="flex items-center gap-1.5 font-medium text-foreground">
                             <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: INGESTION_COLORS[stage.key] }}
+                              className="size-2 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: INGESTION_COLORS[stage.key],
+                              }}
                             />
                             {stage.label}
                           </span>
-                          <span className="tabular-nums text-muted-foreground font-mono text-[11px]">
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                             {stage.count} ({stage.share_percent}%)
                           </span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                           <div
                             className="h-full rounded-full transition-[width]"
                             style={{
@@ -448,18 +491,18 @@ export function DashboardAnalyticsSection({
             </ChartCard>
           </div>
 
-          {/* Row 2: Token Consumption by Model (6 cols) + Top KBs / Grounding Health (6 cols) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <ChartCard
               className="xl:col-span-6"
               title="Token Consumption by Provider / Model"
               description="Input vs. output token usage across embeddings, retrieval, and completions"
-              icon={<Cpu className="w-4 h-4 text-primary" />}
+              icon={<Cpu className="size-4" />}
               ariaLabel="Token consumption by model chart"
               headerRight={
-                <Badge variant="outline" className="text-[10px] font-mono">
+                <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
                   {formatCompactNumber(
-                    data.summary.total_input_tokens + data.summary.total_output_tokens
+                    data.summary.total_input_tokens +
+                      data.summary.total_output_tokens
                   )}{" "}
                   tok
                 </Badge>
@@ -467,19 +510,23 @@ export function DashboardAnalyticsSection({
             >
               {tokenChartData.length === 0 ? (
                 <ChartEmptyState
-                  icon={<Cpu className="w-7 h-7" />}
+                  icon={<Cpu className="size-6" />}
                   title="No token telemetry yet"
                   description="Token counts appear automatically as documents are embedded and Playground or /v1 queries execute."
                   compact
                 />
               ) : isClient ? (
-                <div className="h-[235px] w-full min-w-0">
+                <div className="h-[230px] w-full min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={tokenChartData}
                       margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.5} />
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke="var(--border)"
+                        opacity={0.5}
+                      />
                       <XAxis
                         dataKey="shortLabel"
                         tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
@@ -523,14 +570,14 @@ export function DashboardAnalyticsSection({
                       <Bar
                         dataKey="input_tokens"
                         fill="var(--chart-1)"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={28}
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={26}
                       />
                       <Bar
                         dataKey="output_tokens"
                         fill="var(--chart-3)"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={28}
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={26}
                       />
                     </BarChart>
                   </ResponsiveContainer>
@@ -554,9 +601,9 @@ export function DashboardAnalyticsSection({
               }
               icon={
                 rightPanelTab === "kbs" ? (
-                  <Database className="w-4 h-4 text-primary" />
+                  <Database className="size-4" />
                 ) : (
-                  <ShieldCheck className="w-4 h-4 text-primary" />
+                  <ShieldCheck className="size-4" />
                 )
               }
               ariaLabel="Top knowledge bases and grounding panel"
@@ -575,7 +622,7 @@ export function DashboardAnalyticsSection({
               {rightPanelTab === "kbs" ? (
                 topKbChartData.length === 0 ? (
                   <ChartEmptyState
-                    icon={<Database className="w-7 h-7" />}
+                    icon={<Database className="size-6" />}
                     title="No Knowledge Bases yet"
                     description="Create a Knowledge Base to compare query volume, latency, and indexed chunk footprints."
                     actionLabel="Create KB"
@@ -583,7 +630,7 @@ export function DashboardAnalyticsSection({
                     compact
                   />
                 ) : isClient ? (
-                  <div className="h-[235px] w-full min-w-0">
+                  <div className="h-[230px] w-full min-w-0">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart
                         data={topKbChartData}
@@ -599,7 +646,10 @@ export function DashboardAnalyticsSection({
                         <XAxis
                           type="number"
                           allowDecimals={false}
-                          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                          tick={{
+                            fontSize: 11,
+                            fill: "var(--muted-foreground)",
+                          }}
                           axisLine={false}
                           tickLine={false}
                         />
@@ -607,7 +657,10 @@ export function DashboardAnalyticsSection({
                           type="category"
                           dataKey="shortName"
                           width={115}
-                          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                          tick={{
+                            fontSize: 11,
+                            fill: "var(--muted-foreground)",
+                          }}
                           axisLine={false}
                           tickLine={false}
                         />
@@ -620,9 +673,19 @@ export function DashboardAnalyticsSection({
                                 title={item.name}
                                 subtitle={`${item.embedding_model_id} · ${item.embedding_dim}d`}
                                 rows={[
-                                  { label: "Queries", value: item.query_count.toLocaleString(), color: "var(--chart-1)" },
-                                  { label: "Active Chunks", value: item.chunk_count.toLocaleString() },
-                                  { label: "Documents", value: item.document_count.toLocaleString() },
+                                  {
+                                    label: "Queries",
+                                    value: item.query_count.toLocaleString(),
+                                    color: "var(--chart-1)",
+                                  },
+                                  {
+                                    label: "Active Chunks",
+                                    value: item.chunk_count.toLocaleString(),
+                                  },
+                                  {
+                                    label: "Documents",
+                                    value: item.document_count.toLocaleString(),
+                                  },
                                   {
                                     label: "Avg Latency",
                                     value:
@@ -638,8 +701,8 @@ export function DashboardAnalyticsSection({
                         <Bar
                           dataKey="metricValue"
                           fill="var(--chart-1)"
-                          radius={[0, 6, 6, 0]}
-                          maxBarSize={22}
+                          radius={[0, 4, 4, 0]}
+                          maxBarSize={20}
                         />
                       </BarChart>
                     </ResponsiveContainer>
@@ -647,7 +710,7 @@ export function DashboardAnalyticsSection({
                 ) : null
               ) : data.grounding_distribution.scored_count === 0 ? (
                 <ChartEmptyState
-                  icon={<ShieldCheck className="w-7 h-7" />}
+                  icon={<ShieldCheck className="size-6" />}
                   title="No NLI grounding scores recorded yet"
                   description={`Enable NLI Faithfulness Verification on any Knowledge Base (${data.summary.nli_enabled_kbs} currently enabled) to audit answer grounding bands here.`}
                   actionLabel="Configure KB Guardrails"
@@ -655,18 +718,21 @@ export function DashboardAnalyticsSection({
                   compact
                 />
               ) : (
-                <div className="space-y-3 flex-1 flex flex-col justify-center">
-                  <div className="flex items-center justify-between rounded-xl border border-border/70 bg-muted/25 px-3.5 py-2.5">
+                <div className="flex flex-1 flex-col justify-center space-y-4">
+                  <div className="flex items-center justify-between border-b border-border pb-3">
                     <div>
-                      <p className="text-[11px] text-muted-foreground">Average Faithfulness</p>
-                      <p className="text-lg font-bold text-foreground tabular-nums">
+                      <p className="text-[11px] text-muted-foreground">
+                        Average Faithfulness
+                      </p>
+                      <p className="text-xl font-semibold text-foreground tabular-nums">
                         {data.grounding_distribution.avg_score !== null
                           ? `${data.grounding_distribution.avg_score}%`
                           : "-"}
                       </p>
                     </div>
-                    <Badge variant="secondary" className="text-[11px]">
-                      {data.grounding_distribution.scored_count} audited responses
+                    <Badge variant="secondary" className="tabular-nums">
+                      {data.grounding_distribution.scored_count} audited
+                      responses
                     </Badge>
                   </div>
 
@@ -676,8 +742,10 @@ export function DashboardAnalyticsSection({
                         <div className="flex items-center justify-between text-xs">
                           <span className="flex items-center gap-1.5 font-medium text-foreground">
                             <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: GROUNDING_COLORS[band.key] }}
+                              className="size-2 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: GROUNDING_COLORS[band.key],
+                              }}
                             />
                             {band.label}
                           </span>
@@ -685,7 +753,7 @@ export function DashboardAnalyticsSection({
                             {band.count} ({band.share_percent}%)
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                           <div
                             className="h-full rounded-full transition-[width]"
                             style={{
@@ -702,53 +770,65 @@ export function DashboardAnalyticsSection({
             </ChartCard>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <ChartCard
               title="Semantic Cache Efficiency"
               description="Cached retrieval & chat answers served without re-running LLM inference"
-              icon={<Database className="w-4 h-4 text-primary" />}
+              icon={<Database className="size-4" />}
               ariaLabel="Semantic cache hit rate summary"
             >
-              <div className="space-y-3 flex-1 flex flex-col justify-center">
-                <div className="rounded-xl border border-border/70 bg-muted/25 px-3.5 py-3 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] text-muted-foreground">Cache Hit Rate</p>
-                    <p className="text-2xl font-bold text-foreground tabular-nums">
-                      {data.summary.cache_hit_rate !== null &&
-                      data.summary.cache_hit_rate !== undefined
-                        ? `${data.summary.cache_hit_rate}%`
-                        : "-"}
-                    </p>
+              <div className="flex flex-1 flex-col justify-between gap-4">
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Cache Hit Rate
+                      </p>
+                      <p className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                        {data.summary.cache_hit_rate !== null &&
+                        data.summary.cache_hit_rate !== undefined
+                          ? `${data.summary.cache_hit_rate}%`
+                          : "-"}
+                      </p>
+                    </div>
+                    <Badge variant="success" className="font-mono tabular-nums">
+                      {(data.summary.cache_hits ?? 0).toLocaleString()} hits
+                    </Badge>
                   </div>
-                  <Badge variant="outline" className="bg-green-soft text-green border-green/30 font-mono text-[11px]">
-                    {(data.summary.cache_hits ?? 0).toLocaleString()} hits
-                  </Badge>
+                  <p className="text-[11px] text-muted-foreground tabular-nums">
+                    Out of {data.summary.total_queries.toLocaleString()} total
+                    queries in the selected window.
+                  </p>
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Out of {data.summary.total_queries.toLocaleString()} total queries in the selected window.
-                </p>
-                <div className="pt-2 border-t border-border/70 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-muted-foreground">Document Freshness</span>
+
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-[11px]">
+                  <span className="text-muted-foreground">
+                    Document Freshness
+                  </span>
                   <div className="flex items-center gap-1.5">
                     <Badge
-                      variant="outline"
-                      className={
+                      variant={
                         (data.summary.expired_documents ?? 0) > 0
-                          ? "bg-destructive-soft text-destructive border-destructive/30 text-[10px]"
-                          : "text-[10px]"
+                          ? "destructive"
+                          : "outline"
                       }
+                      className="text-[10px] tabular-nums"
                     >
-                      {(data.summary.expired_documents ?? 0).toLocaleString()} expired
+                      {(data.summary.expired_documents ?? 0).toLocaleString()}{" "}
+                      expired
                     </Badge>
                     <Badge
-                      variant="outline"
-                      className={
+                      variant={
                         (data.summary.expiring_soon_documents ?? 0) > 0
-                          ? "bg-gold-soft text-gold border-gold/30 text-[10px]"
-                          : "text-[10px]"
+                          ? "warning"
+                          : "outline"
                       }
+                      className="text-[10px] tabular-nums"
                     >
-                      {(data.summary.expiring_soon_documents ?? 0).toLocaleString()} expiring soon
+                      {(
+                        data.summary.expiring_soon_documents ?? 0
+                      ).toLocaleString()}{" "}
+                      expiring soon
                     </Badge>
                   </div>
                 </div>
@@ -758,13 +838,14 @@ export function DashboardAnalyticsSection({
             <ChartCard
               title="Stage Latency Breakdown"
               description="Per-stage p50 and p95 latency across traced RAG executions"
-              icon={<BarChart3 className="w-4 h-4 text-primary" />}
+              icon={<BarChart3 className="size-4" />}
               ariaLabel="Pipeline stage latency breakdown"
               className="lg:col-span-2"
             >
-              {!data.stage_latency_breakdown || data.stage_latency_breakdown.length === 0 ? (
+              {!data.stage_latency_breakdown ||
+              data.stage_latency_breakdown.length === 0 ? (
                 <ChartEmptyState
-                  icon={<BarChart3 className="w-7 h-7" />}
+                  icon={<BarChart3 className="size-6" />}
                   title="No stage timings captured yet"
                   description="Run retrieval or chat queries to inspect stage-by-stage embed, search, rerank, and streaming latency percentiles."
                   actionLabel="Open Playground"
@@ -776,18 +857,26 @@ export function DashboardAnalyticsSection({
                   {data.stage_latency_breakdown.slice(0, 8).map((item) => {
                     const maxP95 = Math.max(
                       1,
-                      ...(data.stage_latency_breakdown || []).map((s) => s.p95_ms)
+                      ...(data.stage_latency_breakdown || []).map(
+                        (s) => s.p95_ms
+                      )
                     );
-                    const pct = Math.min(100, Math.max(4, Math.round((item.p95_ms / maxP95) * 100)));
+                    const pct = Math.min(
+                      100,
+                      Math.max(4, Math.round((item.p95_ms / maxP95) * 100))
+                    );
                     return (
                       <div key={item.stage} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-mono text-[11px] text-foreground">{item.stage}</span>
+                          <span className="font-mono text-[11px] text-foreground">
+                            {item.stage}
+                          </span>
                           <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                            p50 {item.p50_ms}ms &middot; p95 {item.p95_ms}ms ({item.sample_count} samples)
+                            p50 {item.p50_ms}ms · p95 {item.p95_ms}ms (
+                            {item.sample_count} samples)
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                           <div
                             className="h-full rounded-full bg-primary/80 transition-[width]"
                             style={{ width: `${pct}%` }}

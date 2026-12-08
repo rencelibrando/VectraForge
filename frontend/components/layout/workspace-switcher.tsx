@@ -42,13 +42,17 @@ const PLAN_LABELS: Record<PlanTier, string> = {
   enterprise: "Enterprise",
 };
 
-export function WorkspaceSwitcher({
-  compact = false,
-  onNavigate,
-}: {
-  compact?: boolean;
+interface WorkspaceSwitcherBaseProps {
+  triggerClassName?: string;
+  showPlanBadge?: boolean;
   onNavigate?: () => void;
-}) {
+}
+
+function WorkspaceSwitcherBase({
+  triggerClassName,
+  showPlanBadge = true,
+  onNavigate,
+}: WorkspaceSwitcherBaseProps) {
   const router = useRouter();
   const {
     workspaces,
@@ -81,7 +85,9 @@ export function WorkspaceSwitcher({
       await createWorkspace({
         name: trimmed,
         slug: newSlug.trim() || undefined,
-        settings: newCompany.trim() ? { company_name: newCompany.trim() } : undefined,
+        settings: newCompany.trim()
+          ? { company_name: newCompany.trim() }
+          : undefined,
       });
       setNewName("");
       setNewCompany("");
@@ -101,54 +107,53 @@ export function WorkspaceSwitcher({
       <DropdownMenu>
         <DropdownMenuTrigger
           className={cn(
-            "inline-flex items-center gap-2 rounded-xl border border-border bg-card/70 hover:bg-accent/50 px-2.5 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer",
-            compact ? "w-full justify-between" : "max-w-[220px] sm:max-w-[260px]"
+            "inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/40",
+            triggerClassName
           )}
           aria-label="Switch workspace"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Building2 className="h-3.5 w-3.5" />
-            </span>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs sm:text-sm font-medium text-foreground truncate">
-                {isLoading
-                  ? "Loading…"
-                  : activeWorkspace?.name || "Select Workspace"}
-              </span>
-              {activeWorkspace && !compact && (
-                <Badge
-                  variant="secondary"
-                  className="hidden md:inline-flex text-[10px] h-4 px-1.5 font-medium capitalize shrink-0"
-                >
-                  {PLAN_LABELS[activeWorkspace.plan_tier] || activeWorkspace.plan_tier}
-                </Badge>
-              )}
-            </div>
-          </div>
-          <ChevronsUpDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-foreground">
+            <Building2 className="size-3" aria-hidden="true" />
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {isLoading
+              ? "Loading…"
+              : activeWorkspace?.name || "Select Workspace"}
+          </span>
+          {activeWorkspace && showPlanBadge ? (
+            <Badge
+              variant="secondary"
+              className="hidden h-4 shrink-0 px-1.5 text-[10px] font-medium capitalize md:inline-flex"
+            >
+              {PLAN_LABELS[activeWorkspace.plan_tier] ||
+                activeWorkspace.plan_tier}
+            </Badge>
+          ) : null}
+          <ChevronsUpDown
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
         </DropdownMenuTrigger>
 
-        <DropdownMenuContent className="w-72 p-1.5" align="start">
+        <DropdownMenuContent className="w-72" align="start">
           <DropdownMenuGroup>
-            <DropdownMenuLabel className="px-2 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
+            <DropdownMenuLabel className="text-[11px] font-medium tracking-wide uppercase">
               Workspaces ({workspaces.length})
             </DropdownMenuLabel>
 
             {isLoading && workspaces.length === 0 ? (
-              <div className="px-2 py-3 text-xs text-muted-foreground flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <div className="flex items-center gap-2 px-2 py-2.5 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                 <span>Loading workspaces…</span>
               </div>
             ) : error && workspaces.length === 0 ? (
-              <div className="px-2 py-2 space-y-1.5">
+              <div className="space-y-1.5 px-2 py-2">
                 <p className="text-xs text-destructive">{error}</p>
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
+                  size="xs"
                   onClick={() => void refreshWorkspaces()}
-                  className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
                 >
                   Retry
                 </Button>
@@ -158,7 +163,7 @@ export function WorkspaceSwitcher({
                 No workspaces available yet.
               </p>
             ) : (
-              <div className="max-h-60 overflow-y-auto space-y-0.5">
+              <div className="max-h-60 overflow-y-auto">
                 {workspaces.map((ws) => {
                   const isSelected = ws.id === activeWorkspace?.id;
                   return (
@@ -169,30 +174,35 @@ export function WorkspaceSwitcher({
                         onNavigate?.();
                       }}
                       className={cn(
-                        "flex items-center justify-between gap-2 px-2 py-2 rounded-lg cursor-pointer",
-                        isSelected && "bg-accent/70 font-medium"
+                        "flex items-center justify-between gap-2 py-1.5",
+                        isSelected && "bg-muted font-medium"
                       )}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm text-foreground truncate">
+                          <span className="truncate text-[13px] text-foreground">
                             {ws.name}
                           </span>
                           <Badge
                             variant="outline"
-                            className="text-[10px] h-4 px-1.5 capitalize shrink-0"
+                            className="h-4 shrink-0 px-1.5 text-[10px] capitalize"
                           >
                             {ws.role || "member"}
                           </Badge>
                         </div>
-                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                           {ws.slug}
                           {typeof ws.member_count === "number"
                             ? ` · ${ws.member_count} ${ws.member_count === 1 ? "member" : "members"}`
                             : ""}
                         </p>
                       </div>
-                      {isSelected && <Check className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />}
+                      {isSelected ? (
+                        <Check
+                          className="size-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                     </DropdownMenuItem>
                   );
                 })}
@@ -200,16 +210,16 @@ export function WorkspaceSwitcher({
             )}
           </DropdownMenuGroup>
 
-          <DropdownMenuSeparator className="my-1.5" />
+          <DropdownMenuSeparator />
 
           <DropdownMenuItem
             onClick={() => {
               setCreateError(null);
               setIsCreateOpen(true);
             }}
-            className="cursor-pointer px-2 py-2 rounded-lg text-primary focus:text-primary font-medium"
+            className="font-medium text-primary"
           >
-            <Plus className="h-4 w-4 mr-1.5" aria-hidden="true" />
+            <Plus className="size-3.5" aria-hidden="true" />
             Create Workspace
           </DropdownMenuItem>
 
@@ -218,41 +228,27 @@ export function WorkspaceSwitcher({
               router.push("/workspace");
               onNavigate?.();
             }}
-            className="cursor-pointer px-2 py-2 rounded-lg"
           >
-            <Settings2 className="h-4 w-4 mr-1.5" aria-hidden="true" />
+            <Settings2 className="size-3.5" aria-hidden="true" />
             Workspace &amp; Team Settings
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                <Building2 className="h-4 w-4" />
-              </div>
-              <div>
-                <DialogTitle className="text-base font-semibold text-foreground">
-                  Create Workspace
-                </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                  Isolate knowledge bases, model credentials, API keys, and team access.
-                </DialogDescription>
-              </div>
-            </div>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create Workspace</DialogTitle>
+            <DialogDescription>
+              Isolate knowledge bases, model credentials, API keys, and team
+              access.
+            </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleCreateSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <DialogBody className="p-5 space-y-4">
+          <form onSubmit={handleCreateSubmit} className="space-y-4">
+            <DialogBody className="space-y-3.5">
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="create-ws-name"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Workspace Name
-                </Label>
+                <Label htmlFor="create-ws-name">Workspace Name</Label>
                 <Input
                   id="create-ws-name"
                   value={newName}
@@ -262,17 +258,15 @@ export function WorkspaceSwitcher({
                   minLength={2}
                   maxLength={80}
                   disabled={isSubmitting}
-                  className="rounded-xl h-10"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="create-ws-company"
-                  className="text-xs font-medium text-foreground"
-                >
+                <Label htmlFor="create-ws-company">
                   Company / Brand Name{" "}
-                  <span className="text-muted-foreground font-normal">(optional)</span>
+                  <span className="font-normal text-muted-foreground">
+                    (optional)
+                  </span>
                 </Label>
                 <Input
                   id="create-ws-company"
@@ -281,17 +275,15 @@ export function WorkspaceSwitcher({
                   placeholder="Used for {{company_name}} prompt variables"
                   maxLength={120}
                   disabled={isSubmitting}
-                  className="rounded-xl h-10"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <Label
-                  htmlFor="create-ws-slug"
-                  className="text-xs font-medium text-foreground"
-                >
+                <Label htmlFor="create-ws-slug">
                   URL Slug{" "}
-                  <span className="text-muted-foreground font-normal">(optional)</span>
+                  <span className="font-normal text-muted-foreground">
+                    (optional)
+                  </span>
                 </Label>
                 <Input
                   id="create-ws-slug"
@@ -300,42 +292,41 @@ export function WorkspaceSwitcher({
                   placeholder="auto-generated if left blank"
                   maxLength={63}
                   disabled={isSubmitting}
-                  className="rounded-xl h-10 font-mono text-xs"
+                  className="font-mono text-xs"
                 />
               </div>
 
-              {createError && (
-                <p role="alert" className="text-xs font-medium text-destructive">
+              {createError ? (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-destructive"
+                >
                   {createError}
                 </p>
-              )}
+              ) : null}
             </DialogBody>
 
-            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+            <DialogFooter>
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
+                variant="outline"
                 onClick={() => setIsCreateOpen(false)}
                 disabled={isSubmitting}
-                className="rounded-xl cursor-pointer"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                size="sm"
                 disabled={isSubmitting || newName.trim().length < 2}
-                className="rounded-xl cursor-pointer"
               >
                 {isSubmitting ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                    <Loader2 className="animate-spin" aria-hidden="true" />
                     Creating…
                   </>
                 ) : (
                   <>
-                    <Plus className="h-3.5 w-3.5 mr-1.5" />
+                    <Plus aria-hidden="true" />
                     Create Workspace
                   </>
                 )}
@@ -345,5 +336,47 @@ export function WorkspaceSwitcher({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+export function HeaderWorkspaceSwitcher({
+  onNavigate,
+}: {
+  onNavigate?: () => void;
+}) {
+  return (
+    <WorkspaceSwitcherBase
+      triggerClassName="max-w-[240px]"
+      showPlanBadge
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+export function MobileWorkspaceSwitcher({
+  onNavigate,
+}: {
+  onNavigate?: () => void;
+}) {
+  return (
+    <WorkspaceSwitcherBase
+      triggerClassName="w-full justify-between"
+      showPlanBadge={false}
+      onNavigate={onNavigate}
+    />
+  );
+}
+
+export function WorkspaceSwitcher({
+  compact = false,
+  onNavigate,
+}: {
+  compact?: boolean;
+  onNavigate?: () => void;
+}) {
+  return compact ? (
+    <MobileWorkspaceSwitcher onNavigate={onNavigate} />
+  ) : (
+    <HeaderWorkspaceSwitcher onNavigate={onNavigate} />
   );
 }

@@ -1,19 +1,15 @@
 "use client";
 
 import React, { useEffect } from "react";
-import { useRouter, usePathname } from "next/navigation";
-import { useAuth } from "@/context/auth-context";
+import { usePathname, useRouter } from "next/navigation";
 import { Loader2, ShieldCheck } from "lucide-react";
+import { useAuth } from "@/context/auth-context";
 import { VectraForgeLogo } from "@/components/icons";
 
 interface AuthGuardProps {
   children: React.ReactNode;
 }
 
-/**
- * Enforces route protection across all dashboard & workspace pages.
- * Redirects unauthenticated or expired browser sessions to /login immediately.
- */
 export function AuthGuard({ children }: AuthGuardProps) {
   const { isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
@@ -21,26 +17,29 @@ export function AuthGuard({ children }: AuthGuardProps) {
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      const redirectUrl = pathname ? `?redirect=${encodeURIComponent(pathname)}` : "";
+      const redirectUrl = pathname
+        ? `?redirect=${encodeURIComponent(pathname)}`
+        : "";
       router.replace(`/login${redirectUrl}`);
     }
   }, [isLoading, isAuthenticated, router, pathname]);
 
   if (isLoading) {
     return (
-      <div className="min-h-screen w-full flex flex-col items-center justify-center bg-background text-foreground animate-fade-in">
-        <div className="flex flex-col items-center space-y-4 text-center max-w-sm px-6">
-          <div className="relative">
-            <div className="w-14 h-14 rounded-2xl bg-primary/10 border border-primary/30 flex items-center justify-center shadow-md">
-              <VectraForgeLogo size={28} className="text-primary animate-pulse" />
-            </div>
-            <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-background border border-border flex items-center justify-center shadow-xs">
-              <ShieldCheck className="w-3.5 h-3.5 text-green" aria-hidden="true" />
-            </div>
+      <div className="flex min-h-screen w-full flex-col items-center justify-center bg-background text-foreground">
+        <div className="flex max-w-sm flex-col items-center gap-3 px-6 text-center">
+          <div className="relative flex size-12 items-center justify-center rounded-lg border border-border bg-card">
+            <VectraForgeLogo size={24} className="text-primary" />
+            <span className="absolute -right-1 -bottom-1 flex size-4.5 items-center justify-center rounded-full border border-border bg-background">
+              <ShieldCheck
+                className="size-3 text-green"
+                aria-hidden="true"
+              />
+            </span>
           </div>
 
-          <div className="space-y-1.5">
-            <h2 className="text-base font-semibold tracking-tight text-foreground">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">
               VectraForge Security Gate
             </h2>
             <p className="text-xs text-muted-foreground">
@@ -48,9 +47,12 @@ export function AuthGuard({ children }: AuthGuardProps) {
             </p>
           </div>
 
-          <div className="flex items-center gap-2 pt-2 text-xs font-medium text-primary">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            <span>Securing workspace</span>
+          <div className="flex items-center gap-1.5 pt-1 text-xs font-medium text-muted-foreground">
+            <Loader2
+              className="size-3.5 animate-spin text-primary"
+              aria-hidden="true"
+            />
+            <span>Securing workspace…</span>
           </div>
         </div>
       </div>
@@ -58,7 +60,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   }
 
   if (!isAuthenticated) {
-    return null; // Will redirect via useEffect
+    return null;
   }
 
   return <>{children}</>;

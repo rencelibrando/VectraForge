@@ -1,20 +1,13 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, Check, Loader2, Trash2, User } from "lucide-react";
+import { Camera, Check, Loader2, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { apiUrl } from "@/lib/config";
 import { getCachedProfile, saveCachedProfile } from "@/lib/auth-storage";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { SectionRow, StatusBanner } from "@/components/layout/page-shell";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   Dialog,
   DialogBody,
@@ -30,10 +23,6 @@ interface ProfileInfoCardProps {
   onEmailResolved?: (email: string) => void;
 }
 
-/**
- * Profile Information card with avatar upload/removal, zoom preview, and
- * full name management.
- */
 export function ProfileInfoCard({ onEmailResolved }: ProfileInfoCardProps) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -395,180 +384,161 @@ export function ProfileInfoCard({ onEmailResolved }: ProfileInfoCardProps) {
       : "U";
 
   return (
-    <Card className="bg-card border border-border rounded-2xl shadow-sm">
-      <CardHeader className="pb-4 border-b border-border/60">
-        <div className="flex items-center gap-2.5">
-          <User className="w-5 h-5 text-primary" aria-hidden="true" />
-          <CardTitle className="text-base font-semibold">Profile Information</CardTitle>
+    <SectionRow
+      title="Profile Information"
+      description="Update your display photo, account name, and workspace identity details."
+    >
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+        <div className="relative shrink-0 self-start">
+          <button
+            type="button"
+            onClick={() => avatarUrl && setIsPhotoModalOpen(true)}
+            aria-label={avatarUrl ? "Preview profile photo" : "User avatar"}
+            className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+            disabled={!avatarUrl}
+          >
+            <Avatar className="size-16 border border-border">
+              <AvatarImage src={avatarUrl || undefined} alt={name || "User"} />
+              <AvatarFallback className="bg-muted text-base font-semibold text-foreground">
+                {initials}
+              </AvatarFallback>
+            </Avatar>
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isUploadingAvatar}
+            aria-label="Upload new profile photo"
+            className="absolute -bottom-0.5 -right-0.5 flex size-6 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-primary text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+          >
+            {isUploadingAvatar ? (
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Camera className="size-3" aria-hidden="true" />
+            )}
+          </button>
         </div>
-        <CardDescription className="text-xs">
-          Update your display photo, account name, and workspace identity details.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="pt-6 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-5">
-          <div className="relative group shrink-0">
-            <button
+
+        <div className="min-w-0 flex-1 space-y-2">
+          <div>
+            <p className="text-[13px] font-medium text-foreground">Profile Photo</p>
+            <p className="text-xs text-muted-foreground">
+              JPG, PNG, WebP, or GIF up to 5MB. Shown across workspace member lists.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
-              onClick={() => avatarUrl && setIsPhotoModalOpen(true)}
-              aria-label={avatarUrl ? "Preview profile photo" : "User avatar"}
-              className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-              disabled={!avatarUrl}
-            >
-              <Avatar className="h-20 w-20 border-2 border-border shadow-xs">
-                <AvatarImage src={avatarUrl || undefined} alt={name || "User"} />
-                <AvatarFallback className="text-xl font-bold bg-primary/10 text-primary">
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-            </button>
-            <button
-              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploadingAvatar}
-              aria-label="Upload new profile photo"
-              className="absolute bottom-0 right-0 h-7 w-7 rounded-full bg-primary text-primary-foreground shadow-sm flex items-center justify-center hover:bg-primary/90 transition-colors border-2 border-background cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {isUploadingAvatar ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-
-          <div className="space-y-2 flex-1 min-w-0">
-            <div>
-              <h3 className="text-sm font-medium text-foreground">Profile Photo</h3>
-              <p className="text-xs text-muted-foreground">
-                JPG, PNG, WebP, or GIF up to 5MB. Shown across workspace member lists.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+              {isUploadingAvatar ? "Uploading…" : avatarUrl ? "Change Photo" : "Upload Photo"}
+            </Button>
+            {avatarUrl && (
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={handleRemoveAvatar}
                 disabled={isUploadingAvatar}
-                className="rounded-xl text-xs h-8 cursor-pointer"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                {isUploadingAvatar ? "Uploading…" : avatarUrl ? "Change Photo" : "Upload Photo"}
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                Remove
               </Button>
-              {avatarUrl && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleRemoveAvatar}
-                  disabled={isUploadingAvatar}
-                  className="rounded-xl text-xs h-8 text-destructive hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-                  Remove
-                </Button>
-              )}
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleAvatarUpload}
-              className="hidden"
-              aria-label="Select profile image file"
-            />
-            {avatarFeedback && (
-              <StatusBanner variant={avatarFeedback.type === "success" ? "success" : "error"}>
-                {avatarFeedback.message}
-              </StatusBanner>
             )}
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleAvatarUpload}
+            className="hidden"
+            aria-label="Select profile image file"
+          />
+          {avatarFeedback && (
+            <StatusBanner variant={avatarFeedback.type === "success" ? "success" : "error"}>
+              {avatarFeedback.message}
+            </StatusBanner>
+          )}
+        </div>
+      </div>
+
+      <Dialog open={isPhotoModalOpen} onOpenChange={setIsPhotoModalOpen}>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-sm">
+          <DialogHeader className="border-b border-border px-5 py-4">
+            <DialogTitle>Profile Photo</DialogTitle>
+            <DialogDescription>
+              Full-resolution preview of your current avatar.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="flex items-center justify-center p-6">
+            <Avatar className="size-56 border border-border">
+              <AvatarImage src={avatarUrl || undefined} alt={name || "Profile Photo"} />
+              <AvatarFallback className="bg-muted text-4xl font-semibold text-foreground">
+                {initials}
+              </AvatarFallback>
+            </Avatar>
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
+
+      <form onSubmit={handleSaveProfile} className="space-y-4 pt-1">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-full-name">Full Name</Label>
+            <Input
+              id="settings-full-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              autoComplete="name"
+              placeholder="Enter your name"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="settings-email">Account Email</Label>
+            <Input
+              id="settings-email"
+              type="email"
+              value={email}
+              disabled
+              spellCheck={false}
+              placeholder="email@example.com"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Managed through authentication credentials.
+            </p>
           </div>
         </div>
 
-        <Dialog open={isPhotoModalOpen} onOpenChange={setIsPhotoModalOpen}>
-          <DialogContent className="sm:max-w-sm p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-            <DialogHeader className="p-5 pb-3 border-b border-border/60">
-              <DialogTitle className="text-base font-semibold">Profile Photo</DialogTitle>
-              <DialogDescription className="text-xs">
-                Full-resolution preview of your current avatar.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogBody className="p-6 flex items-center justify-center">
-              <Avatar className="h-56 w-56 border border-border shadow-md">
-                <AvatarImage src={avatarUrl || undefined} alt={name || "Profile Photo"} />
-                <AvatarFallback className="text-4xl font-bold bg-primary/10 text-primary">
-                  {initials}
-                </AvatarFallback>
-              </Avatar>
-            </DialogBody>
-          </DialogContent>
-        </Dialog>
+        {saveError && <StatusBanner variant="error">{saveError}</StatusBanner>}
 
-        <form onSubmit={handleSaveProfile} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="settings-full-name" className="text-sm font-medium">
-                Full Name
-              </Label>
-              <Input
-                id="settings-full-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                autoComplete="name"
-                placeholder="Enter your name"
-                className="rounded-xl h-10"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="settings-email" className="text-sm font-medium">
-                Account Email
-              </Label>
-              <Input
-                id="settings-email"
-                type="email"
-                value={email}
-                disabled
-                spellCheck={false}
-                placeholder="email@example.com"
-                className="rounded-xl h-10"
-              />
-              <p className="text-[11px] text-muted-foreground">
-                Managed through authentication credentials.
-              </p>
-            </div>
-          </div>
-
-          {saveError && <StatusBanner variant="error">{saveError}</StatusBanner>}
-
-          <div className="pt-1 flex flex-wrap items-center gap-3">
-            <Button
-              type="submit"
-              disabled={saveStatus === "saving"}
-              className="rounded-xl px-5 cursor-pointer"
-            >
-              {saveStatus === "saving" ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                  Saving…
-                </>
-              ) : (
-                "Save Profile"
-              )}
-            </Button>
-
-            {saveStatus === "saved" && (
-              <span
-                role="status"
-                className="text-xs font-medium text-green flex items-center gap-1"
-              >
-                <Check className="w-4 h-4" aria-hidden="true" />
-                Profile updated successfully.
-              </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" size="sm" disabled={saveStatus === "saving"}>
+            {saveStatus === "saving" ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                Saving…
+              </>
+            ) : (
+              "Save Profile"
             )}
-          </div>
-        </form>
-      </CardContent>
-    </Card>
+          </Button>
+
+          {saveStatus === "saved" && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-1 text-xs font-medium text-green"
+            >
+              <Check className="size-3.5" aria-hidden="true" />
+              Profile updated successfully.
+            </span>
+          )}
+        </div>
+      </form>
+    </SectionRow>
   );
 }

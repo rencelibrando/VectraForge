@@ -14,9 +14,19 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
+import { DataTableShell, FilterToolbar } from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogBody,
@@ -64,16 +74,18 @@ interface FreshnessTriageTabProps {
   ) => Promise<boolean>;
 }
 
-function freshnessPillClass(tone: "ok" | "warn" | "danger" | "muted"): string {
+function freshnessVariant(
+  tone: "ok" | "warn" | "danger" | "muted"
+): "success" | "warning" | "destructive" | "secondary" {
   switch (tone) {
     case "ok":
-      return "bg-green-soft text-green border-green/30";
+      return "success";
     case "warn":
-      return "bg-gold-soft text-primary border-primary/30";
+      return "warning";
     case "danger":
-      return "bg-destructive/10 text-destructive border-destructive/30";
+      return "destructive";
     case "muted":
-      return "bg-muted text-muted-foreground border-border";
+      return "secondary";
   }
 }
 
@@ -158,25 +170,26 @@ export function FreshnessTriageTab({
 
   return (
     <div className="space-y-4">
-      <Card className="border-border bg-card">
-        <CardContent className="p-4 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <div className="relative lg:col-span-2">
-              <Search
-                className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <Input
-                value={search}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search filename, Knowledge Base, or error message..."
-                aria-label="Search workspace documents"
-                className="pl-9 rounded-xl"
-              />
-            </div>
+      <FilterToolbar className="items-stretch">
+        <div className="relative min-w-[220px] flex-1">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search filename, Knowledge Base, or error message…"
+            aria-label="Search workspace documents"
+            className="bg-card pl-8"
+          />
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-40">
             <SelectField
               ariaLabel="Filter by triage bucket"
+              size="sm"
               value={triage}
               onValueChange={onTriageChange}
               options={[
@@ -189,9 +202,12 @@ export function FreshnessTriageTab({
                 { value: "active", label: "Active & Healthy" },
               ]}
             />
+          </div>
 
+          <div className="w-44">
             <SelectField
               ariaLabel="Filter by Knowledge Base"
+              size="sm"
               value={kbFilter}
               onValueChange={onKbFilterChange}
               options={[
@@ -199,9 +215,12 @@ export function FreshnessTriageTab({
                 ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
               ]}
             />
+          </div>
 
+          <div className="w-40">
             <SelectField
               ariaLabel="Filter by ACL group"
+              size="sm"
               value={aclFilter}
               onValueChange={onAclFilterChange}
               options={[
@@ -215,265 +234,265 @@ export function FreshnessTriageTab({
           </div>
 
           {tagEntries.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-xs font-medium text-muted-foreground">Tag filter:</span>
-              <div className="w-56">
-                <SelectField
-                  ariaLabel="Filter by metadata tag key"
-                  value={tagFilter}
-                  onValueChange={onTagFilterChange}
-                  options={[
-                    { value: "all", label: "Any Metadata Tag" },
-                    ...tagEntries.map((entry) => ({
-                      value: entry.key,
-                      label: `${entry.label} (${entry.key})`,
-                    })),
-                  ]}
-                />
-              </div>
+            <div className="w-44">
+              <SelectField
+                ariaLabel="Filter by metadata tag key"
+                size="sm"
+                value={tagFilter}
+                onValueChange={onTagFilterChange}
+                options={[
+                  { value: "all", label: "Any Metadata Tag" },
+                  ...tagEntries.map((entry) => ({
+                    value: entry.key,
+                    label: `${entry.label} (${entry.key})`,
+                  })),
+                ]}
+              />
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </FilterToolbar>
 
       {canEdit && activeSelectedDocs.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-gold-soft/50 px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/35 bg-card px-4 py-2.5">
           <p className="text-xs font-semibold text-foreground tabular-nums">
-            {activeSelectedDocs.length} document{activeSelectedDocs.length === 1 ? "" : "s"} selected across{" "}
-            {new Set(activeSelectedDocs.map((d) => d.kb_id)).size} KB(s)
+            {activeSelectedDocs.length} document{activeSelectedDocs.length === 1 ? "" : "s"}{" "}
+            selected across {new Set(activeSelectedDocs.map((d) => d.kb_id)).size} KB(s)
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
-              size="sm"
+              size="xs"
               variant="outline"
               disabled={busyBulk}
               onClick={() => void runBulk("retry")}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3 mr-1" aria-hidden="true" />
+              <RotateCcw aria-hidden="true" />
               Retry Failed
             </Button>
             <Button
-              size="sm"
+              size="xs"
               variant="outline"
               disabled={busyBulk}
               onClick={() => setTagDialogOpen(true)}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <Tag className="w-3 h-3 mr-1" aria-hidden="true" />
+              <Tag aria-hidden="true" />
               Add Tag
             </Button>
             <Button
-              size="sm"
+              size="xs"
               variant="outline"
               disabled={busyBulk}
               onClick={() => void runBulk("archive")}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <Archive className="w-3 h-3 mr-1" aria-hidden="true" />
+              <Archive aria-hidden="true" />
               Archive
             </Button>
             <Button
-              size="sm"
+              size="xs"
               variant="outline"
               disabled={busyBulk}
               onClick={() => void runBulk("activate")}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
+              <CheckCircle2 aria-hidden="true" />
               Activate
             </Button>
             <Button
-              size="sm"
+              size="xs"
               variant="destructive"
               disabled={busyBulk}
               onClick={() => setConfirmDeleteOpen(true)}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <Trash2 className="w-3 h-3 mr-1" aria-hidden="true" />
+              <Trash2 aria-hidden="true" />
               Delete
             </Button>
           </div>
         </div>
       )}
 
-      <Card className="border-border bg-card overflow-hidden">
-        <CardContent className="p-0">
-          {loading && documents.length === 0 ? (
-            <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading workspace corpus...
-            </div>
-          ) : documents.length === 0 ? (
-            <div className="py-16 text-center px-4">
-              <p className="text-sm font-medium text-foreground">No documents match this filter</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Try switching the triage filter or upload documents inside any Knowledge Base.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
-                    {canEdit && (
-                      <th className="py-3 px-4 w-10">
-                        <input
-                          type="checkbox"
-                          checked={allVisibleSelected}
-                          onChange={toggleAllVisible}
-                          aria-label="Select all visible documents"
-                          className="rounded border-border cursor-pointer"
-                        />
-                      </th>
-                    )}
-                    <th className="py-3 px-4">Document</th>
-                    <th className="py-3 px-4">Knowledge Base</th>
-                    <th className="py-3 px-4">Freshness</th>
-                    <th className="py-3 px-4">Ingestion</th>
-                    <th className="py-3 px-4">Expires</th>
-                    <th className="py-3 px-4">Tags &amp; ACL</th>
-                    <th className="py-3 px-4 text-right">Open</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {documents.map((doc) => {
-                    const fresh = formatFreshnessBadge(doc.freshness_status);
-                    const tagEntriesDoc = Object.entries(doc.tags || {}).slice(0, 2);
-                    return (
-                      <tr key={doc.id} className="hover:bg-accent/20 transition-colors">
-                        {canEdit && (
-                          <td className="py-3 px-4">
-                            <input
-                              type="checkbox"
-                              checked={selectedIds.has(doc.id)}
-                              onChange={() => toggleOne(doc.id)}
-                              aria-label={`Select ${doc.filename}`}
-                              className="rounded border-border cursor-pointer"
-                            />
-                          </td>
-                        )}
-                        <td className="py-3 px-4 max-w-[280px]">
-                          <p className="font-medium text-foreground truncate">{doc.filename}</p>
-                          <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                            {doc.error_message
-                              ? doc.error_message
-                              : doc.warnings.length > 0
-                                ? `${doc.warnings.length} OCR warning(s)`
-                                : `${doc.chunk_count} chunks`}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-foreground whitespace-nowrap">
-                          {doc.kb_name}
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <Badge
-                            variant="outline"
-                            className={`text-[11px] ${freshnessPillClass(fresh.tone)}`}
-                          >
-                            {fresh.label}
-                          </Badge>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <Badge
-                            variant="outline"
-                            className={`text-[11px] capitalize ${
-                              doc.status === "error"
-                                ? "bg-destructive/10 text-destructive border-destructive/30"
-                                : doc.status === "ready"
-                                  ? "bg-green-soft text-green border-green/30"
-                                  : "bg-muted text-foreground border-border"
-                            }`}
-                          >
-                            {doc.status}
-                          </Badge>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-                          {formatDateShort(doc.expires_at)}
-                        </td>
-                        <td className="py-3 px-4 max-w-[200px]">
-                          <div className="flex flex-wrap gap-1">
-                            {tagEntriesDoc.map(([k, v]) => (
-                              <Badge key={k} variant="outline" className="text-[10px] py-0 px-1.5">
-                                {k}={String(v)}
-                              </Badge>
-                            ))}
-                            {doc.allowed_groups.slice(0, 2).map((grp) => (
-                              <Badge
-                                key={grp}
-                                variant="outline"
-                                className="text-[10px] py-0 px-1.5 bg-gold-soft text-primary border-primary/25"
-                              >
-                                acl:{grp}
-                              </Badge>
-                            ))}
-                            {tagEntriesDoc.length === 0 && doc.allowed_groups.length === 0 && (
-                              <span className="text-xs text-muted-foreground">--</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <Link
-                            href={`/knowledge-bases/${doc.kb_id}`}
-                            className="inline-flex items-center h-7 px-2 text-xs font-medium rounded-lg text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                          >
-                            KB
-                            <ExternalLink className="w-3 h-3 ml-1" aria-hidden="true" />
-                          </Link>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {total > limit && (
-            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
-              <span>
+      <DataTableShell
+        loading={loading && documents.length === 0}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading workspace corpus…
+          </div>
+        }
+        empty={!loading && documents.length === 0}
+        emptyState={
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">No documents match this filter</p>
+            <p className="text-xs text-muted-foreground">
+              Try switching the triage filter or upload documents inside any Knowledge Base.
+            </p>
+          </div>
+        }
+        footer={
+          total > limit ? (
+            <>
+              <span className="tabular-nums">
                 Showing {offset + 1}-{Math.min(offset + documents.length, total)} of {total}{" "}
                 documents
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset === 0}
                   onClick={() => onPageChange(Math.max(0, offset - limit))}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronLeft aria-hidden="true" />
                   Prev
                 </Button>
-                <span className="tabular-nums">
-                  Page {page} / {totalPages}
+                <span className="px-1 font-mono tabular-nums">
+                  {page} / {totalPages}
                 </span>
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset + limit >= total}
                   onClick={() => onPageChange(offset + limit)}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
                   Next
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronRight aria-hidden="true" />
                 </Button>
               </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            </>
+          ) : undefined
+        }
+      >
+        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+              {canEdit && (
+                <th scope="col" className="w-10 px-4 py-2.5">
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    onCheckedChange={toggleAllVisible}
+                    aria-label="Select all visible documents"
+                  />
+                </th>
+              )}
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Document
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Knowledge Base
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Freshness
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Ingestion
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Expires
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Tags &amp; ACL
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Open
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {documents.map((doc) => {
+              const fresh = formatFreshnessBadge(doc.freshness_status);
+              const tagEntriesDoc = Object.entries(doc.tags || {}).slice(0, 2);
+              return (
+                <tr key={doc.id} className="transition-colors hover:bg-muted/40">
+                  {canEdit && (
+                    <td className="px-4 py-3 align-middle">
+                      <Checkbox
+                        checked={selectedIds.has(doc.id)}
+                        onCheckedChange={() => toggleOne(doc.id)}
+                        aria-label={`Select ${doc.filename}`}
+                      />
+                    </td>
+                  )}
+                  <td className="max-w-[280px] px-4 py-3 align-middle">
+                    <p className="truncate font-medium text-foreground">{doc.filename}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground tabular-nums">
+                      {doc.error_message
+                        ? doc.error_message
+                        : doc.warnings.length > 0
+                          ? `${doc.warnings.length} OCR warning(s)`
+                          : `${doc.chunk_count} chunks`}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap text-foreground">
+                    {doc.kb_name}
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
+                    <Badge variant={freshnessVariant(fresh.tone)}>{fresh.label}</Badge>
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
+                    <Badge
+                      variant={
+                        doc.status === "error"
+                          ? "destructive"
+                          : doc.status === "ready"
+                            ? "success"
+                            : "secondary"
+                      }
+                      className="capitalize"
+                    >
+                      {doc.status}
+                    </Badge>
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap text-muted-foreground tabular-nums">
+                    {formatDateShort(doc.expires_at)}
+                  </td>
+                  <td className="max-w-[200px] px-4 py-3 align-middle">
+                    <div className="flex flex-wrap gap-1">
+                      {tagEntriesDoc.map(([k, v]) => (
+                        <Badge key={k} variant="outline" className="text-[10px]">
+                          {k}={String(v)}
+                        </Badge>
+                      ))}
+                      {doc.allowed_groups.slice(0, 2).map((grp) => (
+                        <Badge key={grp} variant="info" className="text-[10px]">
+                          acl:{grp}
+                        </Badge>
+                      ))}
+                      {tagEntriesDoc.length === 0 && doc.allowed_groups.length === 0 && (
+                        <span className="text-muted-foreground">--</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                    <Link
+                      href={`/knowledge-bases/${doc.kb_id}`}
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                    >
+                      KB
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                    </Link>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </DataTableShell>
 
       <Dialog open={tagDialogOpen} onOpenChange={setTagDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Tag Selected Documents</DialogTitle>
             <DialogDescription>
-              Apply a metadata key-value tag across {activeSelectedDocs.length} selected document(s).
+              Apply a metadata key-value tag across {activeSelectedDocs.length} selected
+              document(s).
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-3">
+          <DialogBody className="space-y-3 px-5 py-4">
             <div className="space-y-1.5">
               <Label htmlFor="bulk-tag-key" className="text-xs font-medium">
                 Tag Key
@@ -483,7 +502,6 @@ export function FreshnessTriageTab({
                 value={tagKeyInput}
                 onChange={(e) => setTagKeyInput(e.target.value)}
                 placeholder="e.g. department or region"
-                className="rounded-xl"
               />
             </div>
             <div className="space-y-1.5">
@@ -495,12 +513,16 @@ export function FreshnessTriageTab({
                 value={tagValueInput}
                 onChange={(e) => setTagValueInput(e.target.value)}
                 placeholder="e.g. legal or us-east"
-                className="rounded-xl"
               />
             </div>
           </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setTagDialogOpen(false)}>
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setTagDialogOpen(false)}
+              className="cursor-pointer"
+            >
               Cancel
             </Button>
             <Button
@@ -514,6 +536,7 @@ export function FreshnessTriageTab({
                   setTagDialogOpen(false);
                 }
               }}
+              className="cursor-pointer"
             >
               Apply Tag
             </Button>
@@ -521,19 +544,17 @@ export function FreshnessTriageTab({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete Selected Documents?</DialogTitle>
-            <DialogDescription>
+      <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Selected Documents?</AlertDialogTitle>
+            <AlertDialogDescription>
               This permanently removes {activeSelectedDocs.length} document(s), their chunks, and
               source files from storage.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setConfirmDeleteOpen(false)}>
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busyBulk}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               size="sm"
@@ -542,12 +563,13 @@ export function FreshnessTriageTab({
                 const ok = await runBulk("delete");
                 if (ok) setConfirmDeleteOpen(false);
               }}
+              className="cursor-pointer"
             >
               Delete Permanently
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

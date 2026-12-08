@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Check, Code2, Copy, Terminal } from "lucide-react";
+import { DataTableShell } from "@/components/layout/page-shell";
 import {
   QUICKSTART_ENDPOINTS,
   buildQuickstartSnippet,
@@ -10,14 +11,8 @@ import {
 } from "@/lib/api-quickstart-snippets";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { SelectField } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { KnowledgeBase } from "@/types/rag-contracts";
@@ -74,24 +69,36 @@ export function ApiQuickstartPanel({
     }
   };
 
+  const endpointOptions = QUICKSTART_ENDPOINTS.map((item) => ({
+    value: item.id,
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <span className="font-mono text-[10px] uppercase opacity-75">{item.method}</span>
+        <span>{item.label}</span>
+      </span>
+    ),
+  }));
+
   return (
-    <Card className="border-border/80">
-      <CardHeader className="pb-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-primary" />
-              Developer Quickstart ({externalApiBase}/v1)
-            </CardTitle>
-            <CardDescription className="mt-1">
-              Pre-filled examples for calling the external Managed RAG API from backend services,
-              agents, or CI pipelines.
-            </CardDescription>
+    <DataTableShell
+      header={
+        <>
+          <div className="flex items-center gap-2">
+            <Terminal className="size-3.5 text-primary" aria-hidden="true" />
+            <div>
+              <h2 className="text-xs font-semibold text-foreground">
+                Developer Quickstart ({externalApiBase}/v1)
+              </h2>
+              <p className="text-[11px] text-muted-foreground">
+                Pre-filled examples for calling the external Managed RAG API from backend services,
+                agents, or CI pipelines.
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <Label htmlFor="quickstart-kb-select" className="text-xs text-muted-foreground shrink-0">
-              Target KB:
+          <div className="flex shrink-0 items-center gap-2">
+            <Label htmlFor="quickstart-kb-select" className="shrink-0 text-xs text-muted-foreground">
+              Target KB
             </Label>
             <div className="w-52">
               <SelectField
@@ -110,55 +117,44 @@ export function ApiQuickstartPanel({
               />
             </div>
           </div>
-        </div>
-      </CardHeader>
-
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap gap-1.5">
-          {QUICKSTART_ENDPOINTS.map((item) => {
-            const active = item.id === endpoint;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setEndpoint(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                }`}
-              >
-                <span className="font-mono text-[10px] uppercase opacity-80">{item.method}</span>
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        </>
+      }
+    >
+      <div className="divide-y divide-border">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
+          <div className="overflow-x-auto">
+            <SegmentedControlField
+              ariaLabel="Quickstart API endpoint"
+              size="sm"
+              value={endpoint}
+              onValueChange={setEndpoint}
+              options={endpointOptions}
+            />
+          </div>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            scope: {activeEndpointMeta.scope}
+          </Badge>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/25 px-3 py-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <Code2 className="w-3.5 h-3.5 text-primary shrink-0" />
-            <code className="font-mono text-foreground truncate">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-4 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Code2 className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <code className="truncate font-mono text-foreground">
               {activeEndpointMeta.method} {activeEndpointMeta.pathTemplate}
             </code>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-muted-foreground hidden md:inline">
-              {activeEndpointMeta.description}
-            </span>
-            <Badge variant="outline" className="font-mono text-[10px]">
-              scope: {activeEndpointMeta.scope}
-            </Badge>
-          </div>
+          <span className="hidden text-[11px] text-muted-foreground md:inline">
+            {activeEndpointMeta.description}
+          </span>
         </div>
 
         <Tabs
           value={language}
           onValueChange={(val) => setLanguage(val as QuickstartLanguage)}
-          className="w-full"
+          className="gap-0"
         >
-          <div className="flex items-center justify-between gap-2">
-            <TabsList>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4">
+            <TabsList className="w-auto border-b-0">
               <TabsTrigger value="curl">cURL</TabsTrigger>
               <TabsTrigger value="typescript">TypeScript</TabsTrigger>
               <TabsTrigger value="python">Python</TabsTrigger>
@@ -166,19 +162,19 @@ export function ApiQuickstartPanel({
 
             <Button
               type="button"
-              variant="outline"
-              size="sm"
+              variant="ghost"
+              size="xs"
               onClick={() => void handleCopy()}
-              className="gap-1.5 h-8 text-xs"
+              className="cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-green" aria-hidden="true" />
+                  <Check className="text-green" aria-hidden="true" />
                   Copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Copy aria-hidden="true" />
                   Copy Snippet
                 </>
               )}
@@ -186,14 +182,14 @@ export function ApiQuickstartPanel({
           </div>
 
           {(["curl", "typescript", "python"] as QuickstartLanguage[]).map((lang) => (
-            <TabsContent key={lang} value={lang} className="mt-3">
-              <pre className="rounded-xl border border-border bg-muted/60 text-foreground p-4 text-xs font-mono overflow-x-auto leading-relaxed">
+            <TabsContent key={lang} value={lang}>
+              <pre className="overflow-x-auto bg-muted/35 p-4 font-mono text-xs leading-relaxed text-foreground">
                 <code>{snippet}</code>
               </pre>
             </TabsContent>
           ))}
         </Tabs>
-      </CardContent>
-    </Card>
+      </div>
+    </DataTableShell>
   );
 }

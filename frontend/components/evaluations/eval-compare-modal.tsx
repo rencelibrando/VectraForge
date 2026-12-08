@@ -87,16 +87,17 @@ export function EvalCompareModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl">
-        <DialogHeader>
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
+        <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle>Compare Evaluation Runs (A/B Diff)</DialogTitle>
           <DialogDescription>
-            Compare two completed runs from the same Knowledge Base side by side to inspect metric deltas and per-case regressions.
+            Compare two completed runs from the same Knowledge Base side by side to inspect metric
+            deltas and per-case regressions.
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className="space-y-4">
+        <DialogBody className="space-y-4 px-5 py-4">
           {comparableKbs.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
+            <p className="py-8 text-center text-xs text-muted-foreground">
               Complete at least two evaluation runs on a Knowledge Base to compare results.
             </p>
           ) : (
@@ -107,6 +108,7 @@ export function EvalCompareModal({
                 </Label>
                 <SelectField
                   id="compare-kb-select"
+                  size="sm"
                   value={effectiveKbId}
                   onValueChange={setSelectedKbId}
                   options={comparableKbs.map((kb) => ({
@@ -117,9 +119,9 @@ export function EvalCompareModal({
               </div>
 
               {loadingRuns || loadedKbId !== effectiveKbId ? (
-                <div className="py-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-                  Loading runs for comparison...
+                <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+                  Loading runs for comparison…
                 </div>
               ) : (
                 <EvalCompareView
@@ -134,8 +136,13 @@ export function EvalCompareModal({
             </>
           )}
         </DialogBody>
-        <DialogFooter>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+        <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            className="cursor-pointer"
+          >
             Close
           </Button>
         </DialogFooter>

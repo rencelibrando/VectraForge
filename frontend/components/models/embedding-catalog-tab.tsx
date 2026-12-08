@@ -18,19 +18,22 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  StatusBanner,
+} from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -84,21 +87,15 @@ function LocalCacheBadge({ model }: { model: EmbeddingModel }) {
   }
   if (model.is_downloaded) {
     return (
-      <Badge
-        variant="outline"
-        className="bg-green-soft text-green border-green/30 text-[10px]"
-      >
-        <HardDrive className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="success" className="text-[10px]">
+        <HardDrive className="size-3" aria-hidden="true" />
         Downloaded
       </Badge>
     );
   }
   return (
-    <Badge
-      variant="outline"
-      className="bg-muted text-muted-foreground border-border text-[10px]"
-    >
-      <CloudDownload className="w-3 h-3 mr-1" aria-hidden="true" />
+    <Badge variant="secondary" className="text-[10px]">
+      <CloudDownload className="size-3" aria-hidden="true" />
       Not Downloaded
     </Badge>
   );
@@ -353,15 +350,15 @@ export function EmbeddingCatalogTab({
     if (model.is_downloaded === true) {
       return (
         <Button
-          size="sm"
+          size="icon-xs"
           variant="ghost"
-          className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+          className="text-muted-foreground hover:text-destructive"
           disabled={deletingCache}
           title={`Delete cached ${model.model_name} files from local storage`}
           aria-label={`Delete cached model ${model.display_name}`}
           onClick={() => setDeleteTarget(model)}
         >
-          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <Trash2 className="size-3.5" aria-hidden="true" />
         </Button>
       );
     }
@@ -386,7 +383,7 @@ export function EmbeddingCatalogTab({
       const byteInfo =
         activeProgress && activeProgress.total_bytes > 0
           ? `${formatBytes(activeProgress.downloaded_bytes)} / ${formatBytes(activeProgress.total_bytes)}`
-          : activeProgress?.message || "Downloading...";
+          : activeProgress?.message || "Downloading…";
       const fileInfo =
         activeProgress && activeProgress.total_files > 0
           ? ` (${activeProgress.files_completed}/${activeProgress.total_files} files)`
@@ -403,9 +400,9 @@ export function EmbeddingCatalogTab({
 
     return (
       <Button
-        size="sm"
+        size="xs"
         variant="secondary"
-        className="relative overflow-hidden h-7 text-xs min-w-[92px]"
+        className="relative min-w-[88px] overflow-hidden tabular-nums"
         disabled={disabled}
         title={title}
         aria-label={
@@ -422,15 +419,15 @@ export function EmbeddingCatalogTab({
             style={{ width: `${Math.max(6, pct)}%` }}
           />
         )}
-        <span className="relative z-10 inline-flex items-center">
+        <span className="relative z-10 inline-flex items-center gap-1">
           {isDownloading ? (
             <>
-              <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
               {pct > 0 ? `${pct}%` : "0%"}
             </>
           ) : (
             <>
-              <Download className="w-3 h-3 mr-1" aria-hidden="true" />
+              <Download className="size-3" aria-hidden="true" />
               Download
             </>
           )}
@@ -442,9 +439,9 @@ export function EmbeddingCatalogTab({
   return (
     <div className="space-y-4">
       {runtime && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-foreground">Embedding Engine Runtime:</span>
+            <span className="font-medium text-foreground">Embedding Engine Runtime</span>
             <Badge variant="outline" className="font-mono text-[11px]">
               device={runtime.embedding_device}
             </Badge>
@@ -455,7 +452,7 @@ export function EmbeddingCatalogTab({
               hf_offline={runtime.hf_hub_offline ? "1" : "0"}
             </Badge>
             {localStats.total > 0 && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-[11px] tabular-nums">
                 local_cached={localStats.downloaded}/{localStats.total}
               </Badge>
             )}
@@ -477,20 +474,23 @@ export function EmbeddingCatalogTab({
         </StatusBanner>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-2.5">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+      <FilterToolbar>
+        <div className="relative min-w-[220px] flex-1">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             aria-label="Search embedding models"
             placeholder="Search by model name, provider, language, or use case…"
-            className="pl-9 h-9"
+            className="h-8 pl-8 text-xs"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-40">
+          <div className="w-36">
             <SelectField
               ariaLabel="Filter by deployment type"
               size="sm"
@@ -507,7 +507,7 @@ export function EmbeddingCatalogTab({
             />
           </div>
 
-          <div className="w-36">
+          <div className="w-32">
             <SelectField
               ariaLabel="Filter by dimensions"
               size="sm"
@@ -515,12 +515,12 @@ export function EmbeddingCatalogTab({
               onValueChange={setDimFilter}
               options={DIM_OPTIONS.map((dim) => ({
                 value: dim,
-                label: dim === "all" ? "All Dimensions" : `${dim}d`,
+                label: dim === "all" ? "All Dims" : `${dim}d`,
               }))}
             />
           </div>
 
-          <div className="w-44">
+          <div className="w-40">
             <SelectField
               ariaLabel="Filter by readiness"
               size="sm"
@@ -536,251 +536,246 @@ export function EmbeddingCatalogTab({
             />
           </div>
         </div>
-      </div>
+      </FilterToolbar>
 
-      <Card className="overflow-hidden">
-        <CardContent className="p-0">
-          {loading ? (
-            <div className="p-4 space-y-3">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <Skeleton key={idx} className="h-12 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">
-              No embedding models match the current filters.
-            </div>
-          ) : (
-            <>
-              <div className="divide-y divide-border/70 md:hidden">
-                {filtered.map((model) => {
-                  const rowKey = model.connection_id
-                    ? `${model.id}::${model.connection_id}`
-                    : model.id;
-                  return (
-                    <div key={`m-${rowKey}`} className="p-3.5 space-y-2 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-foreground truncate">
-                            {model.display_name}
-                          </p>
-                          <p className="text-[11px] font-mono text-muted-foreground truncate">
-                            {model.model_name}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+      <DataTableShell
+        header={
+          <>
+            <span className="text-xs font-medium text-foreground">
+              Embedding Models Catalog
+            </span>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {filtered.length} of {models.length} models
+            </span>
+          </>
+        }
+        loading={loading}
+        loadingState={
+          <div className="space-y-2.5">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <Skeleton key={idx} className="h-11 w-full rounded-md" />
+            ))}
+          </div>
+        }
+        empty={!loading && filtered.length === 0}
+        emptyState={
+          <p className="text-xs text-muted-foreground">
+            No embedding models match the current filters.
+          </p>
+        }
+      >
+        <div className="divide-y divide-border md:hidden">
+          {filtered.map((model) => {
+            const rowKey = model.connection_id
+              ? `${model.id}::${model.connection_id}`
+              : model.id;
+            return (
+              <div key={`m-${rowKey}`} className="space-y-2 px-4 py-3 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-foreground">
+                      {model.display_name}
+                    </p>
+                    <p className="truncate font-mono text-[11px] text-muted-foreground">
+                      {model.model_name}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    <LocalCacheBadge model={model} />
+                    {model.is_ready ? (
+                      <Badge variant="success" className="text-[10px]">
+                        Ready
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning" className="text-[10px]">
+                        {model.requires_remote_code ? "Remote Code" : "Setup Needed"}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <span>{model.provider}</span>
+                  <span>&middot;</span>
+                  <span>{model.dimensions}d</span>
+                  <span>&middot;</span>
+                  <span>{model.max_tokens.toLocaleString()} tok</span>
+                  <span>&middot;</span>
+                  <span>
+                    {model.estimated_cost_per_1m_tokens > 0
+                      ? `$${model.estimated_cost_per_1m_tokens.toFixed(2)}/1M`
+                      : "Free"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {model.languages}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {renderDownloadButton(model)}
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!canEdit}
+                      onClick={() => handleCreateKbWithModel(model)}
+                    >
+                      Create KB
+                      <ArrowRight className="size-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-border bg-muted/30 text-[11px] text-muted-foreground">
+                <th className="px-4 py-2.5 font-medium">Model</th>
+                <th className="px-3 py-2.5 font-medium">Provider</th>
+                <th className="px-3 py-2.5 font-medium">Dimensions</th>
+                <th className="px-3 py-2.5 font-medium">Max Tokens</th>
+                <th className="px-3 py-2.5 font-medium">Languages</th>
+                <th className="px-3 py-2.5 font-medium">Est. Cost / 1M</th>
+                <th className="px-3 py-2.5 font-medium">Readiness</th>
+                <th className="px-4 py-2.5 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filtered.map((model) => {
+                const rowKey = model.connection_id
+                  ? `${model.id}::${model.connection_id}`
+                  : model.id;
+                const DeploymentIcon =
+                  model.deployment_type === "local"
+                    ? Cpu
+                    : model.deployment_type === "cloud_api"
+                      ? Cloud
+                      : Server;
+
+                return (
+                  <tr key={rowKey} className="transition-colors hover:bg-muted/30">
+                    <td className="max-w-xs px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        <DeploymentIcon
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="font-semibold text-foreground">
+                          {model.display_name}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                        {model.model_name}
+                      </p>
+                      {model.recommended_for && (
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+                          {model.recommended_for}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {model.provider}
+                      </Badge>
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3 tabular-nums">
+                      <div className="font-mono font-semibold text-foreground">
+                        {model.dimensions}d
+                      </div>
+                      {model.supports_matryoshka && model.matryoshka_dims.length > 0 && (
+                        <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                          Matryoshka: {model.matryoshka_dims.join(", ")}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums">
+                      {model.max_tokens.toLocaleString()}
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <span className="inline-flex items-center gap-1 text-muted-foreground">
+                        <Globe className="size-3 shrink-0" aria-hidden="true" />
+                        {model.languages}
+                      </span>
+                    </td>
+
+                    <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums">
+                      {model.estimated_cost_per_1m_tokens > 0
+                        ? `$${model.estimated_cost_per_1m_tokens.toFixed(2)}`
+                        : "Free"}
+                    </td>
+
+                    <td className="px-3 py-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           <LocalCacheBadge model={model} />
                           {model.is_ready ? (
-                            <Badge
-                              variant="outline"
-                              className="bg-green-soft text-green border-green/30 text-[10px]"
-                            >
+                            <Badge variant="success" className="text-[10px]">
+                              <CheckCircle2 className="size-3" aria-hidden="true" />
                               Ready
                             </Badge>
+                          ) : model.requires_remote_code ? (
+                            <Badge variant="warning" className="text-[10px]">
+                              <ShieldAlert className="size-3" aria-hidden="true" />
+                              Remote Code
+                            </Badge>
                           ) : (
-                            <Badge
-                              variant="outline"
-                              className="bg-gold-soft text-gold border-gold/40 text-[10px]"
-                            >
-                              {model.requires_remote_code ? "Remote Code" : "Setup Needed"}
+                            <Badge variant="warning" className="text-[10px]">
+                              <AlertTriangle className="size-3" aria-hidden="true" />
+                              Setup Needed
                             </Badge>
                           )}
                         </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground font-mono">
-                        <span>{model.provider}</span>
-                        <span>&middot;</span>
-                        <span>{model.dimensions}d</span>
-                        <span>&middot;</span>
-                        <span>{model.max_tokens.toLocaleString()} tok</span>
-                        <span>&middot;</span>
-                        <span>
-                          {model.estimated_cost_per_1m_tokens > 0
-                            ? `$${model.estimated_cost_per_1m_tokens.toFixed(2)}/1M`
-                            : "Free"}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-[11px] text-muted-foreground truncate">
-                          {model.languages}
-                        </span>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {renderDownloadButton(model)}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 text-xs"
-                            disabled={!canEdit}
-                            onClick={() => handleCreateKbWithModel(model)}
-                          >
-                            Create KB
-                            <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40 text-muted-foreground">
-                    <th className="py-2.5 px-3.5 font-medium">Model</th>
-                    <th className="py-2.5 px-3 font-medium">Provider</th>
-                    <th className="py-2.5 px-3 font-medium">Dimensions</th>
-                    <th className="py-2.5 px-3 font-medium">Max Tokens</th>
-                    <th className="py-2.5 px-3 font-medium">Languages</th>
-                    <th className="py-2.5 px-3 font-medium">Est. Cost / 1M</th>
-                    <th className="py-2.5 px-3 font-medium">Readiness</th>
-                    <th className="py-2.5 px-3.5 font-medium text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {filtered.map((model) => {
-                    const rowKey = model.connection_id
-                      ? `${model.id}::${model.connection_id}`
-                      : model.id;
-                    const DeploymentIcon =
-                      model.deployment_type === "local"
-                        ? Cpu
-                        : model.deployment_type === "cloud_api"
-                        ? Cloud
-                        : Server;
-
-                    return (
-                      <tr key={rowKey} className="hover:bg-muted/25 transition-colors">
-                        <td className="py-3 px-3.5 max-w-xs">
-                          <div className="flex items-center gap-1.5">
-                            <DeploymentIcon className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span className="font-semibold text-foreground">
-                              {model.display_name}
-                            </span>
-                          </div>
-                          <p className="text-[11px] font-mono text-muted-foreground truncate mt-0.5">
-                            {model.model_name}
+                        {model.is_ready && model.connected_key_hint && (
+                          <p className="font-mono text-[10px] text-muted-foreground">
+                            {model.connected_key_hint}
                           </p>
-                          {model.recommended_for && (
-                            <p className="text-[11px] text-muted-foreground line-clamp-1 mt-0.5">
-                              {model.recommended_for}
-                            </p>
-                          )}
-                        </td>
+                        )}
+                        {!model.is_ready && model.readiness_reason && (
+                          <p className="line-clamp-2 max-w-[200px] text-[10px] text-muted-foreground">
+                            {model.readiness_reason}
+                          </p>
+                        )}
+                      </div>
+                    </td>
 
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <Badge variant="outline" className="font-mono text-[10px]">
-                            {model.provider}
-                          </Badge>
-                        </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {renderDownloadButton(model)}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={!canEdit}
+                          onClick={() => handleCreateKbWithModel(model)}
+                        >
+                          Create KB
+                          <ArrowRight className="size-3" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </DataTableShell>
 
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <div className="font-mono font-semibold text-foreground">
-                            {model.dimensions}d
-                          </div>
-                          {model.supports_matryoshka && model.matryoshka_dims.length > 0 && (
-                            <p className="text-[10px] text-primary font-mono mt-0.5">
-                              Matryoshka: {model.matryoshka_dims.join(", ")}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="py-3 px-3 font-mono whitespace-nowrap">
-                          {model.max_tokens.toLocaleString()}
-                        </td>
-
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1 text-muted-foreground">
-                            <Globe className="w-3 h-3 shrink-0" />
-                            {model.languages}
-                          </span>
-                        </td>
-
-                        <td className="py-3 px-3 font-mono whitespace-nowrap">
-                          {model.estimated_cost_per_1m_tokens > 0
-                            ? `$${model.estimated_cost_per_1m_tokens.toFixed(2)}`
-                            : "Free"}
-                        </td>
-
-                        <td className="py-3 px-3">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <LocalCacheBadge model={model} />
-                              {model.is_ready ? (
-                                <Badge
-                                  variant="outline"
-                                  className="bg-green-soft text-green border-green/30 text-[10px]"
-                                >
-                                  <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
-                                  Ready
-                                </Badge>
-                              ) : model.requires_remote_code ? (
-                                <Badge
-                                  variant="outline"
-                                  className="bg-gold-soft text-gold border-gold/40 text-[10px]"
-                                >
-                                  <ShieldAlert className="w-3 h-3 mr-1" aria-hidden="true" />
-                                  Remote Code
-                                </Badge>
-                              ) : (
-                                <Badge
-                                  variant="outline"
-                                  className="bg-gold-soft text-gold border-gold/40 text-[10px]"
-                                >
-                                  <AlertTriangle className="w-3 h-3 mr-1" aria-hidden="true" />
-                                  Setup Needed
-                                </Badge>
-                              )}
-                            </div>
-                            {model.is_ready && model.connected_key_hint && (
-                              <p className="text-[10px] font-mono text-muted-foreground">
-                                {model.connected_key_hint}
-                              </p>
-                            )}
-                            {!model.is_ready && model.readiness_reason && (
-                              <p className="text-[10px] text-muted-foreground max-w-[200px] line-clamp-2">
-                                {model.readiness_reason}
-                              </p>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="py-3 px-3.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {renderDownloadButton(model)}
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs"
-                              disabled={!canEdit}
-                              onClick={() => handleCreateKbWithModel(model)}
-                            >
-                              Create KB
-                              <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      <Dialog
+      <AlertDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open && !deletingCache) setDeleteTarget(null);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete Cached Embedding Model</DialogTitle>
-            <DialogDescription>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Cached Embedding Model</AlertDialogTitle>
+            <AlertDialogDescription>
               Remove local Hugging Face cache files for{" "}
               <span className="font-mono font-medium text-foreground">
                 {deleteTarget?.model_name}
@@ -788,34 +783,28 @@ export function EmbeddingCatalogTab({
               to reclaim disk space. Any Knowledge Base using this model will need it
               re-downloaded before indexing or querying (and will fail while Offline Mode is
               enabled).
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="py-1" />
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={deletingCache}
-              onClick={() => setDeleteTarget(null)}
-            >
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingCache}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
+              size="sm"
               disabled={deletingCache}
               onClick={() => void handleConfirmDeleteCache()}
             >
               {deletingCache ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Deleting…
                 </>
               ) : (
                 "Delete from Storage"
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

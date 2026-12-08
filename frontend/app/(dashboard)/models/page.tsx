@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -25,27 +26,29 @@ import { apiFetch } from "@/lib/api-client";
 import { getProviderLabel } from "@/lib/llm-provider-presets";
 import { EmbeddingCatalogTab } from "@/components/models/embedding-catalog-tab";
 import { LLMConnectionModal } from "@/components/models/llm-connection-modal";
-import { PageHeader, PageShell, ReadOnlyNotice } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  MetricStrip,
+  MetricStripItem,
+  PageHeader,
+  PageShell,
+  ReadOnlyNotice,
+  StatusBanner,
+} from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
@@ -82,6 +85,13 @@ const PURPOSE_SECTIONS: Array<{
   },
 ];
 
+const PURPOSE_FILTER_OPTIONS = [
+  { value: "all" as const, label: "All" },
+  { value: "chat" as const, label: "Chat LLMs" },
+  { value: "embedding" as const, label: "Embeddings" },
+  { value: "rerank" as const, label: "Rerankers" },
+];
+
 function formatRelativeTime(iso: string | null): string {
   if (!iso) return "Never tested";
   const ts = Date.parse(iso);
@@ -96,18 +106,28 @@ function formatRelativeTime(iso: string | null): string {
 }
 
 export default function ModelsPage() {
-  const { activeWorkspace, activeWorkspaceId, activeRole, canAdmin, canEdit } =
-    useWorkspace();
+  return (
+    <Suspense fallback={null}>
+      <ModelsPageContent />
+    </Suspense>
+  );
+}
 
-  const [activeTab, setActiveTab] = useState<"connections" | "catalog">("connections");
+function ModelsPageContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "catalog" ? "catalog" : "connections";
+
+  const { activeWorkspace, activeWorkspaceId, activeRole, canAdmin, canEdit } = useWorkspace();
+
+  const [activeTab, setActiveTab] = useState<"connections" | "catalog">(initialTab);
   const [connections, setConnections] = useState<LLMConnection[]>([]);
   const [loadingConnections, setLoadingConnections] = useState(true);
   const [connectionsError, setConnectionsError] = useState<string | null>(null);
 
   const [catalogModels, setCatalogModels] = useState<EmbeddingModel[]>([]);
-  const [catalogRuntime, setCatalogRuntime] = useState<EmbeddingModelsRuntimeInfo | null>(
-    null
-  );
+  const [catalogRuntime, setCatalogRuntime] = useState<EmbeddingModelsRuntimeInfo | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [isPlatformOwner, setIsPlatformOwner] = useState(false);
 
@@ -125,6 +145,16 @@ export default function ModelsPage() {
   const [deleteTarget, setDeleteTarget] = useState<LLMConnection | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const handleTabChange = (val: string) => {
+    const next = val === "catalog" ? "catalog" : "connections";
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === "connections") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   const loadData = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -253,22 +283,20 @@ export default function ModelsPage() {
       setDeleteTarget(null);
       await loadData();
     } catch (err) {
-      setDeleteError(
-        err instanceof Error ? err.message : "Failed to delete model connection."
-      );
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete model connection.");
     } finally {
       setDeleting(false);
     }
   };
 
   return (
-    <PageShell width="standard">
+    <PageShell width="wide">
       <PageHeader
         title="Models & APIs"
         description="Connect encrypted cloud LLMs, self-hosted inference runtimes, and custom BYOM endpoints, or browse the searchable embedding catalog."
         badge={
           activeWorkspace ? (
-            <Badge variant="outline" className="text-xs font-normal">
+            <Badge variant="outline" className="font-normal">
               {activeWorkspace.name}
             </Badge>
           ) : null
@@ -280,17 +308,17 @@ export default function ModelsPage() {
               size="sm"
               onClick={() => void loadData()}
               disabled={loadingConnections}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 mr-1.5 ${loadingConnections ? "animate-spin" : ""}`}
+                className={loadingConnections ? "animate-spin" : undefined}
                 aria-hidden="true"
               />
               Refresh
             </Button>
             {canAdmin && (
-              <Button size="sm" onClick={handleOpenCreate} className="rounded-xl cursor-pointer">
-                <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+              <Button size="sm" onClick={handleOpenCreate} className="cursor-pointer">
+                <Plus aria-hidden="true" />
                 Add Model Connection
               </Button>
             )}
@@ -302,71 +330,34 @@ export default function ModelsPage() {
         <ReadOnlyNotice roleLabel={activeRole} scope="encrypted model connections" />
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card>
-          <CardHeader className="pb-1.5 pt-3.5 px-4">
-            <CardDescription className="text-xs flex items-center gap-1.5">
-              <Server className="w-3.5 h-3.5 text-primary" />
-              Connected APIs
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold">{counts.total}</CardTitle>
-          </CardHeader>
-          <CardContent className="pb-3.5 px-4 text-[11px] text-muted-foreground">
-            AES-256-GCM workspace-scoped credentials
-          </CardContent>
-        </Card>
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="Connected APIs"
+          value={counts.total.toLocaleString()}
+          subtext="AES-256-GCM workspace-scoped"
+          icon={<Server className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Chat LLMs"
+          value={counts.chat.toLocaleString()}
+          subtext="Cloud, local GPU, custom HTTP/SSE"
+          icon={<Sparkles className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Custom Embeddings"
+          value={counts.embedding.toLocaleString()}
+          subtext="384d to 3072d endpoints"
+          icon={<Layers className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Ready Embedding Models"
+          value={`${counts.readyCatalog} / ${catalogModels.length}`}
+          subtext="Local private + connected cloud"
+          icon={<Cpu className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
 
-        <Card>
-          <CardHeader className="pb-1.5 pt-3.5 px-4">
-            <CardDescription className="text-xs flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-primary" />
-              Chat LLMs
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold">{counts.chat}</CardTitle>
-          </CardHeader>
-          <CardContent className="pb-3.5 px-4 text-[11px] text-muted-foreground">
-            Cloud, local GPU, and custom HTTP/SSE
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="pb-1.5 pt-3.5 px-4">
-            <CardDescription className="text-xs flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-primary" />
-              Custom Embeddings
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold">{counts.embedding}</CardTitle>
-          </CardHeader>
-          <CardContent className="pb-3.5 px-4 text-[11px] text-muted-foreground">
-            Auto-discovered 384d to 3072d endpoints
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="pb-1.5 pt-3.5 px-4">
-            <CardDescription className="text-xs flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-primary" />
-              Ready Embedding Models
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold">
-              {counts.readyCatalog}
-              <span className="text-sm font-normal text-muted-foreground">
-                {" "}
-                / {catalogModels.length}
-              </span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pb-3.5 px-4 text-[11px] text-muted-foreground">
-            Local private + connected cloud models
-          </CardContent>
-        </Card>
-      </div>
-
-      <Tabs
-        value={activeTab}
-        onValueChange={(val) => setActiveTab(val as "connections" | "catalog")}
-        className="space-y-4"
-      >
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="connections">
             LLM &amp; Custom Model APIs ({connections.length})
@@ -376,80 +367,69 @@ export default function ModelsPage() {
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="connections" className="space-y-5">
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+        <TabsContent value="connections" className="space-y-4">
+          <FilterToolbar>
+            <div className="relative w-full max-w-md flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Filter model connections"
                 placeholder="Search connections by name, provider, model ID, or URL…"
-                className="pl-9 h-9"
+                className="bg-card pl-8"
               />
             </div>
 
-            <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 gap-0.5">
-              {(["all", "chat", "embedding", "rerank"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setPurposeFilter(option)}
-                  className={
-                    purposeFilter === option
-                      ? "px-2.5 py-1 rounded-md text-xs font-medium bg-card text-foreground shadow-xs border border-border/70 cursor-pointer"
-                      : "px-2.5 py-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                  }
-                >
-                  {option === "all"
-                    ? "All"
-                    : option === "chat"
-                    ? "Chat LLMs"
-                    : option === "embedding"
-                    ? "Embeddings"
-                    : "Rerankers"}
-                </button>
-              ))}
-            </div>
-          </div>
+            <SegmentedControlField
+              ariaLabel="Filter model connections by purpose"
+              value={purposeFilter}
+              onValueChange={setPurposeFilter}
+              options={PURPOSE_FILTER_OPTIONS}
+            />
+          </FilterToolbar>
 
-          {connectionsError && (
-            <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive">
-              {connectionsError}
-            </div>
-          )}
+          {connectionsError && <StatusBanner variant="error">{connectionsError}</StatusBanner>}
 
           {loadingConnections ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <Skeleton key={idx} className="h-44 rounded-xl" />
-              ))}
-            </div>
+            <DataTableShell
+              loading
+              loadingState={
+                <div className="space-y-3">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <Skeleton key={idx} className="h-12 w-full" />
+                  ))}
+                </div>
+              }
+            />
           ) : filteredConnections.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="py-12 text-center space-y-3">
-                <Server className="w-9 h-9 mx-auto text-muted-foreground/70" />
-                <div>
+            <DataTableShell
+              empty
+              emptyState={
+                <div className="mx-auto flex max-w-md flex-col items-center gap-2">
+                  <Server className="size-6 text-muted-foreground" aria-hidden="true" />
                   <p className="text-sm font-semibold text-foreground">
                     {connections.length === 0
                       ? "No model connections configured yet"
                       : "No connections match your filter"}
                   </p>
-                  <p className="text-xs text-muted-foreground mt-1 max-w-md mx-auto">
-                    Add OpenAI, Anthropic, Google Gemini, local LM Studio/Ollama, or a
-                    custom BYOM HTTP/SSE API with workspace-encrypted credentials.
+                  <p className="text-xs text-muted-foreground">
+                    Add OpenAI, Anthropic, Google Gemini, local LM Studio/Ollama, or a custom BYOM
+                    HTTP/SSE API with workspace-encrypted credentials.
                   </p>
+                  {canAdmin && connections.length === 0 && (
+                    <Button size="sm" onClick={handleOpenCreate} className="mt-2 cursor-pointer">
+                      <Plus aria-hidden="true" />
+                      Add First Model Connection
+                    </Button>
+                  )}
                 </div>
-                {canAdmin && connections.length === 0 && (
-                  <Button size="sm" onClick={handleOpenCreate}>
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    Add First Model Connection
-                  </Button>
-                )}
-              </CardContent>
-            </Card>
+              }
+            />
           ) : (
-            <div className="space-y-6">
+            <div className="space-y-4">
               {PURPOSE_SECTIONS.filter(
                 (sec) => purposeFilter === "all" || purposeFilter === sec.purpose
               ).map((section) => {
@@ -459,180 +439,177 @@ export default function ModelsPage() {
                 if (sectionItems.length === 0) return null;
 
                 return (
-                  <section key={section.purpose} className="space-y-3">
-                    <div>
-                      <h2 className="text-sm font-semibold text-foreground">
-                        {section.title} ({sectionItems.length})
-                      </h2>
-                      <p className="text-xs text-muted-foreground">{section.description}</p>
-                    </div>
+                  <DataTableShell
+                    key={section.purpose}
+                    header={
+                      <div>
+                        <h2 className="text-xs font-semibold text-foreground tabular-nums">
+                          {section.title} ({sectionItems.length})
+                        </h2>
+                        <p className="text-[11px] text-muted-foreground">{section.description}</p>
+                      </div>
+                    }
+                  >
+                    <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+                          <th scope="col" className="px-4 py-2.5 font-medium">
+                            Connection / Model
+                          </th>
+                          <th scope="col" className="px-4 py-2.5 font-medium">
+                            Provider
+                          </th>
+                          <th scope="col" className="px-4 py-2.5 font-medium">
+                            Credentials &amp; Specs
+                          </th>
+                          <th scope="col" className="px-4 py-2.5 font-medium">
+                            Health
+                          </th>
+                          {canAdmin && (
+                            <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                              Actions
+                            </th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {sectionItems.map((conn) => {
+                          const liveProbe = inlineTestResults[conn.id];
+                          const isTesting = testingId === conn.id;
+                          const status = liveProbe
+                            ? liveProbe.ok
+                              ? "ok"
+                              : "error"
+                            : conn.last_test_status;
 
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                      {sectionItems.map((conn) => {
-                        const liveProbe = inlineTestResults[conn.id];
-                        const isTesting = testingId === conn.id;
-                        const status = liveProbe
-                          ? liveProbe.ok
-                            ? "ok"
-                            : "error"
-                          : conn.last_test_status;
-
-                        return (
-                          <Card key={conn.id} className="flex flex-col justify-between">
-                            <CardHeader className="pb-2.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <CardTitle className="text-sm truncate">
-                                      {conn.name}
-                                    </CardTitle>
-                                    {conn.is_default && (
-                                      <Badge
-                                        variant="secondary"
-                                        className="text-[10px] h-4 px-1.5 bg-primary/10 text-primary border-primary/20"
-                                      >
-                                        <Star className="w-2.5 h-2.5 mr-0.5 fill-current" />
-                                        Default
-                                      </Badge>
-                                    )}
-                                  </div>
-                                  <CardDescription className="text-xs font-mono mt-0.5 truncate">
-                                    {conn.model_id}
-                                  </CardDescription>
-                                </div>
-
-                                <Badge variant="outline" className="text-[10px] shrink-0">
-                                  {getProviderLabel(conn.provider)}
-                                </Badge>
-                              </div>
-                            </CardHeader>
-
-                            <CardContent className="pb-3 space-y-2.5 text-xs">
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                                <span className="inline-flex items-center gap-1 font-mono">
-                                  <KeyRound className="w-3 h-3" />
-                                  {conn.api_key_hint || "No key"}
-                                </span>
-
-                                {conn.purpose === "chat" && (
-                                  <span className="font-mono">
-                                    {conn.context_window_tokens.toLocaleString()} ctx
+                          return (
+                            <tr key={conn.id} className="transition-colors hover:bg-muted/40">
+                              <td className="max-w-xs px-4 py-3 align-middle">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-[13px] font-semibold text-foreground">
+                                    {conn.name}
                                   </span>
-                                )}
-
-                                {conn.purpose === "embedding" && (
-                                  <span className="font-mono">
-                                    {conn.embedding_dim
-                                      ? `${conn.embedding_dim}d`
-                                      : "Dim unprobed"}
-                                  </span>
-                                )}
-
-                                {typeof conn.usage_count === "number" &&
-                                  conn.usage_count > 0 && (
-                                    <span className="inline-flex items-center gap-1">
-                                      <Database className="w-3 h-3" />
-                                      Used by {conn.usage_count} KB
-                                      {conn.usage_count === 1 ? "" : "s"}
-                                    </span>
+                                  {conn.is_default && (
+                                    <Badge variant="info" className="text-[10px]">
+                                      <Star className="fill-current" aria-hidden="true" />
+                                      Default
+                                    </Badge>
                                   )}
-                              </div>
-
-                              {conn.base_url && (
-                                <p className="text-[11px] font-mono text-muted-foreground truncate bg-muted/40 rounded-md px-2 py-1">
-                                  {conn.base_url}
+                                </div>
+                                <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                                  {conn.model_id}
                                 </p>
-                              )}
-
-                              <div className="flex items-center justify-between gap-2 pt-0.5">
-                                {status === "ok" ? (
-                                  <Badge
-                                    variant="outline"
-                                    className="bg-green-soft text-green border-green/30 text-[10px]"
-                                  >
-                                    <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
-                                    {liveProbe
-                                      ? `OK (${liveProbe.latency_ms}ms)`
-                                      : "Last test: OK"}
-                                  </Badge>
-                                ) : status === "error" ? (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-destructive border-destructive/40 text-[10px]"
-                                  >
-                                    <AlertTriangle className="w-3 h-3 mr-1" />
-                                    {liveProbe?.error_code || "Last test: Error"}
-                                  </Badge>
-                                ) : (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-muted-foreground text-[10px]"
-                                  >
-                                    <Clock className="w-3 h-3 mr-1" />
-                                    Untested
-                                  </Badge>
-                                )}
-
-                                <span className="text-[11px] text-muted-foreground">
-                                  {formatRelativeTime(conn.last_tested_at)}
-                                </span>
-                              </div>
-
-                              {(liveProbe?.error || conn.last_test_error) &&
-                                status === "error" && (
-                                  <p className="text-[11px] text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-2.5 py-1.5 break-words">
-                                    {liveProbe?.error || conn.last_test_error}
+                                {conn.base_url && (
+                                  <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                                    {conn.base_url}
                                   </p>
                                 )}
-                            </CardContent>
-
-                            {canAdmin && (
-                              <CardFooter className="pt-2 border-t border-border/60 flex items-center justify-between gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 text-xs"
-                                  disabled={isTesting}
-                                  onClick={() => void handleInlineTest(conn)}
-                                >
-                                  {isTesting ? (
-                                    <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-                                  ) : (
-                                    <Play className="w-3.5 h-3.5 mr-1" />
+                              </td>
+                              <td className="px-4 py-3 align-middle whitespace-nowrap">
+                                <Badge variant="outline">{getProviderLabel(conn.provider)}</Badge>
+                              </td>
+                              <td className="px-4 py-3 align-middle">
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <KeyRound className="size-3" aria-hidden="true" />
+                                    {conn.api_key_hint || "No key"}
+                                  </span>
+                                  {conn.purpose === "chat" && (
+                                    <span className="font-mono">
+                                      {conn.context_window_tokens.toLocaleString()} ctx
+                                    </span>
                                   )}
-                                  Test
-                                </Button>
-
-                                <div className="flex items-center gap-1">
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-7 text-xs"
-                                    onClick={() => handleOpenEdit(conn)}
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5 mr-1" />
-                                    Edit
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    aria-label={`Delete ${conn.name}`}
-                                    className="h-7 text-xs text-muted-foreground hover:text-destructive"
-                                    onClick={() => {
-                                      setDeleteError(null);
-                                      setDeleteTarget(conn);
-                                    }}
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  </Button>
+                                  {conn.purpose === "embedding" && (
+                                    <span className="font-mono">
+                                      {conn.embedding_dim
+                                        ? `${conn.embedding_dim}d`
+                                        : "Dim unprobed"}
+                                    </span>
+                                  )}
+                                  {typeof conn.usage_count === "number" && conn.usage_count > 0 && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Database className="size-3" aria-hidden="true" />
+                                      {conn.usage_count} KB{conn.usage_count === 1 ? "" : "s"}
+                                    </span>
+                                  )}
                                 </div>
-                              </CardFooter>
-                            )}
-                          </Card>
-                        );
-                      })}
-                    </div>
-                  </section>
+                              </td>
+                              <td className="max-w-[220px] px-4 py-3 align-middle">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {status === "ok" ? (
+                                    <Badge variant="success">
+                                      <CheckCircle2 aria-hidden="true" />
+                                      {liveProbe ? `OK (${liveProbe.latency_ms}ms)` : "OK"}
+                                    </Badge>
+                                  ) : status === "error" ? (
+                                    <Badge variant="destructive">
+                                      <AlertTriangle aria-hidden="true" />
+                                      {liveProbe?.error_code || "Error"}
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="secondary">
+                                      <Clock aria-hidden="true" />
+                                      Untested
+                                    </Badge>
+                                  )}
+                                  <span className="text-[11px] text-muted-foreground">
+                                    {formatRelativeTime(conn.last_tested_at)}
+                                  </span>
+                                </div>
+                                {(liveProbe?.error || conn.last_test_error) &&
+                                  status === "error" && (
+                                    <p className="mt-1 line-clamp-2 text-[11px] text-destructive">
+                                      {liveProbe?.error || conn.last_test_error}
+                                    </p>
+                                  )}
+                              </td>
+                              {canAdmin && (
+                                <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      disabled={isTesting}
+                                      onClick={() => void handleInlineTest(conn)}
+                                      className="cursor-pointer"
+                                    >
+                                      {isTesting ? (
+                                        <Loader2 className="animate-spin" aria-hidden="true" />
+                                      ) : (
+                                        <Play aria-hidden="true" />
+                                      )}
+                                      Test
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() => handleOpenEdit(conn)}
+                                      className="cursor-pointer"
+                                    >
+                                      <Edit3 aria-hidden="true" />
+                                      Edit
+                                    </Button>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={`Delete ${conn.name}`}
+                                      className="cursor-pointer text-muted-foreground hover:text-destructive"
+                                      onClick={() => {
+                                        setDeleteError(null);
+                                        setDeleteTarget(conn);
+                                      }}
+                                    >
+                                      <Trash2 aria-hidden="true" />
+                                    </Button>
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </DataTableShell>
                 );
               })}
             </div>
@@ -661,7 +638,7 @@ export default function ModelsPage() {
         />
       )}
 
-      <Dialog
+      <AlertDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) {
@@ -670,46 +647,40 @@ export default function ModelsPage() {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle>Delete Model Connection</DialogTitle>
-            <DialogDescription className="text-xs mt-1">
-              Permanently remove <strong>{deleteTarget?.name}</strong> and its encrypted
-              API key from this workspace. Embedding connections actively used by a
-              Knowledge Base cannot be deleted until that Knowledge Base is re-indexed or
-              removed.
-            </DialogDescription>
-          </DialogHeader>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Model Connection</AlertDialogTitle>
+            <AlertDialogDescription>
+              Permanently remove <strong>{deleteTarget?.name}</strong> and its encrypted API key
+              from this workspace. Embedding connections actively used by a Knowledge Base cannot be
+              deleted until that Knowledge Base is re-indexed or removed.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
 
           {deleteError && (
-            <DialogBody className="p-5">
-              <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive">
-                {deleteError}
-              </p>
-            </DialogBody>
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive"
+            >
+              {deleteError}
+            </p>
           )}
 
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              variant="ghost"
-              onClick={() => setDeleteTarget(null)}
-              disabled={deleting}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
+              size="sm"
               onClick={() => void handleConfirmDelete()}
               disabled={deleting}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              {deleting && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+              {deleting && <Loader2 className="animate-spin" aria-hidden="true" />}
               Delete Connection
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageShell>
   );
 }

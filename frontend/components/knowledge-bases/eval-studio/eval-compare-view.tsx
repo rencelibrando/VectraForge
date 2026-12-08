@@ -2,9 +2,15 @@
 
 import React, { useEffect, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, GitCompare, Loader2, Minus } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  MetricStrip,
+  MetricStripItem,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { SelectField } from "@/components/ui/select";
 import { apiFetch, ApiError } from "@/lib/api-client";
 import {
@@ -40,7 +46,7 @@ function DeltaBadge({
 }) {
   if (delta === null || delta === undefined || !Number.isFinite(Number(delta))) {
     return (
-      <Badge variant="outline" className="text-[10px] font-mono">
+      <Badge variant="outline" className="font-mono text-[10px]">
         --
       </Badge>
     );
@@ -48,26 +54,21 @@ function DeltaBadge({
   const num = Number(delta);
   if (Math.abs(num) < 0.0001) {
     return (
-      <Badge variant="outline" className="text-[10px] font-mono text-muted-foreground">
-        <Minus className="w-3 h-3 mr-0.5" aria-hidden="true" />
-        0
+      <Badge variant="outline" className="font-mono text-[10px] text-muted-foreground">
+        <Minus aria-hidden="true" />0
       </Badge>
     );
   }
   const isGood = invertGood ? num < 0 : num > 0;
   return (
     <Badge
-      variant="outline"
-      className={
-        isGood
-          ? "text-[10px] font-mono bg-green-soft text-green border-green/30"
-          : "text-[10px] font-mono bg-destructive/10 text-destructive border-destructive/30"
-      }
+      variant={isGood ? "success" : "destructive"}
+      className="font-mono text-[10px] tabular-nums"
     >
       {num > 0 ? (
-        <ArrowUpRight className="w-3 h-3 mr-0.5" aria-hidden="true" />
+        <ArrowUpRight aria-hidden="true" />
       ) : (
-        <ArrowDownRight className="w-3 h-3 mr-0.5" aria-hidden="true" />
+        <ArrowDownRight aria-hidden="true" />
       )}
       {formatMetricDelta(num, kind)}
     </Badge>
@@ -138,18 +139,21 @@ export function EvalCompareView({
 
   if (selectableRuns.length < 2) {
     return (
-      <Card className="rounded-2xl border-border bg-card">
-        <CardContent className="py-10 text-center space-y-2">
-          <GitCompare className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
-          <p className="text-sm font-medium text-foreground">
-            At least two completed runs are needed for A/B comparison
-          </p>
-          <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            Launch a baseline run and a candidate run with different retrieval, chunking, prompt,
-            or LLM settings to inspect metric deltas and per-case regressions.
-          </p>
-        </CardContent>
-      </Card>
+      <DataTableShell
+        empty
+        emptyState={
+          <div className="mx-auto flex max-w-md flex-col items-center gap-2">
+            <GitCompare className="size-6 text-muted-foreground" aria-hidden="true" />
+            <p className="text-sm font-medium text-foreground">
+              At least two completed runs are needed for A/B comparison
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Launch a baseline run and a candidate run with different retrieval, chunking, prompt,
+              or LLM settings to inspect metric deltas and per-case regressions.
+            </p>
+          </div>
+        }
+      />
     );
   }
 
@@ -160,302 +164,290 @@ export function EvalCompareView({
     filter === "all" ? true : item.classification === filter
   );
 
-  const metricCards = comparison
+  const retrievalMetrics = comparison
     ? [
         {
           label: "Recall@K",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.recall_at_k),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.recall_at_k),
           delta: comparison.deltas.recall_at_k,
-          kind: "percent" as const,
         },
         {
           label: "MRR",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.mrr),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.mrr),
           delta: comparison.deltas.mrr,
-          kind: "percent" as const,
         },
         {
           label: "NDCG",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.ndcg),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.ndcg),
           delta: comparison.deltas.ndcg,
-          kind: "percent" as const,
         },
         {
           label: "Citation Hit",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.citation_hit_rate),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.citation_hit_rate),
           delta: comparison.deltas.citation_hit_rate,
-          kind: "percent" as const,
         },
+      ]
+    : [];
+
+  const generationMetrics = comparison
+    ? [
         {
           label: "Abstention",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.abstention_accuracy),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.abstention_accuracy),
           delta: comparison.deltas.abstention_accuracy,
-          kind: "percent" as const,
         },
         {
           label: "Faithfulness",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.faithfulness),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.faithfulness),
           delta: comparison.deltas.faithfulness,
-          kind: "percent" as const,
         },
         {
           label: "Relevancy",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.answer_relevancy),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.answer_relevancy),
           delta: comparison.deltas.answer_relevancy,
-          kind: "percent" as const,
         },
         {
           label: "Correctness",
           a: formatMetricPercent(comparison.run_a.aggregate_metrics?.answer_correctness),
           b: formatMetricPercent(comparison.run_b.aggregate_metrics?.answer_correctness),
           delta: comparison.deltas.answer_correctness,
-          kind: "percent" as const,
         },
       ]
     : [];
 
   return (
     <div className="space-y-4">
-      <Card className="rounded-2xl border-border bg-card">
-        <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5 min-w-0">
-            <p className="text-[11px] font-medium text-muted-foreground">Run A (Baseline)</p>
-            <SelectField
-              ariaLabel="Run A Baseline"
-              value={runAId}
-              onValueChange={onRunAIdChange}
-              options={runOptions}
-            />
-          </div>
-          <div className="space-y-1.5 min-w-0">
-            <p className="text-[11px] font-medium text-muted-foreground">Run B (Candidate)</p>
-            <SelectField
-              ariaLabel="Run B Candidate"
-              value={runBId}
-              onValueChange={onRunBIdChange}
-              options={runOptions}
-            />
-          </div>
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2">
+        <div className="min-w-0 space-y-1">
+          <Label className="text-[11px] font-medium text-muted-foreground">Run A (Baseline)</Label>
+          <SelectField
+            ariaLabel="Run A Baseline"
+            size="sm"
+            value={runAId}
+            onValueChange={onRunAIdChange}
+            options={runOptions}
+          />
+        </div>
+        <div className="min-w-0 space-y-1">
+          <Label className="text-[11px] font-medium text-muted-foreground">
+            Run B (Candidate)
+          </Label>
+          <SelectField
+            ariaLabel="Run B Candidate"
+            size="sm"
+            value={runBId}
+            onValueChange={onRunBIdChange}
+            options={runOptions}
+          />
+        </div>
+      </div>
 
       {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
 
       {loading && (
-        <div className="py-10 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-          Computing side-by-side comparison...
+        <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+          <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+          Computing side-by-side comparison…
         </div>
       )}
 
       {!loading && comparison && (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {metricCards.map((card) => (
-              <Card key={card.label} className="rounded-2xl border-border bg-card">
-                <CardContent className="p-3.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {card.label}
-                    </span>
-                    <DeltaBadge delta={card.delta} kind={card.kind} />
-                  </div>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-base font-semibold font-mono text-foreground">
-                      {card.b}
-                    </span>
-                    <span className="text-[11px] font-mono text-muted-foreground">
-                      vs {card.a}
-                    </span>
-                  </div>
-                </CardContent>
-              </Card>
+          <MetricStrip columns={4}>
+            {retrievalMetrics.map((m) => (
+              <MetricStripItem
+                key={m.label}
+                label={m.label}
+                value={m.b}
+                valueClassName="text-lg font-mono"
+                subtext={`Baseline: ${m.a}`}
+                icon={<DeltaBadge delta={m.delta} kind="percent" />}
+              />
             ))}
-          </div>
+          </MetricStrip>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Card className="rounded-2xl border-border bg-card">
-              <CardContent className="p-3.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] text-muted-foreground">p50 Latency</p>
-                  <p className="text-sm font-mono font-semibold text-foreground">
-                    {comparison.run_b.aggregate_metrics?.p50_latency_ms ?? 0}ms{" "}
-                    <span className="text-[11px] font-normal text-muted-foreground">
-                      (vs {comparison.run_a.aggregate_metrics?.p50_latency_ms ?? 0}ms)
-                    </span>
-                  </p>
-                </div>
-                <DeltaBadge delta={comparison.deltas.p50_latency_ms} kind="ms" invertGood />
-              </CardContent>
-            </Card>
-            <Card className="rounded-2xl border-border bg-card">
-              <CardContent className="p-3.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] text-muted-foreground">p95 Latency</p>
-                  <p className="text-sm font-mono font-semibold text-foreground">
-                    {comparison.run_b.aggregate_metrics?.p95_latency_ms ?? 0}ms{" "}
-                    <span className="text-[11px] font-normal text-muted-foreground">
-                      (vs {comparison.run_a.aggregate_metrics?.p95_latency_ms ?? 0}ms)
-                    </span>
-                  </p>
-                </div>
-                <DeltaBadge delta={comparison.deltas.p95_latency_ms} kind="ms" invertGood />
-              </CardContent>
-            </Card>
-            <Card className="rounded-2xl border-border bg-card">
-              <CardContent className="p-3.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] text-muted-foreground">Total Tokens Delta</p>
-                  <p className="text-sm font-mono font-semibold text-foreground">
-                    {(
-                      (comparison.run_b.aggregate_metrics?.total_input_tokens ?? 0) +
-                      (comparison.run_b.aggregate_metrics?.total_output_tokens ?? 0)
-                    ).toLocaleString()}{" "}
-                    tok
-                  </p>
-                </div>
+          <MetricStrip columns={4}>
+            {generationMetrics.map((m) => (
+              <MetricStripItem
+                key={m.label}
+                label={m.label}
+                value={m.b}
+                valueClassName="text-lg font-mono"
+                subtext={`Baseline: ${m.a}`}
+                icon={<DeltaBadge delta={m.delta} kind="percent" />}
+              />
+            ))}
+          </MetricStrip>
+
+          <MetricStrip columns={3}>
+            <MetricStripItem
+              label="p50 Latency"
+              value={`${comparison.run_b.aggregate_metrics?.p50_latency_ms ?? 0}ms`}
+              valueClassName="text-base font-mono"
+              subtext={`Baseline: ${comparison.run_a.aggregate_metrics?.p50_latency_ms ?? 0}ms`}
+              icon={<DeltaBadge delta={comparison.deltas.p50_latency_ms} kind="ms" invertGood />}
+            />
+            <MetricStripItem
+              label="p95 Latency"
+              value={`${comparison.run_b.aggregate_metrics?.p95_latency_ms ?? 0}ms`}
+              valueClassName="text-base font-mono"
+              subtext={`Baseline: ${comparison.run_a.aggregate_metrics?.p95_latency_ms ?? 0}ms`}
+              icon={<DeltaBadge delta={comparison.deltas.p95_latency_ms} kind="ms" invertGood />}
+            />
+            <MetricStripItem
+              label="Total Tokens"
+              value={`${(
+                (comparison.run_b.aggregate_metrics?.total_input_tokens ?? 0) +
+                (comparison.run_b.aggregate_metrics?.total_output_tokens ?? 0)
+              ).toLocaleString()} tok`}
+              valueClassName="text-base font-mono"
+              icon={
                 <DeltaBadge delta={comparison.deltas.total_tokens} kind="tokens" invertGood />
-              </CardContent>
-            </Card>
-          </div>
+              }
+            />
+          </MetricStrip>
 
           {configDiffs.length > 0 && (
-            <Card className="rounded-2xl border-border bg-card">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Configuration Differences</CardTitle>
-              </CardHeader>
-              <CardContent className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-border text-left text-muted-foreground">
-                      <th className="py-2 pr-3 font-medium">Setting</th>
-                      <th className="py-2 pr-3 font-medium">Run A</th>
-                      <th className="py-2 font-medium">Run B</th>
+            <DataTableShell
+              header={
+                <span className="text-xs font-semibold text-foreground">
+                  Configuration Differences ({configDiffs.length})
+                </span>
+              }
+            >
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border bg-muted/25 text-[11px] text-muted-foreground">
+                    <th scope="col" className="px-4 py-2 font-medium">
+                      Setting
+                    </th>
+                    <th scope="col" className="px-4 py-2 font-medium">
+                      Run A
+                    </th>
+                    <th scope="col" className="px-4 py-2 font-medium">
+                      Run B
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {configDiffs.map((row) => (
+                    <tr key={row.field}>
+                      <td className="px-4 py-2 font-medium text-foreground">{row.field}</td>
+                      <td className="px-4 py-2 font-mono text-muted-foreground">{row.valueA}</td>
+                      <td className="px-4 py-2 font-mono text-foreground">{row.valueB}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {configDiffs.map((row) => (
-                      <tr key={row.field} className="border-b border-border/50 last:border-0">
-                        <td className="py-2 pr-3 font-medium text-foreground">{row.field}</td>
-                        <td className="py-2 pr-3 font-mono text-muted-foreground">{row.valueA}</td>
-                        <td className="py-2 font-mono text-foreground">{row.valueB}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </CardContent>
-            </Card>
+                  ))}
+                </tbody>
+              </table>
+            </DataTableShell>
           )}
 
-          <Card className="rounded-2xl border-border bg-card">
-            <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <CardTitle className="text-sm">
-                Per-Case Comparison ({comparison.summary.total_compared} cases)
-              </CardTitle>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    ["all", `All (${comparison.summary.total_compared})`],
-                    ["regressed", `Regressed (${comparison.summary.regressed_count})`],
-                    ["improved", `Improved (${comparison.summary.improved_count})`],
-                    ["unchanged", `Unchanged (${comparison.summary.unchanged_count})`],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setFilter(key)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                      filter === key
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2.5">
-              {visibleCases.length === 0 ? (
-                <p className="text-xs text-muted-foreground py-4 text-center">
-                  No cases match the selected diff filter.
-                </p>
-              ) : (
-                visibleCases.map((item) => (
-                  <div
-                    key={item.case_id}
-                    className="rounded-xl border border-border p-3 space-y-2 bg-muted/10"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-foreground min-w-0 flex-1">
-                        {item.question}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {item.reasons.map((r, idx) => (
-                          <Badge key={idx} variant="outline" className="text-[10px] font-mono">
-                            {r}
-                          </Badge>
-                        ))}
-                        <Badge
-                          variant="outline"
-                          className={
-                            item.classification === "improved"
-                              ? "text-[10px] bg-green-soft text-green border-green/30"
-                              : item.classification === "regressed"
-                                ? "text-[10px] bg-destructive/10 text-destructive border-destructive/30"
-                                : "text-[10px]"
-                          }
-                        >
-                          {item.classification}
+          <DataTableShell
+            header={
+              <>
+                <span className="text-xs font-semibold text-foreground tabular-nums">
+                  Per-Case Comparison ({comparison.summary.total_compared} cases)
+                </span>
+                <SegmentedControlField
+                  ariaLabel="Filter comparison cases"
+                  size="sm"
+                  value={filter}
+                  onValueChange={setFilter}
+                  options={[
+                    { value: "all", label: `All (${comparison.summary.total_compared})` },
+                    {
+                      value: "regressed",
+                      label: `Regressed (${comparison.summary.regressed_count})`,
+                    },
+                    {
+                      value: "improved",
+                      label: `Improved (${comparison.summary.improved_count})`,
+                    },
+                    {
+                      value: "unchanged",
+                      label: `Unchanged (${comparison.summary.unchanged_count})`,
+                    },
+                  ]}
+                />
+              </>
+            }
+            empty={visibleCases.length === 0}
+            emptyState={
+              <p className="text-xs text-muted-foreground">
+                No cases match the selected diff filter.
+              </p>
+            }
+          >
+            <div className="divide-y divide-border">
+              {visibleCases.map((item) => (
+                <div key={item.case_id} className="space-y-2.5 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 flex-1 text-xs font-medium text-foreground">
+                      {item.question}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.reasons.map((r, idx) => (
+                        <Badge key={idx} variant="outline" className="font-mono text-[10px]">
+                          {r}
                         </Badge>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
-                      <div className="rounded-lg border border-border/70 bg-card p-2.5 space-y-1">
-                        <div className="flex items-center justify-between text-muted-foreground font-mono">
-                          <span>Run A</span>
-                          <span>
-                            Recall {formatMetricPercent(item.run_a?.recall_at_k)} &middot; MRR{" "}
-                            {formatMetricPercent(item.run_a?.mrr)} &middot; Faith{" "}
-                            {formatMetricPercent(item.run_a?.faithfulness_score)}
-                          </span>
-                        </div>
-                        {item.run_a?.generated_answer && (
-                          <p className="text-foreground line-clamp-3">
-                            {item.run_a.generated_answer}
-                          </p>
-                        )}
-                      </div>
-                      <div className="rounded-lg border border-border/70 bg-card p-2.5 space-y-1">
-                        <div className="flex items-center justify-between text-muted-foreground font-mono">
-                          <span>Run B</span>
-                          <span>
-                            Recall {formatMetricPercent(item.run_b?.recall_at_k)} &middot; MRR{" "}
-                            {formatMetricPercent(item.run_b?.mrr)} &middot; Faith{" "}
-                            {formatMetricPercent(item.run_b?.faithfulness_score)}
-                          </span>
-                        </div>
-                        {item.run_b?.generated_answer && (
-                          <p className="text-foreground line-clamp-3">
-                            {item.run_b.generated_answer}
-                          </p>
-                        )}
-                      </div>
+                      ))}
+                      <Badge
+                        variant={
+                          item.classification === "improved"
+                            ? "success"
+                            : item.classification === "regressed"
+                              ? "destructive"
+                              : "outline"
+                        }
+                      >
+                        {item.classification}
+                      </Badge>
                     </div>
                   </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
+
+                  <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-md border border-border bg-muted/15 text-[11px] md:grid-cols-2 md:divide-x md:divide-y-0">
+                    <div className="space-y-1 px-3 py-2">
+                      <div className="flex items-center justify-between font-mono text-muted-foreground tabular-nums">
+                        <span className="font-semibold text-foreground">Run A</span>
+                        <span>
+                          Recall {formatMetricPercent(item.run_a?.recall_at_k)} &middot; MRR{" "}
+                          {formatMetricPercent(item.run_a?.mrr)} &middot; Faith{" "}
+                          {formatMetricPercent(item.run_a?.faithfulness_score)}
+                        </span>
+                      </div>
+                      {item.run_a?.generated_answer && (
+                        <p className="line-clamp-3 text-foreground">
+                          {item.run_a.generated_answer}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1 px-3 py-2">
+                      <div className="flex items-center justify-between font-mono text-muted-foreground tabular-nums">
+                        <span className="font-semibold text-foreground">Run B</span>
+                        <span>
+                          Recall {formatMetricPercent(item.run_b?.recall_at_k)} &middot; MRR{" "}
+                          {formatMetricPercent(item.run_b?.mrr)} &middot; Faith{" "}
+                          {formatMetricPercent(item.run_b?.faithfulness_score)}
+                        </span>
+                      </div>
+                      {item.run_b?.generated_answer && (
+                        <p className="line-clamp-3 text-foreground">
+                          {item.run_b.generated_answer}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </DataTableShell>
         </>
       )}
     </div>

@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Loader2, Play, ShieldCheck } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { PropertyList, PropertyRow, StatusBanner } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -210,31 +210,32 @@ function EvalRunLauncherForm({
   };
 
   return (
-    <DialogContent className="sm:max-w-2xl rounded-2xl border-border bg-card">
-      <form onSubmit={handleSubmit} className="flex flex-col min-h-0 gap-4">
-        <DialogHeader>
-          <DialogTitle>Launch Evaluation Run</DialogTitle>
-          <DialogDescription className="text-xs">
-            Benchmark retrieval and generation quality with isolated candidate settings.
-          </DialogDescription>
-        </DialogHeader>
+    <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogHeader className="border-b border-border px-5 py-4">
+        <DialogTitle>Launch Evaluation Run</DialogTitle>
+        <DialogDescription>
+          Benchmark retrieval and generation quality with isolated candidate settings.
+        </DialogDescription>
+      </DialogHeader>
 
-        <DialogBody className="space-y-4">
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DialogBody className="space-y-4 px-5 py-4">
           {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
 
-          <div className="rounded-xl border border-border bg-muted/25 px-3 py-2.5 flex items-start gap-2 text-[11px] text-muted-foreground">
-            <ShieldCheck className="w-4 h-4 text-green shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="flex items-start gap-2 rounded-md border border-border bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
+            <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-green" aria-hidden="true" />
             <span>
-              Ephemeral overrides execute in isolation with semantic cache bypassed and never
-              mutate your live Knowledge Base configuration.
+              Ephemeral overrides execute in isolation with semantic cache bypassed and never mutate
+              your live Knowledge Base configuration.
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label className="text-xs font-medium">Dataset</Label>
               <SelectField
                 ariaLabel="Evaluation dataset"
+                size="sm"
                 value={datasetId}
                 onValueChange={setDatasetId}
                 options={datasets.map((d) => ({
@@ -252,16 +253,16 @@ function EvalRunLauncherForm({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Cohere Rerank + Window 1"
-                className="h-9 text-xs rounded-xl"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label className="text-xs font-medium">Evaluation Mode</Label>
               <SelectField
                 ariaLabel="Evaluation mode"
+                size="sm"
                 value={mode}
                 onValueChange={(val) => setMode(val as EvalRunMode)}
                 options={[
@@ -274,6 +275,7 @@ function EvalRunLauncherForm({
               <Label className="text-xs font-medium">Baseline Run (Optional)</Label>
               <SelectField
                 ariaLabel="Baseline run"
+                size="sm"
                 value={baselineRunId}
                 onValueChange={setBaselineRunId}
                 options={[
@@ -285,11 +287,12 @@ function EvalRunLauncherForm({
           </div>
 
           {mode === "full_rag" && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-xs font-medium">Candidate Generation LLM</Label>
                 <SelectField
                   ariaLabel="Candidate generation LLM"
+                  size="sm"
                   value={llmConnectionId}
                   onValueChange={setLlmConnectionId}
                   options={llmOptions}
@@ -299,6 +302,7 @@ function EvalRunLauncherForm({
                 <Label className="text-xs font-medium">LLM-as-a-Judge Connection</Label>
                 <SelectField
                   ariaLabel="Judge LLM connection"
+                  size="sm"
                   value={judgeLlmConnectionId}
                   onValueChange={setJudgeLlmConnectionId}
                   options={llmOptions}
@@ -307,13 +311,13 @@ function EvalRunLauncherForm({
             </div>
           )}
 
-          <div className="rounded-xl border border-border p-3.5 space-y-3 bg-muted/10">
+          <div className="space-y-3 border-t border-border pt-3.5">
             <p className="text-xs font-semibold text-foreground">
               Ephemeral Pipeline Overrides (Optional)
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="space-y-1">
-                <Label htmlFor="ov-top-k" className="text-[11px]">
+                <Label htmlFor="ov-top-k" className="text-[11px] text-muted-foreground">
                   Top K
                 </Label>
                 <Input
@@ -323,11 +327,11 @@ function EvalRunLauncherForm({
                   max={50}
                   value={topK}
                   onChange={(e) => setTopK(e.target.value)}
-                  className="h-8 text-xs rounded-lg"
+                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor="ov-min-sim" className="text-[11px]">
+                <Label htmlFor="ov-min-sim" className="text-[11px] text-muted-foreground">
                   Min Similarity
                 </Label>
                 <Input
@@ -338,11 +342,11 @@ function EvalRunLauncherForm({
                   max={1}
                   value={minSimilarity}
                   onChange={(e) => setMinSimilarity(e.target.value)}
-                  className="h-8 text-xs rounded-lg"
+                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[11px]">Reranker</Label>
+                <Label className="text-[11px] text-muted-foreground">Reranker</Label>
                 <SelectField
                   size="sm"
                   ariaLabel="Reranker override"
@@ -357,7 +361,7 @@ function EvalRunLauncherForm({
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[11px]">Neighbor Window</Label>
+                <Label className="text-[11px] text-muted-foreground">Neighbor Window</Label>
                 <SelectField
                   size="sm"
                   ariaLabel="Neighbor window override"
@@ -372,29 +376,46 @@ function EvalRunLauncherForm({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-              <label className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card px-2.5 py-2 text-xs cursor-pointer">
-                <span>Query Rewrite</span>
-                <Switch
-                  size="sm"
-                  checked={queryRewriteEnabled}
-                  onCheckedChange={setQueryRewriteEnabled}
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card px-2.5 py-2 text-xs cursor-pointer">
-                <span>MMR Diversity</span>
-                <Switch size="sm" checked={mmrEnabled} onCheckedChange={setMmrEnabled} />
-              </label>
-              <label className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card px-2.5 py-2 text-xs cursor-pointer">
-                <span>NLI Grounding</span>
-                <Switch size="sm" checked={nliEnabled} onCheckedChange={setNliEnabled} />
-              </label>
-            </div>
+            <PropertyList>
+              <PropertyRow
+                label="Query Rewrite"
+                control={
+                  <Switch
+                    aria-label="Enable query rewrite override"
+                    size="sm"
+                    checked={queryRewriteEnabled}
+                    onCheckedChange={setQueryRewriteEnabled}
+                  />
+                }
+              />
+              <PropertyRow
+                label="MMR Diversity"
+                control={
+                  <Switch
+                    aria-label="Enable MMR diversity override"
+                    size="sm"
+                    checked={mmrEnabled}
+                    onCheckedChange={setMmrEnabled}
+                  />
+                }
+              />
+              <PropertyRow
+                label="NLI Grounding"
+                control={
+                  <Switch
+                    aria-label="Enable NLI grounding override"
+                    size="sm"
+                    checked={nliEnabled}
+                    onCheckedChange={setNliEnabled}
+                  />
+                }
+              />
+            </PropertyList>
 
             {mode === "full_rag" && (
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
                 <div className="space-y-1">
-                  <Label htmlFor="ov-temp" className="text-[11px]">
+                  <Label htmlFor="ov-temp" className="text-[11px] text-muted-foreground">
                     Temperature
                   </Label>
                   <Input
@@ -405,11 +426,11 @@ function EvalRunLauncherForm({
                     max={2}
                     value={temperature}
                     onChange={(e) => setTemperature(e.target.value)}
-                    className="h-8 text-xs rounded-lg"
+                    className="tabular-nums"
                   />
                 </div>
-                <div className="sm:col-span-3 space-y-1">
-                  <Label htmlFor="ov-sys-prompt" className="text-[11px]">
+                <div className="space-y-1 sm:col-span-3">
+                  <Label htmlFor="ov-sys-prompt" className="text-[11px] text-muted-foreground">
                     System Prompt Override (leave blank to use live prompt)
                   </Label>
                   <Textarea
@@ -417,8 +438,8 @@ function EvalRunLauncherForm({
                     rows={2}
                     value={systemPromptOverride}
                     onChange={(e) => setSystemPromptOverride(e.target.value)}
-                    placeholder="Optional candidate system prompt..."
-                    className="text-xs rounded-lg"
+                    placeholder="Optional candidate system prompt…"
+                    className="text-xs"
                   />
                 </div>
               </div>
@@ -426,24 +447,15 @@ function EvalRunLauncherForm({
           </div>
         </DialogBody>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            className="rounded-xl h-9 text-xs cursor-pointer"
-          >
+        <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+          <Button type="button" variant="outline" onClick={onClose} className="cursor-pointer">
             Cancel
           </Button>
-          <Button
-            type="submit"
-            disabled={submitting || !datasetId}
-            className="rounded-xl h-9 text-xs cursor-pointer"
-          >
+          <Button type="submit" disabled={submitting || !datasetId} className="cursor-pointer">
             {submitting ? (
-              <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="animate-spin" aria-hidden="true" />
             ) : (
-              <Play className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <Play aria-hidden="true" />
             )}
             Launch Eval Run
           </Button>

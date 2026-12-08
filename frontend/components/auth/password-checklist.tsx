@@ -20,7 +20,6 @@ interface PasswordChecklistProps {
   visible?: boolean;
 }
 
-/** Live password requirements list with a strength meter. */
 export function PasswordChecklist({
   password,
   id,
@@ -34,18 +33,18 @@ export function PasswordChecklist({
       aria-live="polite"
       className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-in-out ${
         visible
-          ? "grid-rows-[1fr] opacity-100 mt-2"
-          : "grid-rows-[0fr] opacity-0 pointer-events-none mt-0"
+          ? "mt-2 grid-rows-[1fr] opacity-100"
+          : "pointer-events-none mt-0 grid-rows-[0fr] opacity-0"
       }`}
     >
       <div className="overflow-hidden">
-        <div className="space-y-1.5 rounded-xl border border-border bg-muted/30 p-2.5">
+        <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-2.5">
           <div className="flex items-center gap-2">
             <div className="flex flex-1 gap-1" aria-hidden="true">
               {[1, 2, 3, 4].map((segment) => (
                 <div
                   key={segment}
-                  className={`h-1 flex-1 rounded-full transition-colors duration-300 ${
+                  className={`h-1 flex-1 rounded-full transition-colors duration-200 ${
                     score >= segment ? STRENGTH_COLORS[score] : "bg-border"
                   }`}
                 />
@@ -61,17 +60,19 @@ export function PasswordChecklist({
               return (
                 <li
                   key={rule.id}
-                  className={`flex items-center gap-1.5 text-[10px] transition-colors ${
+                  className={`flex items-center gap-1.5 text-[11px] transition-colors ${
                     met ? "text-green" : "text-muted-foreground"
                   }`}
                 >
                   {met ? (
-                    <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <Check className="size-3 shrink-0" aria-hidden="true" />
                   ) : (
-                    <X className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <X className="size-3 shrink-0" aria-hidden="true" />
                   )}
                   <span>{rule.label}</span>
-                  <span className="sr-only">{met ? "(met)" : "(not met)"}</span>
+                  <span className="sr-only">
+                    {met ? "(met)" : "(not met)"}
+                  </span>
                 </li>
               );
             })}

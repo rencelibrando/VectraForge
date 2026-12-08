@@ -22,17 +22,12 @@ import {
   X,
 } from "lucide-react";
 import { BulkActionsBar } from "@/components/knowledge-bases/bulk-actions-bar";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { DataTableShell, FilterToolbar, StatusBanner } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { formatQualityMetricBadges } from "@/lib/processing-config";
 import type { UploadProgressState } from "@/lib/upload-batch";
@@ -89,29 +84,23 @@ function formatDocBytes(bytes: number): string {
 function DocumentStatusBadge({ status, progress }: { status: string; progress: number }) {
   if (status === "ready") {
     return (
-      <Badge
-        variant="outline"
-        className="bg-green-soft text-green border-green/30 text-[11px]"
-      >
-        <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="success">
+        <CheckCircle2 aria-hidden="true" />
         Ready
       </Badge>
     );
   }
   if (status === "error") {
     return (
-      <Badge variant="destructive" className="text-[11px]">
-        <AlertTriangle className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="destructive">
+        <AlertTriangle aria-hidden="true" />
         Error
       </Badge>
     );
   }
   return (
-    <Badge
-      variant="outline"
-      className="bg-blue-soft text-blue-text border-blue-text/30 text-[11px] capitalize"
-    >
-      <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+    <Badge variant="info" className="capitalize tabular-nums">
+      <Loader2 className="animate-spin" aria-hidden="true" />
       {status} ({progress}%)
     </Badge>
   );
@@ -122,27 +111,24 @@ function FreshnessBadge({ doc }: { doc: KBDocument }) {
     doc.freshness_status || (doc.lifecycle_status === "archived" ? "archived" : "active");
   if (freshness === "archived") {
     return (
-      <Badge variant="outline" className="bg-muted text-muted-foreground border-border text-[10px]">
-        <Archive className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="secondary">
+        <Archive aria-hidden="true" />
         Archived
       </Badge>
     );
   }
   if (freshness === "expired") {
     return (
-      <Badge
-        variant="outline"
-        className="bg-destructive-soft text-destructive border-destructive/30 text-[10px]"
-      >
-        <Clock className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="destructive">
+        <Clock aria-hidden="true" />
         Expired
       </Badge>
     );
   }
   if (freshness === "expiring_soon") {
     return (
-      <Badge variant="outline" className="bg-gold-soft text-gold border-gold/30 text-[10px]">
-        <Clock className="w-3 h-3 mr-1" aria-hidden="true" />
+      <Badge variant="warning">
+        <Clock aria-hidden="true" />
         Expiring Soon
       </Badge>
     );
@@ -232,156 +218,171 @@ export function KbDocumentsTab({
   const allFilteredSelected =
     filteredIds.length > 0 && filteredIds.every((id) => selectedSet.has(id));
 
+  const freshnessOptions = FRESHNESS_FILTER_PILLS.map((pill) => ({
+    value: pill.value,
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <span>{pill.label}</span>
+        <span className="font-mono text-[10px] opacity-75 tabular-nums">
+          {freshnessCounts[pill.value] ?? 0}
+        </span>
+      </span>
+    ),
+  }));
+
   return (
     <div className="space-y-4">
       {canEdit && (
-        <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-          <CardContent className="p-4 sm:p-5 space-y-3">
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (!isReindexing) onDragActiveChange(true);
-              }}
-              onDragLeave={() => onDragActiveChange(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                onDragActiveChange(false);
-                if (!isReindexing && e.dataTransfer.files?.length) {
-                  void onUploadFiles(e.dataTransfer.files);
+        <div className="overflow-hidden rounded-lg border border-border bg-card">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isReindexing) onDragActiveChange(true);
+            }}
+            onDragLeave={() => onDragActiveChange(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              onDragActiveChange(false);
+              if (!isReindexing && e.dataTransfer.files?.length) {
+                void onUploadFiles(e.dataTransfer.files);
+              }
+            }}
+            className={`flex flex-col items-start justify-between gap-4 px-5 py-4 transition-colors sm:flex-row sm:items-center ${
+              isReindexing
+                ? "cursor-not-allowed bg-muted/20 opacity-60"
+                : isDragActive
+                  ? "bg-primary/5"
+                  : "hover:bg-muted/20"
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPTED_FILE_EXTENSIONS}
+              disabled={uploading || isReindexing}
+              aria-label="Select files to upload to knowledge base"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void onUploadFiles(e.target.files).finally(() => {
+                    if (fileInputRef.current) fileInputRef.current.value = "";
+                  });
                 }
               }}
-              className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${
-                isReindexing
-                  ? "border-border/50 bg-muted/20 opacity-60 cursor-not-allowed"
-                  : isDragActive
-                    ? "border-primary bg-primary/5"
-                    : "border-border hover:border-primary/50 bg-muted/15"
-              }`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept={ACCEPTED_FILE_EXTENSIONS}
-                disabled={uploading || isReindexing}
-                aria-label="Select files to upload to knowledge base"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    void onUploadFiles(e.target.files).finally(() => {
-                      if (fileInputRef.current) fileInputRef.current.value = "";
-                    });
-                  }
-                }}
-                className="hidden"
-              />
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mx-auto mb-2.5">
+              className="hidden"
+            />
+
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-foreground">
                 {uploading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Upload className="w-5 h-5" aria-hidden="true" />
+                  <Upload className="size-4" aria-hidden="true" />
                 )}
               </div>
-              <p className="text-sm font-semibold text-foreground">
-                {isReindexing
-                  ? "Uploads paused during re-indexing"
-                  : uploading && uploadProgress
-                    ? uploadProgress.totalBatches > 1
-                      ? `Uploading batch ${uploadProgress.currentBatch} of ${uploadProgress.totalBatches} (${uploadProgress.completedFiles}/${uploadProgress.totalFiles} files processed)…`
-                      : `Uploading ${uploadProgress.totalFiles} file(s) & enqueueing ingestion jobs…`
-                    : uploading
-                      ? "Uploading & enqueueing ingestion jobs…"
-                      : "Drop files here or click to upload"}
-              </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Bulk uploads supported (auto-batched, 50 MB max per file): PDF, DOCX, TXT, MD,
-                CSV, XLSX, PPTX, HTML, JSON, PNG, JPG.{" "}
-                <span className="text-gold font-medium">
-                  Legacy .doc is unsupported in v1.
-                </span>
-              </p>
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[13px] font-semibold text-foreground">
+                  {isReindexing
+                    ? "Uploads paused during re-indexing"
+                    : uploading && uploadProgress
+                      ? uploadProgress.totalBatches > 1
+                        ? `Uploading batch ${uploadProgress.currentBatch} of ${uploadProgress.totalBatches} (${uploadProgress.completedFiles}/${uploadProgress.totalFiles} files processed)…`
+                        : `Uploading ${uploadProgress.totalFiles} file(s) & enqueueing ingestion jobs…`
+                      : uploading
+                        ? "Uploading & enqueueing ingestion jobs…"
+                        : "Drop files here or upload documents"}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Auto-batched up to 50 MB per file: PDF, DOCX, TXT, MD, CSV, XLSX, PPTX, HTML,
+                  JSON, PNG, JPG.{" "}
+                  <span className="font-medium text-gold">Legacy .doc unsupported in v1.</span>
+                </p>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={uploading || isReindexing}
+              onClick={() => fileInputRef.current?.click()}
+              className="shrink-0 cursor-pointer"
+            >
+              <Upload aria-hidden="true" />
+              Select Files
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between gap-3 border-t border-border bg-muted/20 px-4 py-2.5 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
-                size="sm"
-                variant="outline"
-                disabled={uploading || isReindexing}
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-3 rounded-xl h-8 text-xs cursor-pointer"
+                variant="ghost"
+                size="xs"
+                onClick={() => onMetadataTagsChange((prev) => [...prev, { key: "", value: "" }])}
+                className="cursor-pointer"
               >
-                Select Files
+                <Plus aria-hidden="true" />
+                Add Metadata Tag
               </Button>
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onMetadataTagsChange((prev) => [...prev, { key: "", value: "" }])}
-                  className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              {metadataTags.map((tag, idx) => (
+                <div
+                  key={idx}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5"
                 >
-                  <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                  Add Metadata Tag
-                </Button>
-                {metadataTags.map((tag, idx) => (
-                  <div
-                    key={idx}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-1.5 py-0.5"
+                  <input
+                    value={tag.key}
+                    aria-label={`Metadata key ${idx + 1}`}
+                    onChange={(e) =>
+                      onMetadataTagsChange((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item))
+                      )
+                    }
+                    placeholder="key (e.g. dept)"
+                    className="w-24 bg-transparent px-1 text-[11px] focus:outline-none"
+                  />
+                  <span className="text-xs text-muted-foreground">:</span>
+                  <input
+                    value={tag.value}
+                    aria-label={`Metadata value ${idx + 1}`}
+                    onChange={(e) =>
+                      onMetadataTagsChange((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, value: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder="value (e.g. HR)"
+                    className="w-24 bg-transparent px-1 text-[11px] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onMetadataTagsChange((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="cursor-pointer text-muted-foreground hover:text-destructive"
+                    aria-label="Remove metadata tag"
                   >
-                    <input
-                      value={tag.key}
-                      aria-label={`Metadata key ${idx + 1}`}
-                      onChange={(e) =>
-                        onMetadataTagsChange((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item))
-                        )
-                      }
-                      placeholder="key (e.g. dept)"
-                      className="w-24 text-[11px] bg-transparent focus:outline-none px-1"
-                    />
-                    <span className="text-muted-foreground text-xs">:</span>
-                    <input
-                      value={tag.value}
-                      aria-label={`Metadata value ${idx + 1}`}
-                      onChange={(e) =>
-                        onMetadataTagsChange((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, value: e.target.value } : item
-                          )
-                        )
-                      }
-                      placeholder="value (e.g. HR)"
-                      className="w-24 text-[11px] bg-transparent focus:outline-none px-1"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onMetadataTagsChange((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="text-muted-foreground hover:text-destructive cursor-pointer"
-                      aria-label="Remove metadata tag"
-                    >
-                      <X className="w-3 h-3" aria-hidden="true" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
-                <Switch
-                  checked={replaceDuplicates}
-                  onCheckedChange={onReplaceDuplicatesChange}
-                  size="sm"
-                />
-                <span>Replace SHA-256 duplicates</span>
-              </label>
+                    <X className="size-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
             </div>
 
-            {uploadFeedback && (
-              <StatusBanner variant={uploadFeedback.type}>{uploadFeedback.message}</StatusBanner>
-            )}
-          </CardContent>
-        </Card>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
+              <Switch
+                checked={replaceDuplicates}
+                onCheckedChange={onReplaceDuplicatesChange}
+                size="sm"
+              />
+              <span>Replace SHA-256 duplicates</span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {uploadFeedback && (
+        <StatusBanner variant={uploadFeedback.type}>{uploadFeedback.message}</StatusBanner>
       )}
 
       {canEdit && selectedDocIds.length > 0 && (
@@ -394,300 +395,275 @@ export function KbDocumentsTab({
         />
       )}
 
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-sm font-semibold">Indexed Documents</CardTitle>
-              <CardDescription className="text-xs">
-                Stored privately in Supabase Storage. Progress updates automatically while the
-                bounded worker processes jobs.
-              </CardDescription>
+      <FilterToolbar>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-56">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={docSearch}
+              onChange={(e) => onDocSearchChange(e.target.value)}
+              aria-label="Filter uploaded filenames"
+              placeholder="Filter filenames…"
+              className="bg-card pl-8"
+            />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            aria-label="Refresh document list"
+            onClick={() => void onRefreshDocuments()}
+            className="cursor-pointer"
+          >
+            <RefreshCw className={loadingDocs ? "animate-spin" : undefined} aria-hidden="true" />
+          </Button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <SegmentedControlField
+            ariaLabel="Filter documents by freshness"
+            size="sm"
+            value={freshnessFilter}
+            onValueChange={onFreshnessFilterChange}
+            options={freshnessOptions}
+          />
+        </div>
+      </FilterToolbar>
+
+      <DataTableShell
+        header={
+          <>
+            <div className="flex items-center gap-2.5">
+              {canEdit && filteredDocuments.length > 0 && (
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
+                  <Checkbox
+                    checked={allFilteredSelected}
+                    onCheckedChange={() => onToggleSelectAllFiltered(filteredIds)}
+                    aria-label="Select all visible documents"
+                  />
+                  <span className="font-medium">
+                    Indexed Documents ({filteredDocuments.length})
+                  </span>
+                </label>
+              )}
+              {(!canEdit || filteredDocuments.length === 0) && (
+                <span className="text-xs font-semibold text-foreground">
+                  Indexed Documents ({filteredDocuments.length})
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2">
-              <div className="relative w-52">
-                <Search
-                  className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={docSearch}
-                  onChange={(e) => onDocSearchChange(e.target.value)}
-                  aria-label="Filter uploaded filenames"
-                  placeholder="Filter filenames…"
-                  className="pl-8 h-8 rounded-xl text-xs"
-                />
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="Refresh document list"
-                onClick={() => void onRefreshDocuments()}
-                className="h-8 rounded-xl text-xs cursor-pointer"
+            <span className="text-[11px] text-muted-foreground">
+              Private Supabase Storage &middot; Live worker progress
+            </span>
+          </>
+        }
+        empty={filteredDocuments.length === 0}
+        emptyState={
+          <p className="text-xs text-muted-foreground">
+            {documents.length === 0
+              ? "No documents uploaded to this Knowledge Base yet."
+              : "No documents match your filter."}
+          </p>
+        }
+      >
+        <div className="divide-y divide-border">
+          {filteredDocuments.map((doc) => {
+            const warnings = doc.warnings || doc.metadata?.warnings || [];
+            const isProcessing = IN_PROGRESS_STATUSES.has(doc.status);
+            const isWarnOpen = expandedWarningDocId === doc.id;
+            const isChecked = selectedSet.has(doc.id);
+            const aclGroups = Array.isArray(doc.metadata?.allowed_groups)
+              ? doc.metadata.allowed_groups.map((g) => String(g))
+              : [];
+            const userTags = Object.entries(doc.metadata || {}).filter(
+              ([k, v]) => !INTERNAL_DOC_META_KEYS.has(k) && v !== null && v !== undefined
+            );
+            const metricBadges = formatQualityMetricBadges(doc);
+
+            return (
+              <div
+                key={doc.id}
+                className={`space-y-2 px-4 py-3 transition-colors hover:bg-muted/30 ${
+                  doc.lifecycle_status === "archived" ? "bg-muted/15 opacity-75" : ""
+                }`}
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingDocs ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Freshness filter">
-              {FRESHNESS_FILTER_PILLS.map((pill) => {
-                const active = freshnessFilter === pill.value;
-                const count = freshnessCounts[pill.value] ?? 0;
-                return (
-                  <button
-                    key={pill.value}
-                    type="button"
-                    onClick={() => onFreshnessFilterChange(pill.value)}
-                    aria-pressed={active}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      active
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <span>{pill.label}</span>
-                    <span className={active ? "opacity-90" : "text-muted-foreground/80"}>
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {canEdit && filteredDocuments.length > 0 && (
-              <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={() => onToggleSelectAllFiltered(filteredIds)}
-                  aria-label="Select all visible documents"
-                  className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
-                />
-                <span>Select all ({filteredDocuments.length})</span>
-              </label>
-            )}
-          </div>
-        </CardHeader>
-
-        <CardContent className="p-0">
-          {filteredDocuments.length === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground px-4">
-              {documents.length === 0
-                ? "No documents uploaded to this Knowledge Base yet."
-                : "No documents match your filter."}
-            </div>
-          ) : (
-            <div className="divide-y divide-border/70 border-t border-border/70">
-              {filteredDocuments.map((doc) => {
-                const warnings = doc.warnings || doc.metadata?.warnings || [];
-                const isProcessing = IN_PROGRESS_STATUSES.has(doc.status);
-                const isWarnOpen = expandedWarningDocId === doc.id;
-                const isChecked = selectedSet.has(doc.id);
-                const aclGroups = Array.isArray(doc.metadata?.allowed_groups)
-                  ? doc.metadata.allowed_groups.map((g) => String(g))
-                  : [];
-                const userTags = Object.entries(doc.metadata || {}).filter(
-                  ([k, v]) => !INTERNAL_DOC_META_KEYS.has(k) && v !== null && v !== undefined
-                );
-
-                return (
-                  <div
-                    key={doc.id}
-                    className={`p-3.5 sm:px-5 space-y-2 transition-colors ${
-                      doc.lifecycle_status === "archived" ? "opacity-75 bg-muted/15" : ""
-                    }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {canEdit && (
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => onToggleSelectDoc(doc.id)}
-                              aria-label={`Select ${doc.filename}`}
-                              className="h-3.5 w-3.5 rounded border-border accent-primary shrink-0 cursor-pointer"
-                            />
-                          )}
-                          <FileText className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-                          <span className="text-sm font-medium text-foreground truncate">
-                            {doc.filename}
-                          </span>
-                          <DocumentStatusBadge status={doc.status} progress={doc.progress} />
-                          <FreshnessBadge doc={doc} />
-                          {warnings.length > 0 && (
-                            <button
-                              type="button"
-                              aria-expanded={isWarnOpen}
-                              onClick={() => onToggleWarningDocId(isWarnOpen ? null : doc.id)}
-                              className="inline-flex items-center gap-1 rounded-full bg-gold-soft text-gold border border-gold/30 px-2 py-0.5 text-[10px] font-medium cursor-pointer"
-                            >
-                              <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                              {warnings.length} warning{warnings.length > 1 ? "s" : ""}
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                          <span>{formatDocBytes(doc.file_size_bytes)}</span>
-                          <span>{doc.chunk_count.toLocaleString()} chunks</span>
-                          <span>{doc.token_count.toLocaleString()} tokens</span>
-                          {doc.effective_date && (
-                            <span className="inline-flex items-center gap-1">
-                              <Calendar className="w-3 h-3" aria-hidden="true" />
-                              Effective {doc.effective_date}
-                            </span>
-                          )}
-                          {doc.expires_at && (
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" aria-hidden="true" />
-                              Expires {new Date(doc.expires_at).toLocaleDateString()}
-                            </span>
-                          )}
-                          <span>Updated {new Date(doc.updated_at).toLocaleString()}</span>
-                        </div>
-                        {(aclGroups.length > 0 || userTags.length > 0) && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {aclGroups.length > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-md border border-blue-text/30 bg-blue-soft text-blue-text px-1.5 py-0.5 text-[10px] font-medium">
-                                <Shield className="w-2.5 h-2.5" aria-hidden="true" />
-                                ACL: {aclGroups.join(", ")}
-                              </span>
-                            )}
-                            {userTags.slice(0, 5).map(([k, v]) => (
-                              <span
-                                key={k}
-                                className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 text-muted-foreground px-1.5 py-0.5 text-[10px]"
-                              >
-                                <Tag className="w-2.5 h-2.5" aria-hidden="true" />
-                                {k}: {Array.isArray(v) ? v.join(",") : String(v)}
-                              </span>
-                            ))}
-                            {userTags.length > 5 && (
-                              <span className="text-[10px] text-muted-foreground">
-                                +{userTags.length - 5} more tags
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {(() => {
-                          const metricBadges = formatQualityMetricBadges(doc);
-                          if (metricBadges.length === 0) return null;
-                          return (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              {metricBadges.map((badge) => {
-                                const toneClass =
-                                  badge.tone === "success"
-                                    ? "bg-green-soft text-green border-green/30"
-                                    : badge.tone === "warning"
-                                      ? "bg-gold-soft text-gold border-gold/30"
-                                      : badge.tone === "accent"
-                                        ? "bg-blue-soft text-blue-text border-blue-text/30"
-                                        : "bg-muted text-muted-foreground border-border";
-                                return (
-                                  <span
-                                    key={badge.key}
-                                    className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${toneClass}`}
-                                  >
-                                    {badge.label}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          );
-                        })()}
-
-                        {isProcessing && (
-                          <div className="mt-2 max-w-xs h-1.5 rounded-full bg-muted overflow-hidden">
-                            <div
-                              className="h-full bg-primary transition-[width] duration-300"
-                              style={{ width: `${Math.max(8, doc.progress)}%` }}
-                            />
-                          </div>
-                        )}
-
-                        {doc.error_message && (
-                          <p className="mt-1.5 text-xs text-destructive bg-destructive-soft border border-destructive/30 rounded-lg px-2.5 py-1.5">
-                            {doc.error_message}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                        <Button
+                <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEdit && (
+                        <Checkbox
+                          checked={isChecked}
+                          onCheckedChange={() => onToggleSelectDoc(doc.id)}
+                          aria-label={`Select ${doc.filename}`}
+                        />
+                      )}
+                      <FileText
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {doc.filename}
+                      </span>
+                      <DocumentStatusBadge status={doc.status} progress={doc.progress} />
+                      <FreshnessBadge doc={doc} />
+                      {warnings.length > 0 && (
+                        <button
                           type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => onPreviewDoc(doc)}
-                          className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+                          aria-expanded={isWarnOpen}
+                          onClick={() => onToggleWarningDocId(isWarnOpen ? null : doc.id)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-gold/30 bg-gold-soft px-1.5 py-0.5 text-[10px] font-medium text-gold"
                         >
-                          <Eye className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                          Preview
-                        </Button>
-                        {doc.status === "ready" && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onInspectChunks(doc.id)}
-                            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
-                          >
-                            <Layers className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                            Chunks
-                          </Button>
-                        )}
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onEditMetadata(doc)}
-                            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
-                            aria-label={`Edit metadata and lifecycle for ${doc.filename}`}
-                          >
-                            <SlidersHorizontal className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                            Metadata
-                          </Button>
-                        )}
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={isReindexing}
-                            onClick={() => onDeleteDoc(doc)}
-                            className="h-8 px-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg cursor-pointer"
-                            aria-label={`Delete ${doc.filename}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </Button>
-                        )}
-                      </div>
+                          <AlertTriangle className="size-3" aria-hidden="true" />
+                          {warnings.length} warning{warnings.length > 1 ? "s" : ""}
+                        </button>
+                      )}
                     </div>
 
-                    {isWarnOpen && warnings.length > 0 && (
-                      <div className="rounded-xl border border-gold/30 bg-gold-soft p-3 space-y-1 text-xs text-foreground">
-                        <p className="font-semibold text-gold">Ingestion Warnings:</p>
-                        <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
-                          {warnings.map((w, idx) => (
-                            <li key={idx}>{w}</li>
-                          ))}
-                        </ul>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                      <span>{formatDocBytes(doc.file_size_bytes)}</span>
+                      <span>{doc.chunk_count.toLocaleString()} chunks</span>
+                      <span>{doc.token_count.toLocaleString()} tokens</span>
+                      {doc.effective_date && (
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="size-3" aria-hidden="true" />
+                          Effective {doc.effective_date}
+                        </span>
+                      )}
+                      {doc.expires_at && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="size-3" aria-hidden="true" />
+                          Expires {new Date(doc.expires_at).toLocaleDateString()}
+                        </span>
+                      )}
+                      <span>Updated {new Date(doc.updated_at).toLocaleString()}</span>
+                    </div>
+
+                    {(aclGroups.length > 0 || userTags.length > 0 || metricBadges.length > 0) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {aclGroups.length > 0 && (
+                          <Badge variant="info" className="text-[10px]">
+                            <Shield aria-hidden="true" />
+                            ACL: {aclGroups.join(", ")}
+                          </Badge>
+                        )}
+                        {userTags.slice(0, 5).map(([k, v]) => (
+                          <span
+                            key={k}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                          >
+                            <Tag className="size-2.5" aria-hidden="true" />
+                            {k}: {Array.isArray(v) ? v.join(",") : String(v)}
+                          </span>
+                        ))}
+                        {userTags.length > 5 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            +{userTags.length - 5} more tags
+                          </span>
+                        )}
+                        {metricBadges.map((badge) => {
+                          const variant =
+                            badge.tone === "success"
+                              ? "success"
+                              : badge.tone === "warning"
+                                ? "warning"
+                                : badge.tone === "accent"
+                                  ? "info"
+                                  : "secondary";
+                          return (
+                            <Badge key={badge.key} variant={variant} className="text-[10px]">
+                              {badge.label}
+                            </Badge>
+                          );
+                        })}
                       </div>
                     )}
+
+                    {isProcessing && (
+                      <div className="mt-2 h-1.5 max-w-xs overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full bg-primary transition-[width] duration-300"
+                          style={{ width: `${Math.max(8, doc.progress)}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {doc.error_message && (
+                      <p className="mt-1.5 rounded-md border border-destructive/30 bg-destructive-soft px-2.5 py-1.5 text-xs text-destructive">
+                        {doc.error_message}
+                      </p>
+                    )}
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+
+                  <div className="flex shrink-0 items-center gap-1 self-end sm:self-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => onPreviewDoc(doc)}
+                      className="cursor-pointer"
+                    >
+                      <Eye aria-hidden="true" />
+                      Preview
+                    </Button>
+                    {doc.status === "ready" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onInspectChunks(doc.id)}
+                        className="cursor-pointer"
+                      >
+                        <Layers aria-hidden="true" />
+                        Chunks
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onEditMetadata(doc)}
+                        className="cursor-pointer"
+                        aria-label={`Edit metadata and lifecycle for ${doc.filename}`}
+                      >
+                        <SlidersHorizontal aria-hidden="true" />
+                        <span>Metadata</span>
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={isReindexing}
+                        onClick={() => onDeleteDoc(doc)}
+                        className="cursor-pointer text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        aria-label={`Delete ${doc.filename}`}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {isWarnOpen && warnings.length > 0 && (
+                  <div className="space-y-1 rounded-md border border-gold/30 bg-gold-soft px-3 py-2 text-xs text-foreground">
+                    <p className="font-semibold text-gold">Ingestion Warnings</p>
+                    <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+                      {warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </DataTableShell>
     </div>
   );
 }

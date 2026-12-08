@@ -2,9 +2,13 @@
 
 import React, { useState } from "react";
 import { Loader2, Plus, Shield, Tag, Trash2 } from "lucide-react";
+import {
+  DataTableShell,
+  SectionGroup,
+  SectionRow,
+} from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -60,229 +64,218 @@ export function TaxonomyRegistryTab({
   };
 
   return (
-    <div className="space-y-4">
+    <SectionGroup>
       {canEdit && (
-        <Card className="border-border bg-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Register Metadata Tag Key or ACL Group</CardTitle>
-            <CardDescription>
-              Standardize document metadata tags and access-control group identifiers across every
-              Knowledge Base in this workspace.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="tax-type" className="text-xs font-medium">
-                  Registry Type
-                </Label>
-                <SelectField
-                  id="tax-type"
-                  value={entryType}
-                  onValueChange={(v) => setEntryType(v as TaxonomyEntryType)}
-                  options={[
-                    { value: "tag_key", label: "Metadata Tag Key" },
-                    { value: "acl_group", label: "ACL Access Group" },
-                  ]}
-                />
-              </div>
+        <SectionRow
+          title="Register Tag Key or ACL Group"
+          description="Standardize document metadata tags and access-control group identifiers across every Knowledge Base in this workspace."
+        >
+          <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-type" className="text-xs font-medium">
+                Registry Type
+              </Label>
+              <SelectField
+                id="tax-type"
+                size="sm"
+                value={entryType}
+                onValueChange={(v) => setEntryType(v as TaxonomyEntryType)}
+                options={[
+                  { value: "tag_key", label: "Metadata Tag Key" },
+                  { value: "acl_group", label: "ACL Access Group" },
+                ]}
+              />
+            </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="tax-key" className="text-xs font-medium">
-                  Identifier Key
-                </Label>
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-key" className="text-xs font-medium">
+                Identifier Key
+              </Label>
+              <Input
+                id="tax-key"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+                placeholder={entryType === "tag_key" ? "e.g. department" : "e.g. finance-team"}
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-label" className="text-xs font-medium">
+                Display Label
+              </Label>
+              <Input
+                id="tax-label"
+                value={labelInput}
+                onChange={(e) => setLabelInput(e.target.value)}
+                placeholder={entryType === "tag_key" ? "Department" : "Finance Team"}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-values" className="text-xs font-medium">
+                {entryType === "tag_key" ? "Allowed Values (CSV, optional)" : "Description"}
+              </Label>
+              {entryType === "tag_key" ? (
                 <Input
-                  id="tax-key"
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder={entryType === "tag_key" ? "e.g. department" : "e.g. finance-team"}
-                  className="rounded-xl"
-                  required
+                  id="tax-values"
+                  value={allowedValuesInput}
+                  onChange={(e) => setAllowedValuesInput(e.target.value)}
+                  placeholder="legal, finance, support"
                 />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="tax-label" className="text-xs font-medium">
-                  Display Label
-                </Label>
+              ) : (
                 <Input
-                  id="tax-label"
-                  value={labelInput}
-                  onChange={(e) => setLabelInput(e.target.value)}
-                  placeholder={entryType === "tag_key" ? "Department" : "Finance Team"}
-                  className="rounded-xl"
+                  id="tax-values"
+                  value={descriptionInput}
+                  onChange={(e) => setDescriptionInput(e.target.value)}
+                  placeholder="Who should belong to this ACL group"
                 />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="tax-values" className="text-xs font-medium">
-                  {entryType === "tag_key" ? "Allowed Values (CSV, optional)" : "Description"}
-                </Label>
-                {entryType === "tag_key" ? (
-                  <Input
-                    id="tax-values"
-                    value={allowedValuesInput}
-                    onChange={(e) => setAllowedValuesInput(e.target.value)}
-                    placeholder="legal, finance, support"
-                    className="rounded-xl"
-                  />
-                ) : (
-                  <Input
-                    id="tax-values"
-                    value={descriptionInput}
-                    onChange={(e) => setDescriptionInput(e.target.value)}
-                    placeholder="Who should belong to this ACL group"
-                    className="rounded-xl"
-                  />
-                )}
-              </div>
-
-              {entryType === "tag_key" && (
-                <div className="md:col-span-2 lg:col-span-3 space-y-1.5">
-                  <Label htmlFor="tax-desc" className="text-xs font-medium">
-                    Description (optional)
-                  </Label>
-                  <Input
-                    id="tax-desc"
-                    value={descriptionInput}
-                    onChange={(e) => setDescriptionInput(e.target.value)}
-                    placeholder="Guidance for editors tagging documents with this key"
-                    className="rounded-xl"
-                  />
-                </div>
               )}
+            </div>
 
-              <div className="flex items-end">
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={busy || !keyInput.trim()}
-                  className="w-full rounded-xl cursor-pointer"
-                >
-                  {busy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />
-                  ) : (
-                    <Plus className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                  )}
-                  Save Entry
-                </Button>
+            {entryType === "tag_key" && (
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="tax-desc" className="text-xs font-medium">
+                  Description (optional)
+                </Label>
+                <Input
+                  id="tax-desc"
+                  value={descriptionInput}
+                  onChange={(e) => setDescriptionInput(e.target.value)}
+                  placeholder="Guidance for editors tagging documents with this key"
+                />
               </div>
-            </form>
-          </CardContent>
-        </Card>
+            )}
+
+            <div className="sm:col-span-2">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy || !keyInput.trim()}
+                className="cursor-pointer"
+              >
+                {busy ? (
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus aria-hidden="true" />
+                )}
+                Save Entry
+              </Button>
+            </div>
+          </form>
+        </SectionRow>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card className="border-border bg-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Tag className="w-4 h-4 text-primary" aria-hidden="true" />
-              Metadata Tag Keys ({tagEntries.length})
-            </CardTitle>
-            <CardDescription>Canonical tag keys shared across Knowledge Bases.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {tagEntries.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No canonical tag keys defined yet.
-              </p>
-            ) : (
-              tagEntries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-border/80 p-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold text-foreground">{entry.label}</span>
-                      <code className="text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                        {entry.key}
-                      </code>
-                    </div>
-                    {entry.description && (
-                      <p className="text-xs text-muted-foreground">{entry.description}</p>
-                    )}
-                    {entry.allowed_values.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {entry.allowed_values.map((val) => (
-                          <Badge key={val} variant="outline" className="text-[10px] py-0 px-1.5">
-                            {val}
-                          </Badge>
-                        ))}
-                      </div>
-                    )}
+      <SectionRow
+        title="Metadata Tag Keys"
+        description="Canonical tag keys shared across Knowledge Bases for consistent metadata filtering."
+        badge={
+          <Badge variant="secondary" className="font-mono tabular-nums">
+            {tagEntries.length}
+          </Badge>
+        }
+      >
+        <DataTableShell
+          empty={tagEntries.length === 0}
+          emptyState={
+            <p className="text-xs text-muted-foreground">No canonical tag keys defined yet.</p>
+          }
+        >
+          <div className="divide-y divide-border">
+            {tagEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/30"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Tag className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span className="text-[13px] font-semibold text-foreground">{entry.label}</span>
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                      {entry.key}
+                    </code>
                   </div>
-                  {canEdit && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void onDelete(entry)}
-                      aria-label={`Delete tag key ${entry.key}`}
-                      className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
+                  {entry.description && (
+                    <p className="text-xs text-muted-foreground">{entry.description}</p>
+                  )}
+                  {entry.allowed_values.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {entry.allowed_values.map((val) => (
+                        <Badge key={val} variant="outline" className="text-[10px]">
+                          {val}
+                        </Badge>
+                      ))}
+                    </div>
                   )}
                 </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
+                {canEdit && (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void onDelete(entry)}
+                    aria-label={`Delete tag key ${entry.key}`}
+                    className="shrink-0 cursor-pointer text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </DataTableShell>
+      </SectionRow>
 
-        <Card className="border-border bg-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Shield className="w-4 h-4 text-primary" aria-hidden="true" />
-              ACL Access Groups ({aclEntries.length})
-            </CardTitle>
-            <CardDescription>
-              Standard access-control groups for document-level retrieval filtering.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {aclEntries.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No ACL access groups registered yet.
-              </p>
-            ) : (
-              aclEntries.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-border/80 p-3"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold text-foreground">{entry.label}</span>
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] bg-gold-soft text-primary border-primary/25"
-                      >
-                        {entry.key}
-                      </Badge>
-                    </div>
-                    {entry.description && (
-                      <p className="text-xs text-muted-foreground">{entry.description}</p>
-                    )}
+      <SectionRow
+        title="ACL Access Groups"
+        description="Standard access-control groups for document-level retrieval filtering."
+        badge={
+          <Badge variant="secondary" className="font-mono tabular-nums">
+            {aclEntries.length}
+          </Badge>
+        }
+      >
+        <DataTableShell
+          empty={aclEntries.length === 0}
+          emptyState={
+            <p className="text-xs text-muted-foreground">No ACL access groups registered yet.</p>
+          }
+        >
+          <div className="divide-y divide-border">
+            {aclEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/30"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span className="text-[13px] font-semibold text-foreground">{entry.label}</span>
+                    <Badge variant="info" className="font-mono text-[10px]">
+                      {entry.key}
+                    </Badge>
                   </div>
-                  {canEdit && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void onDelete(entry)}
-                      aria-label={`Delete ACL group ${entry.key}`}
-                      className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
+                  {entry.description && (
+                    <p className="text-xs text-muted-foreground">{entry.description}</p>
                   )}
                 </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+                {canEdit && (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void onDelete(entry)}
+                    aria-label={`Delete ACL group ${entry.key}`}
+                    className="shrink-0 cursor-pointer text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </DataTableShell>
+      </SectionRow>
+    </SectionGroup>
   );
 }

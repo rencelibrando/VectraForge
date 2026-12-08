@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Cloud, Cpu, Loader2, User } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { apiFetch } from "@/lib/api-client";
-import { PageHeader, PageShell } from "@/components/layout/page-shell";
+import { PageHeader, PageShell, SectionGroup } from "@/components/layout/page-shell";
 import { ProfileInfoCard } from "@/components/settings/profile-info-card";
 import { SecurityPasswordCard } from "@/components/settings/security-password-card";
 import { AccountDangerCard } from "@/components/settings/account-danger-card";
@@ -20,8 +20,8 @@ const RuntimeQueueSettingsTab = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
         Loading platform runtime settings…
       </div>
     ),
@@ -34,8 +34,8 @@ const CloudBackupsTab = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
         Loading cloud backup settings…
       </div>
     ),
@@ -95,8 +95,8 @@ function SettingsContent() {
   if (isWorkspaceRedirect) {
     return (
       <PageShell width="standard">
-        <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+        <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
           Redirecting to Workspace settings…
         </div>
       </PageShell>
@@ -123,32 +123,32 @@ function SettingsContent() {
         description="Manage personal account security and platform operations."
       />
 
-      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList aria-label="Settings sections">
           <TabsTrigger value="profile">
-            <User className="w-4 h-4" aria-hidden="true" />
+            <User aria-hidden="true" />
             Profile &amp; Security
           </TabsTrigger>
           {isPlatformOwner && (
             <TabsTrigger value="runtime">
-              <Cpu className="w-4 h-4" aria-hidden="true" />
+              <Cpu aria-hidden="true" />
               Runtime &amp; Queue
             </TabsTrigger>
           )}
           {isPlatformOwner && (
             <TabsTrigger value="backups">
-              <Cloud className="w-4 h-4" aria-hidden="true" />
+              <Cloud aria-hidden="true" />
               Cloud Backups
             </TabsTrigger>
           )}
         </TabsList>
 
-        <TabsContent value="profile" className="space-y-6">
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+        <TabsContent value="profile">
+          <SectionGroup>
             <ProfileInfoCard onEmailResolved={setEmail} />
             <SecurityPasswordCard email={email} />
-          </div>
-          <AccountDangerCard />
+            <AccountDangerCard />
+          </SectionGroup>
         </TabsContent>
 
         {isPlatformOwner && (
@@ -172,8 +172,8 @@ export default function SettingsPage() {
     <Suspense
       fallback={
         <PageShell width="standard">
-          <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             Loading settings…
           </div>
         </PageShell>

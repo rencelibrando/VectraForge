@@ -1,17 +1,19 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, AlertTriangle, Cpu, DatabaseZap, RefreshCw } from "lucide-react";
 import { JobsQueueTab } from "@/components/jobs/jobs-queue-tab";
 import { SemanticCacheTab } from "@/components/jobs/semantic-cache-tab";
 import {
+  MetricStrip,
+  MetricStripItem,
   PageHeader,
   PageShell,
   ReadOnlyNotice,
   StatusBanner,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -29,13 +31,15 @@ const PAGE_SIZE = 25;
 export default function PipelinesJobsPage() {
   const { activeWorkspaceId, activeRole, canEdit, knowledgeBases } = useWorkspace();
   return (
-    <PipelinesJobsContent
-      key={activeWorkspaceId || "none"}
-      activeWorkspaceId={activeWorkspaceId}
-      activeRole={activeRole}
-      canEdit={canEdit}
-      knowledgeBases={knowledgeBases}
-    />
+    <Suspense fallback={null}>
+      <PipelinesJobsContent
+        key={activeWorkspaceId || "none"}
+        activeWorkspaceId={activeWorkspaceId}
+        activeRole={activeRole}
+        canEdit={canEdit}
+        knowledgeBases={knowledgeBases}
+      />
+    </Suspense>
   );
 }
 
@@ -48,7 +52,12 @@ function PipelinesJobsContent({
   ReturnType<typeof useWorkspace>,
   "activeWorkspaceId" | "activeRole" | "canEdit" | "knowledgeBases"
 >) {
-  const [activeTab, setActiveTab] = useState("queue");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "cache" ? "cache" : "queue";
+
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [summary, setSummary] = useState<PipelineJobsSummary | null>(null);
   const [jobs, setJobs] = useState<PipelineJob[]>([]);
@@ -68,6 +77,15 @@ function PipelinesJobsContent({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const reqSeqRef = useRef(0);
+
+  const handleTabChange = (next: string) => {
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === "queue") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -207,14 +225,15 @@ function PipelinesJobsContent({
         title="Pipelines & Jobs"
         description="Monitor workspace-wide ingestion, KB re-indexing, evaluation jobs, and semantic cache across every Knowledge Base."
         actions={
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 items-center gap-2 rounded-md border border-border bg-card px-2.5">
               <Switch
                 id="jobs-auto-refresh"
+                size="sm"
                 checked={autoRefresh}
                 onCheckedChange={setAutoRefresh}
               />
-              <Label htmlFor="jobs-auto-refresh" className="text-xs font-medium cursor-pointer">
+              <Label htmlFor="jobs-auto-refresh" className="cursor-pointer text-xs font-medium">
                 Auto-refresh
               </Label>
             </div>
@@ -222,9 +241,9 @@ function PipelinesJobsContent({
               variant="outline"
               size="sm"
               onClick={() => void loadAll(false)}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
               Refresh
             </Button>
           </div>
@@ -242,77 +261,37 @@ function PipelinesJobsContent({
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Active Jobs</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {summary?.active_count ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {summary?.running_count ?? 0} running · {summary?.queued_count ?? 0} queued
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-gold-soft flex items-center justify-center text-primary">
-              <Activity className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="Active Jobs"
+          value={(summary?.active_count ?? 0).toLocaleString()}
+          subtext={`${summary?.running_count ?? 0} running · ${summary?.queued_count ?? 0} queued`}
+          icon={<Activity className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Failed (24h)"
+          value={(summary?.failed_24h_count ?? 0).toLocaleString()}
+          valueClassName={(summary?.failed_24h_count ?? 0) > 0 ? "text-destructive" : undefined}
+          subtext={`${summary?.retryable_failed_count ?? summary?.failed_24h_count ?? 0} retryable from queue`}
+          icon={<AlertTriangle className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Local GPU Queue"
+          value={gpu?.offline ? "Offline" : `${gpu?.active_queries ?? 0} / ${gpu?.max_concurrent ?? 1}`}
+          subtext={
+            gpu?.offline ? "RAG service unreachable" : `${gpu?.queued_queries ?? 0} waiting in queue`
+          }
+          icon={<Cpu className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Cached Responses"
+          value={(cacheSummary?.total_active_entries ?? 0).toLocaleString()}
+          subtext={`${(cacheSummary?.total_hits ?? 0).toLocaleString()} total cache hits`}
+          icon={<DatabaseZap className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
 
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Failed (24h)</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {summary?.failed_24h_count ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {summary?.retryable_failed_count ?? summary?.failed_24h_count ?? 0} retryable from Job Queue
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center text-destructive">
-              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Local GPU Queue</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {gpu?.offline ? "Offline" : `${gpu?.active_queries ?? 0} / ${gpu?.max_concurrent ?? 1}`}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {gpu?.offline ? "RAG service unreachable" : `${gpu?.queued_queries ?? 0} waiting in queue`}
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <Cpu className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Cached Responses</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {cacheSummary?.total_active_entries ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {cacheSummary?.total_hits ?? 0} total cache hits
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-green-soft flex items-center justify-center text-green">
-              <DatabaseZap className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="queue">Job Queue ({totalJobs})</TabsTrigger>
           <TabsTrigger value="cache">

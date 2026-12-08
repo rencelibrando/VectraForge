@@ -1,18 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ShieldCheck, Save, Loader2, RotateCcw } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Loader2, RotateCcw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { apiFetch } from "@/lib/api-client";
 import type {
   ChunkSizeWarning,
@@ -103,81 +95,66 @@ export function IngestionGuardrailsCard({
   };
 
   return (
-    <Card className="bg-card border border-border rounded-2xl shadow-sm">
-      <CardHeader className="pb-3 border-b border-border/60">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="flex items-center gap-2 text-sm font-semibold">
-            <ShieldCheck className="w-4 h-4 text-primary" />
-            Ingestion Guardrails (Per-KB Caps)
-          </CardTitle>
-          <Badge variant="outline" className="text-[11px] font-normal">
-            Workspace Owner / Admin
-          </Badge>
-        </div>
-        <CardDescription className="text-xs">
-          Override chunk and scanned-PDF OCR caps for this Knowledge Base. Leave blank to inherit
-          platform defaults. Values above platform ceilings are clamped automatically.
-        </CardDescription>
-      </CardHeader>
-
-      <CardContent className="pt-4 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              Max Chunks per Document
-            </label>
-            <Input
-              type="number"
-              min={1}
-              max={platformLimits.max_chunks_per_document_ceiling}
-              placeholder={`Platform default (${platformLimits.default_max_chunks_per_document.toLocaleString()})`}
-              value={maxChunksInput}
-              onChange={(e) => setMaxChunksInput(e.target.value)}
-              disabled={!canAdmin || saving}
-              className="rounded-xl h-9 text-xs"
-            />
-            <p className="text-[11px] text-muted-foreground">
-              Platform default: {platformLimits.default_max_chunks_per_document.toLocaleString()} ·
-              Platform ceiling: {platformLimits.max_chunks_per_document_ceiling.toLocaleString()}
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              Max OCR Pages per Scanned PDF
-            </label>
-            <Input
-              type="number"
-              min={0}
-              max={platformLimits.max_ocr_pages_ceiling}
-              placeholder={`Platform default (${platformLimits.default_max_ocr_pages})`}
-              value={maxOcrInput}
-              onChange={(e) => setMaxOcrInput(e.target.value)}
-              disabled={!canAdmin || saving}
-              className="rounded-xl h-9 text-xs"
-            />
-            <p className="text-[11px] text-muted-foreground">
-              Platform default: {platformLimits.default_max_ocr_pages} pages · Platform ceiling:{" "}
-              {platformLimits.max_ocr_pages_ceiling} pages
-            </p>
-          </div>
-        </div>
-
-        {!canAdmin && (
-          <p className="text-xs text-muted-foreground bg-muted/40 border border-border rounded-xl px-3 py-2">
-            Only workspace owners and admins can edit per-KB ingestion caps.
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="kb-guardrail-max-chunks" className="text-xs font-medium text-foreground">
+            Max Chunks per Document
+          </Label>
+          <Input
+            id="kb-guardrail-max-chunks"
+            type="number"
+            min={1}
+            max={platformLimits.max_chunks_per_document_ceiling}
+            placeholder={`Platform default (${platformLimits.default_max_chunks_per_document.toLocaleString()})`}
+            value={maxChunksInput}
+            onChange={(e) => setMaxChunksInput(e.target.value)}
+            disabled={!canAdmin || saving}
+            className="tabular-nums"
+          />
+          <p className="text-[11px] text-muted-foreground tabular-nums">
+            Default: {platformLimits.default_max_chunks_per_document.toLocaleString()} &middot;
+            Ceiling: {platformLimits.max_chunks_per_document_ceiling.toLocaleString()}
           </p>
-        )}
-      </CardContent>
+        </div>
 
-      <CardFooter className="border-t border-border/60 py-3 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
+        <div className="space-y-1.5">
+          <Label htmlFor="kb-guardrail-max-ocr" className="text-xs font-medium text-foreground">
+            Max OCR Pages per Scanned PDF
+          </Label>
+          <Input
+            id="kb-guardrail-max-ocr"
+            type="number"
+            min={0}
+            max={platformLimits.max_ocr_pages_ceiling}
+            placeholder={`Platform default (${platformLimits.default_max_ocr_pages})`}
+            value={maxOcrInput}
+            onChange={(e) => setMaxOcrInput(e.target.value)}
+            disabled={!canAdmin || saving}
+            className="tabular-nums"
+          />
+          <p className="text-[11px] text-muted-foreground tabular-nums">
+            Default: {platformLimits.default_max_ocr_pages} pages &middot; Ceiling:{" "}
+            {platformLimits.max_ocr_pages_ceiling} pages
+          </p>
+        </div>
+      </div>
+
+      {!canAdmin && (
+        <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          Only workspace owners and admins can edit per-KB ingestion caps.
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <div className="text-xs">
           {feedback ? (
             <span
+              role="status"
               className={
                 feedback.type === "success"
-                  ? "text-green font-medium"
-                  : "text-destructive font-medium"
+                  ? "font-medium text-green"
+                  : "font-medium text-destructive"
               }
             >
               {feedback.message}
@@ -196,9 +173,9 @@ export function IngestionGuardrailsCard({
               size="sm"
               disabled={saving || (maxChunksInput === "" && maxOcrInput === "")}
               onClick={handleClearOverrides}
-              className="rounded-xl h-8 text-xs cursor-pointer"
+              className="cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+              <RotateCcw aria-hidden="true" />
               Use Defaults
             </Button>
             <Button
@@ -206,18 +183,18 @@ export function IngestionGuardrailsCard({
               size="sm"
               disabled={saving}
               onClick={handleSave}
-              className="rounded-xl h-8 px-3.5 text-xs cursor-pointer"
+              className="cursor-pointer"
             >
               {saving ? (
-                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                <Loader2 className="animate-spin" aria-hidden="true" />
               ) : (
-                <Save className="w-3.5 h-3.5 mr-1.5" />
+                <Save aria-hidden="true" />
               )}
               Save Guardrails
             </Button>
           </div>
         )}
-      </CardFooter>
-    </Card>
+      </div>
+    </div>
   );
 }

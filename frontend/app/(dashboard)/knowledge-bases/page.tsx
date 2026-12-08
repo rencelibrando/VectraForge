@@ -15,23 +15,23 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { PageHeader, PageShell, StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  MetricStrip,
+  MetricStripItem,
+  PageHeader,
+  PageShell,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import {
   Dialog,
   DialogBody,
@@ -62,6 +62,12 @@ const CHUNKING_OPTIONS: Array<{
   label: o.label,
   desc: o.desc,
 }));
+
+const STATUS_FILTER_OPTIONS = [
+  { value: "all" as const, label: "All" },
+  { value: "ready" as const, label: "Ready" },
+  { value: "reindexing" as const, label: "Re-indexing" },
+];
 
 function CreateQueryParamSync({
   onOpenCreate,
@@ -96,11 +102,9 @@ export default function KnowledgeBasesPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "ready" | "reindexing">("all");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
 
-  // Embedding catalog state
   const [embeddingModels, setEmbeddingModels] = useState<EmbeddingModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
 
-  // Create form state
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [selectedModelId, setSelectedModelId] = useState("intfloat/multilingual-e5-base");
@@ -174,9 +178,7 @@ export default function KnowledgeBasesPage() {
     [embeddingModels, selectedModelId, selectedConnectionId]
   );
 
-  const exceedsMaxTokens = Boolean(
-    selectedModel && chunkSize > selectedModel.max_tokens
-  );
+  const exceedsMaxTokens = Boolean(selectedModel && chunkSize > selectedModel.max_tokens);
   const recommendedChunkSize = selectedModel
     ? Math.max(100, Math.min(512, selectedModel.max_tokens - 32))
     : 512;
@@ -211,6 +213,22 @@ export default function KnowledgeBasesPage() {
       );
     });
   }, [knowledgeBases, search, statusFilter]);
+
+  const summary = useMemo(() => {
+    let totalDocs = 0;
+    let totalChunks = 0;
+    let activeWorkers = 0;
+    let failedDocs = 0;
+    for (const kb of knowledgeBases) {
+      totalDocs += kb.document_count ?? 0;
+      totalChunks += kb.chunk_count ?? 0;
+      if (kb.status === "reindexing" || (kb.processing_document_count || 0) > 0) {
+        activeWorkers += 1;
+      }
+      failedDocs += kb.error_document_count ?? 0;
+    }
+    return { totalDocs, totalChunks, activeWorkers, failedDocs };
+  }, [knowledgeBases]);
 
   const handleCreateKb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,13 +272,13 @@ export default function KnowledgeBasesPage() {
         router.push(`/knowledge-bases/${res.knowledge_base.id}`);
       }
     } catch (err) {
-      setCreateError(
-        err instanceof Error ? err.message : "Failed to create Knowledge Base."
-      );
+      setCreateError(err instanceof Error ? err.message : "Failed to create Knowledge Base.");
     } finally {
       setCreating(false);
     }
   };
+
+  const isLoadingList = workspaceLoading || (isLoadingKbs && knowledgeBases.length === 0);
 
   return (
     <PageShell width="standard">
@@ -270,26 +288,26 @@ export default function KnowledgeBasesPage() {
 
       <PageHeader
         title="Knowledge Bases"
-        description="Create isolated multi-dimension vector indices, upload multi-format documents, and configure chunking and retrieval behavior."
+        description="Isolated multi-dimension vector indices, multi-format document pipelines, and retrieval configurations."
         badge={
           activeWorkspace ? (
-            <Badge variant="outline" className="text-xs font-normal">
+            <Badge variant="outline" className="font-normal">
               {activeWorkspace.name}
             </Badge>
           ) : null
         }
         actions={
-          <div className="flex items-center gap-2">
+          <>
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={isLoadingKbs}
               onClick={() => void refreshKbs()}
-              className="rounded-xl h-9 px-3 cursor-pointer"
+              className="cursor-pointer"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 mr-1.5 ${isLoadingKbs ? "animate-spin" : ""}`}
+                className={isLoadingKbs ? "animate-spin" : undefined}
                 aria-hidden="true"
               />
               Refresh
@@ -299,82 +317,101 @@ export default function KnowledgeBasesPage() {
                 type="button"
                 size="sm"
                 onClick={() => handleOpenCreate()}
-                className="rounded-xl h-9 px-4 cursor-pointer"
+                className="cursor-pointer"
               >
-                <Plus className="w-4 h-4 mr-1.5" aria-hidden="true" />
+                <Plus aria-hidden="true" />
                 New Knowledge Base
               </Button>
             )}
-          </div>
+          </>
         }
       />
 
-      {/* Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-        <div className="relative flex-1 max-w-md">
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="Knowledge Bases"
+          value={knowledgeBases.length.toLocaleString()}
+          subtext="Workspace vector collections"
+          icon={<Database className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Indexed Documents"
+          value={summary.totalDocs.toLocaleString()}
+          subtext={
+            summary.failedDocs > 0
+              ? `${summary.failedDocs} failed document(s)`
+              : "All sources healthy"
+          }
+          icon={<FileText className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Total Chunks"
+          value={summary.totalChunks.toLocaleString()}
+          subtext="Active HNSW + FTS vectors"
+          icon={<Layers className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Pipeline Activity"
+          value={summary.activeWorkers > 0 ? `${summary.activeWorkers} Active` : "Idle"}
+          subtext={
+            summary.activeWorkers > 0
+              ? "Auto-refreshing every 5s"
+              : "All indices ready for queries"
+          }
+          icon={<Cpu className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
+
+      <FilterToolbar>
+        <div className="relative w-full max-w-md flex-1">
           <Search
-            className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden="true"
           />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             aria-label="Filter knowledge bases"
-            placeholder="Filter knowledge bases by name or embedding model…"
-            className="pl-9 h-9 rounded-xl bg-card"
+            placeholder="Filter by name, description, or embedding model…"
+            className="bg-card pl-8"
           />
         </div>
 
-        <div className="inline-flex items-center rounded-xl border border-border bg-muted/40 p-0.5 gap-0.5 self-start">
-          {(["all", "ready", "reindexing"] as const).map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setStatusFilter(status)}
-              className={`px-3 py-1 rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
-                statusFilter === status
-                  ? "bg-card text-foreground shadow-xs border border-border/70"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {status === "reindexing" ? "Re-indexing" : status}
-            </button>
-          ))}
-        </div>
-      </div>
+        <SegmentedControlField
+          ariaLabel="Filter knowledge bases by status"
+          value={statusFilter}
+          onValueChange={setStatusFilter}
+          options={STATUS_FILTER_OPTIONS}
+        />
+      </FilterToolbar>
 
-      {/* KB Card Grid */}
-      {workspaceLoading || (isLoadingKbs && knowledgeBases.length === 0) ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {Array.from({ length: 3 }).map((_, idx) => (
-            <Card key={idx} className="rounded-2xl border-border/80">
-              <CardHeader className="space-y-2">
-                <Skeleton className="h-5 w-44" />
-                <Skeleton className="h-3.5 w-full" />
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Skeleton className="h-6 w-48 rounded-lg" />
-                <div className="grid grid-cols-3 gap-2">
-                  <Skeleton className="h-12 rounded-xl" />
-                  <Skeleton className="h-12 rounded-xl" />
-                  <Skeleton className="h-12 rounded-xl" />
+      <DataTableShell
+        loading={isLoadingList}
+        loadingState={
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div key={idx} className="flex items-center justify-between gap-4 py-1">
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-48" />
+                  <Skeleton className="h-3 w-72" />
                 </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      ) : filteredKbs.length === 0 ? (
-        <Card className="rounded-2xl border-dashed border-border bg-card/50">
-          <CardContent className="py-14 flex flex-col items-center justify-center text-center">
-            <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-3">
-              <Database className="w-6 h-6" />
+                <Skeleton className="h-6 w-28" />
+              </div>
+            ))}
+          </div>
+        }
+        empty={!isLoadingList && filteredKbs.length === 0}
+        emptyState={
+          <div className="mx-auto flex max-w-md flex-col items-center gap-2">
+            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
+              <Database className="size-5" aria-hidden="true" />
             </div>
-            <h2 className="text-base font-semibold text-foreground">
+            <h2 className="text-sm font-semibold text-foreground">
               {knowledgeBases.length === 0
                 ? "Create your first Knowledge Base"
                 : "No Knowledge Bases match your filter"}
             </h2>
-            <p className="text-xs sm:text-sm text-muted-foreground max-w-md mt-1">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {knowledgeBases.length === 0
                 ? "Pick a local private or commercial cloud embedding model, upload business PDFs/DOCX/CSV/Markdown files, and query them immediately."
                 : "Try clearing your search term or switching the status filter."}
@@ -382,166 +419,151 @@ export default function KnowledgeBasesPage() {
             {knowledgeBases.length === 0 && canEdit && (
               <Button
                 type="button"
+                size="sm"
                 onClick={() => handleOpenCreate()}
-                className="mt-4 rounded-xl cursor-pointer"
+                className="mt-2 cursor-pointer"
               >
-                <Plus className="w-4 h-4 mr-1.5" />
+                <Plus aria-hidden="true" />
                 New Knowledge Base
               </Button>
             )}
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filteredKbs.map((kb) => {
-            const kbDisplay = resolveKbDisplayStatus(kb);
-            const isReindexing = kbDisplay.state === "reindexing";
-            const isIngesting = kbDisplay.state === "ingesting";
-            const procDocs = kbDisplay.processingCount;
-            const errDocs = kb.error_document_count || 0;
-            return (
-              <Card
-                key={kb.id}
-                className="rounded-2xl border-border/80 bg-card shadow-xs hover:border-primary/40 transition-colors flex flex-col"
-              >
-                <CardHeader className="pb-3">
-                  <div className="flex items-start justify-between gap-2">
+          </div>
+        }
+        footer={
+          filteredKbs.length > 0 ? (
+            <>
+              <span className="tabular-nums">
+                Showing {filteredKbs.length} of {knowledgeBases.length} knowledge bases
+              </span>
+              <span>Select a Knowledge Base to open Studio or test retrieval in Playground.</span>
+            </>
+          ) : undefined
+        }
+      >
+        <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Knowledge Base
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Embedding Index
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Docs
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Chunks
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Chunking
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Status
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {filteredKbs.map((kb) => {
+              const kbDisplay = resolveKbDisplayStatus(kb);
+              const isReindexing = kbDisplay.state === "reindexing";
+              const isIngesting = kbDisplay.state === "ingesting";
+              const procDocs = kbDisplay.processingCount;
+              const errDocs = kb.error_document_count || 0;
+
+              return (
+                <tr key={kb.id} className="transition-colors hover:bg-muted/40">
+                  <td className="max-w-xs px-4 py-3 align-middle">
                     <Link
                       href={`/knowledge-bases/${kb.id}`}
-                      className="min-w-0 flex-1 group"
+                      className="block font-medium text-foreground transition-colors hover:text-primary"
                     >
-                      <CardTitle className="text-base font-semibold text-foreground group-hover:text-primary transition-colors truncate">
+                      <span className="block truncate text-[13px] font-semibold">
                         {kb.name}
-                      </CardTitle>
-                    </Link>
-
-                    {isReindexing ? (
-                      <Badge
-                        variant="outline"
-                        className="bg-gold-soft text-gold border-gold/30 text-[11px] shrink-0"
-                      >
-                        <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
-                        Re-indexing {kbDisplay.progress}%
-                      </Badge>
-                    ) : isIngesting ? (
-                      <Badge
-                        variant="outline"
-                        className="bg-blue-soft text-blue-text border-blue-text/30 text-[11px] shrink-0"
-                      >
-                        <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
-                        Ingesting ({procDocs})
-                      </Badge>
-                    ) : (
-                      <Badge
-                        variant="outline"
-                        className="bg-green-soft text-green border-green/30 text-[11px] shrink-0"
-                      >
-                        Ready
-                      </Badge>
-                    )}
-                  </div>
-                  <CardDescription className="text-xs line-clamp-2 min-h-[2rem]">
-                    {kb.description || "No description provided."}
-                  </CardDescription>
-                </CardHeader>
-
-                <CardContent className="space-y-3 flex-1">
-                  {/* Embedding model & index version pill */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant="outline"
-                      className="text-[11px] font-mono bg-muted/40 max-w-full truncate"
-                    >
-                      <Cpu className="w-3 h-3 mr-1 text-primary shrink-0" />
-                      <span className="truncate">
-                        {kb.embedding_model_id} · {kb.embedding_dim}d
                       </span>
-                    </Badge>
-                    <Badge variant="secondary" className="text-[10px] font-mono">
-                      v{kb.active_index_version}
-                    </Badge>
-                  </div>
-
-                  {/* Stats strip */}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2">
-                      <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-                        <FileText className="w-3 h-3" /> Docs
-                      </p>
-                      <p className="text-sm font-semibold text-foreground tabular-nums mt-0.5">
-                        {kb.document_count ?? 0}
-                      </p>
+                    </Link>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {kb.description || "No description provided."}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 align-middle">
+                    <div className="flex items-center gap-1.5">
+                      <span className="max-w-[220px] truncate font-mono text-[11px] text-foreground">
+                        {kb.embedding_model_id}
+                      </span>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {kb.embedding_dim}d
+                      </Badge>
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        v{kb.active_index_version}
+                      </Badge>
                     </div>
-                    <div className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2">
-                      <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-                        <Layers className="w-3 h-3" /> Chunks
-                      </p>
-                      <p className="text-sm font-semibold text-foreground tabular-nums mt-0.5">
-                        {(kb.chunk_count ?? 0).toLocaleString()}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2">
-                      <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-                        <Sparkles className="w-3 h-3" /> Strategy
-                      </p>
-                      <p className="text-xs font-medium text-foreground capitalize mt-1 truncate">
-                        {kb.chunking_strategy.replace("_", " ")}
-                      </p>
-                    </div>
-                  </div>
-
-                  {(procDocs > 0 || errDocs > 0) && (
-                    <div className="flex items-center gap-2 text-[11px] flex-wrap">
-                      {procDocs > 0 && (
-                        <span className="inline-flex items-center gap-1 text-blue-text">
-                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                          {procDocs} ingesting
-                        </span>
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono text-xs text-foreground tabular-nums">
+                    {(kb.document_count ?? 0).toLocaleString()}
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono text-xs text-foreground tabular-nums">
+                    {(kb.chunk_count ?? 0).toLocaleString()}
+                  </td>
+                  <td className="px-4 py-3 align-middle capitalize text-muted-foreground">
+                    {kb.chunking_strategy.replace("_", " ")}
+                  </td>
+                  <td className="px-4 py-3 align-middle">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isReindexing ? (
+                        <Badge variant="warning">
+                          <Loader2 className="animate-spin" aria-hidden="true" />
+                          Re-indexing {kbDisplay.progress}%
+                        </Badge>
+                      ) : isIngesting ? (
+                        <Badge variant="info">
+                          <Loader2 className="animate-spin" aria-hidden="true" />
+                          Ingesting ({procDocs})
+                        </Badge>
+                      ) : (
+                        <Badge variant="success">Ready</Badge>
                       )}
                       {errDocs > 0 && (
-                        <span className="inline-flex items-center gap-1 text-destructive">
-                          <AlertTriangle className="w-3 h-3" />
+                        <span className="inline-flex items-center gap-1 text-[11px] text-destructive tabular-nums">
+                          <AlertTriangle className="size-3" aria-hidden="true" />
                           {errDocs} failed
                         </span>
                       )}
                     </div>
-                  )}
-                </CardContent>
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        render={<Link href={`/playground?kb=${kb.id}`} />}
+                      >
+                        <MessageSquare aria-hidden="true" />
+                        <span>Playground</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        render={<Link href={`/knowledge-bases/${kb.id}`} />}
+                      >
+                        <span>Studio</span>
+                        <ArrowRight aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </DataTableShell>
 
-                <CardFooter className="border-t border-border/60 pt-3 pb-3 flex items-center justify-between gap-2 bg-muted/15">
-                  <Link href={`/playground?kb=${kb.id}`}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-8 text-xs rounded-lg cursor-pointer"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5 mr-1.5" />
-                      Playground
-                    </Button>
-                  </Link>
-                  <Link href={`/knowledge-bases/${kb.id}`}>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs rounded-lg cursor-pointer"
-                    >
-                      Open Studio
-                      <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                    </Button>
-                  </Link>
-                </CardFooter>
-              </Card>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Create Knowledge Base Modal */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Create Knowledge Base</DialogTitle>
             <DialogDescription>
               Bind an embedding model and chunking strategy. New KBs automatically inherit your
@@ -550,8 +572,8 @@ export default function KnowledgeBasesPage() {
           </DialogHeader>
 
           <form onSubmit={handleCreateKb} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <DialogBody className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <DialogBody className="space-y-4 px-5 py-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="kb-name" className="text-xs font-medium text-foreground">
                     Knowledge Base Name *
@@ -564,7 +586,6 @@ export default function KnowledgeBasesPage() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Employee Handbook & HR"
-                    className="rounded-xl h-9"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -577,17 +598,15 @@ export default function KnowledgeBasesPage() {
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Policies, SOPs, and onboarding docs"
-                    className="rounded-xl h-9"
                   />
                 </div>
               </div>
 
-              {/* Interactive Embedding Model Picker */}
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">Embedding Model *</span>
                   {selectedModel && (
-                    <span className="text-[11px] font-mono text-muted-foreground">
+                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                       Selected: {selectedModel.id} ({selectedDim}d &middot; max{" "}
                       {selectedModel.max_tokens} tok)
                     </span>
@@ -607,8 +626,7 @@ export default function KnowledgeBasesPage() {
                 />
               </div>
 
-              {/* Chunking Configuration */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="kb-strategy" className="text-xs font-medium text-foreground">
                     Chunking Strategy
@@ -636,11 +654,14 @@ export default function KnowledgeBasesPage() {
                       const n = Number.parseInt(e.target.value, 10);
                       setChunkSize(Number.isNaN(n) ? 600 : Math.max(100, Math.min(4000, n)));
                     }}
-                    className="rounded-xl h-9 text-xs"
+                    className="tabular-nums"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="kb-chunk-overlap" className="text-xs font-medium text-foreground">
+                  <Label
+                    htmlFor="kb-chunk-overlap"
+                    className="text-xs font-medium text-foreground"
+                  >
                     Chunk Overlap (tokens)
                   </Label>
                   <Input
@@ -656,7 +677,7 @@ export default function KnowledgeBasesPage() {
                         Number.isNaN(n) ? 100 : Math.max(0, Math.min(Math.floor(chunkSize / 2), n))
                       );
                     }}
-                    className="rounded-xl h-9 text-xs"
+                    className="tabular-nums"
                   />
                 </div>
               </div>
@@ -667,7 +688,7 @@ export default function KnowledgeBasesPage() {
                   action={
                     <Button
                       type="button"
-                      size="sm"
+                      size="xs"
                       variant="outline"
                       onClick={() => {
                         setChunkSize(recommendedChunkSize);
@@ -675,7 +696,7 @@ export default function KnowledgeBasesPage() {
                           Math.min(chunkOverlap, Math.floor(recommendedChunkSize / 4))
                         );
                       }}
-                      className="h-7 text-[11px] rounded-lg shrink-0 cursor-pointer"
+                      className="shrink-0 cursor-pointer"
                     >
                       Set to {recommendedChunkSize} tok
                     </Button>
@@ -691,21 +712,21 @@ export default function KnowledgeBasesPage() {
               {createError && <StatusBanner variant="error">{createError}</StatusBanner>}
             </DialogBody>
 
-            <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+            <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setIsCreateOpen(false)}
-                className="rounded-xl cursor-pointer"
+                className="cursor-pointer"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={creating || name.trim().length < 2}
-                className="rounded-xl cursor-pointer"
+                className="cursor-pointer"
               >
-                {creating && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+                {creating && <Loader2 className="animate-spin" aria-hidden="true" />}
                 Create Knowledge Base
               </Button>
             </DialogFooter>

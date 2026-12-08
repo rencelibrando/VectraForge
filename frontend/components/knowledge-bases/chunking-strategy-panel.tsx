@@ -1,8 +1,7 @@
 "use client";
 
 import React from "react";
-import { Sparkles } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { PropertyList, PropertyRow, StatusBanner } from "@/components/layout/page-shell";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -64,7 +63,7 @@ export function ChunkingStrategyPanel({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="space-y-1.5 sm:col-span-1">
           <Label htmlFor="kb-idx-strategy" className="text-xs font-medium text-foreground">
             Strategy
@@ -80,7 +79,7 @@ export function ChunkingStrategyPanel({
               label: o.label,
             }))}
           />
-          <p className="text-[11px] text-muted-foreground leading-snug">
+          <p className="text-[11px] leading-snug text-muted-foreground">
             {selectedDescriptor.desc}
           </p>
         </div>
@@ -101,7 +100,7 @@ export function ChunkingStrategyPanel({
               onChunkSizeChange(Number.isNaN(n) ? 512 : Math.max(100, Math.min(4000, n)));
             }}
             disabled={disabled}
-            className="rounded-xl h-8 text-xs"
+            className="tabular-nums"
           />
         </div>
 
@@ -123,17 +122,17 @@ export function ChunkingStrategyPanel({
               );
             }}
             disabled={disabled}
-            className="rounded-xl h-8 text-xs"
+            className="tabular-nums"
           />
         </div>
       </div>
 
       {strategy === "parent_child" && (
-        <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
+        <div className="space-y-2.5 border-t border-border pt-4">
           <p className="text-xs font-semibold text-foreground">
             Parent-Child Hierarchy Parameters
           </p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="space-y-1">
               <Label htmlFor="kb-pc-parent-size" className="text-[11px] text-muted-foreground">
                 Parent Size (tok)
@@ -151,7 +150,7 @@ export function ChunkingStrategyPanel({
                     parent_chunk_size: Number(e.target.value) || 1000,
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
@@ -171,7 +170,7 @@ export function ChunkingStrategyPanel({
                     parent_chunk_overlap: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
@@ -191,7 +190,7 @@ export function ChunkingStrategyPanel({
                     child_chunk_size: Number(e.target.value) || 200,
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
@@ -211,7 +210,7 @@ export function ChunkingStrategyPanel({
                     child_chunk_overlap: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
@@ -219,11 +218,9 @@ export function ChunkingStrategyPanel({
       )}
 
       {strategy === "sentence_window" && (
-        <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-          <p className="text-xs font-semibold text-foreground">
-            Sentence Window Parameters
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-2.5 border-t border-border pt-4">
+          <p className="text-xs font-semibold text-foreground">Sentence Window Parameters</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="kb-sw-core" className="text-[11px] text-muted-foreground">
                 Core Sentences per Chunk (1-5)
@@ -241,7 +238,7 @@ export function ChunkingStrategyPanel({
                     window_sentences_core: Math.max(1, Math.min(5, Number(e.target.value) || 2)),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
@@ -261,7 +258,7 @@ export function ChunkingStrategyPanel({
                     window_radius: Math.max(1, Math.min(8, Number(e.target.value) || 3)),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
@@ -269,11 +266,9 @@ export function ChunkingStrategyPanel({
       )}
 
       {strategy === "semantic" && (
-        <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-          <p className="text-xs font-semibold text-foreground">
-            Semantic Boundary Parameters
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-2.5 border-t border-border pt-4">
+          <p className="text-xs font-semibold text-foreground">Semantic Boundary Parameters</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="kb-sem-pct" className="text-[11px] text-muted-foreground">
                 Distance Breakpoint Percentile (70-98)
@@ -294,7 +289,7 @@ export function ChunkingStrategyPanel({
                     ),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
@@ -317,7 +312,7 @@ export function ChunkingStrategyPanel({
                     ),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
@@ -325,11 +320,11 @@ export function ChunkingStrategyPanel({
       )}
 
       {strategy === "proposition" && (
-        <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
+        <div className="space-y-2.5 border-t border-border pt-4">
           <p className="text-xs font-semibold text-foreground">
             Proposition Extraction (LLM-Assisted)
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="kb-prop-llm" className="text-[11px] text-muted-foreground">
                 Extraction Chat LLM
@@ -368,48 +363,39 @@ export function ChunkingStrategyPanel({
                     ),
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
         </div>
       )}
 
-      {/* Composable Contextual Retrieval Enrichment (C6) */}
-      <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-        <div className="flex items-start gap-3">
-          <Switch
-            id="kb-ctx-enrich-enabled"
-            size="sm"
-            disabled={disabled}
-            checked={chunkingConfig.contextual_enrichment.enabled}
-            onCheckedChange={(checked) =>
-              onChunkingConfigChange({
-                ...chunkingConfig,
-                contextual_enrichment: {
-                  ...chunkingConfig.contextual_enrichment,
-                  enabled: checked,
-                },
-              })
-            }
-          />
-          <div className="space-y-0.5 flex-1">
-            <Label
-              htmlFor="kb-ctx-enrich-enabled"
-              className="text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-              Contextual Chunk Enrichment (Embed Context Prefix)
-            </Label>
-            <p className="text-[11px] text-muted-foreground">
-              Prepends a concise situated context summary into <code>embed_content</code> for
-              vector and lexical indexing while keeping UI citations verbatim.
-            </p>
-          </div>
-        </div>
+      <PropertyList>
+        <PropertyRow
+          label="Contextual Chunk Enrichment"
+          description="Prepends a situated context summary into embed_content for vector and lexical indexing while keeping UI citations verbatim."
+          control={
+            <Switch
+              id="kb-ctx-enrich-enabled"
+              aria-label="Enable contextual chunk enrichment"
+              size="sm"
+              disabled={disabled}
+              checked={chunkingConfig.contextual_enrichment.enabled}
+              onCheckedChange={(checked) =>
+                onChunkingConfigChange({
+                  ...chunkingConfig,
+                  contextual_enrichment: {
+                    ...chunkingConfig.contextual_enrichment,
+                    enabled: checked,
+                  },
+                })
+              }
+            />
+          }
+        />
 
         {chunkingConfig.contextual_enrichment.enabled && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          <div className="grid grid-cols-1 gap-3 bg-muted/15 px-4 py-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="kb-ctx-enrich-llm" className="text-[11px] text-muted-foreground">
                 Enrichment Chat LLM
@@ -454,16 +440,19 @@ export function ChunkingStrategyPanel({
                     },
                   })
                 }
-                className="h-8 rounded-lg text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
         )}
-      </div>
+      </PropertyList>
 
       {(strategy === "proposition" || chunkingConfig.contextual_enrichment.enabled) && (
         <StatusBanner variant="warning">
-          LLM-assisted ingestion ({strategy === "proposition" ? "Proposition Extraction" : "Contextual Enrichment"}) issues background chat completions per chunk/excerpt, increasing ingestion latency and LLM token usage.
+          LLM-assisted ingestion (
+          {strategy === "proposition" ? "Proposition Extraction" : "Contextual Enrichment"}) issues
+          background chat completions per chunk/excerpt, increasing ingestion latency and LLM token
+          usage.
         </StatusBanner>
       )}
 

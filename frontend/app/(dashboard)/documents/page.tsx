@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Archive,
@@ -12,13 +13,14 @@ import {
 import { FreshnessTriageTab } from "@/components/documents/freshness-triage-tab";
 import { TaxonomyRegistryTab } from "@/components/documents/taxonomy-registry-tab";
 import {
+  MetricStrip,
+  MetricStripFilterItem,
   PageHeader,
   PageShell,
   ReadOnlyNotice,
   StatusBanner,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/context/workspace-context";
 import { ApiError, apiFetch } from "@/lib/api-client";
@@ -35,13 +37,15 @@ const PAGE_SIZE = 25;
 export default function ContentFreshnessPage() {
   const { activeWorkspaceId, activeRole, canEdit, knowledgeBases } = useWorkspace();
   return (
-    <ContentFreshnessContent
-      key={activeWorkspaceId || "none"}
-      activeWorkspaceId={activeWorkspaceId}
-      activeRole={activeRole}
-      canEdit={canEdit}
-      knowledgeBases={knowledgeBases}
-    />
+    <Suspense fallback={null}>
+      <ContentFreshnessContent
+        key={activeWorkspaceId || "none"}
+        activeWorkspaceId={activeWorkspaceId}
+        activeRole={activeRole}
+        canEdit={canEdit}
+        knowledgeBases={knowledgeBases}
+      />
+    </Suspense>
   );
 }
 
@@ -54,7 +58,12 @@ function ContentFreshnessContent({
   ReturnType<typeof useWorkspace>,
   "activeWorkspaceId" | "activeRole" | "canEdit" | "knowledgeBases"
 >) {
-  const [activeTab, setActiveTab] = useState("triage");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "taxonomy" ? "taxonomy" : "triage";
+
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [triage, setTriage] = useState("all");
   const [kbFilter, setKbFilter] = useState("all");
   const [tagFilter, setTagFilter] = useState("all");
@@ -74,6 +83,15 @@ function ContentFreshnessContent({
     null
   );
   const reqSeqRef = useRef(0);
+
+  const handleTabChange = (next: string) => {
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === "triage") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -217,6 +235,50 @@ function ContentFreshnessContent({
     }
   };
 
+  const triageFilters: Array<{
+    key: string;
+    label: string;
+    value: number;
+    icon: React.ReactNode;
+    tone: "default" | "warning" | "destructive";
+  }> = [
+    {
+      key: "expiring_soon",
+      label: "Expiring Soon",
+      value: kpis?.expiring_soon_count ?? 0,
+      icon: <Clock className="size-3.5" aria-hidden="true" />,
+      tone: "warning",
+    },
+    {
+      key: "expired",
+      label: "Expired",
+      value: kpis?.expired_count ?? 0,
+      icon: <ShieldAlert className="size-3.5" aria-hidden="true" />,
+      tone: "destructive",
+    },
+    {
+      key: "error",
+      label: "Failed",
+      value: kpis?.error_count ?? 0,
+      icon: <AlertTriangle className="size-3.5" aria-hidden="true" />,
+      tone: "destructive",
+    },
+    {
+      key: "ocr_warnings",
+      label: "OCR Warnings",
+      value: kpis?.ocr_warnings_count ?? 0,
+      icon: <FileWarning className="size-3.5" aria-hidden="true" />,
+      tone: "warning",
+    },
+    {
+      key: "archived",
+      label: "Archived",
+      value: kpis?.archived_count ?? 0,
+      icon: <Archive className="size-3.5" aria-hidden="true" />,
+      tone: "default",
+    },
+  ];
+
   return (
     <PageShell width="wide">
       <PageHeader
@@ -227,9 +289,9 @@ function ContentFreshnessContent({
             variant="outline"
             size="sm"
             onClick={() => void loadAll()}
-            className="rounded-xl cursor-pointer"
+            className="cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+            <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
             Refresh
           </Button>
         }
@@ -246,77 +308,25 @@ function ContentFreshnessContent({
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        {[
-          {
-            key: "expiring_soon",
-            label: "Expiring Soon",
-            value: kpis?.expiring_soon_count ?? 0,
-            icon: Clock,
-            tone: "bg-gold-soft text-primary",
-          },
-          {
-            key: "expired",
-            label: "Expired",
-            value: kpis?.expired_count ?? 0,
-            icon: ShieldAlert,
-            tone: "bg-destructive/10 text-destructive",
-          },
-          {
-            key: "error",
-            label: "Failed",
-            value: kpis?.error_count ?? 0,
-            icon: AlertTriangle,
-            tone: "bg-destructive/10 text-destructive",
-          },
-          {
-            key: "ocr_warnings",
-            label: "OCR Warnings",
-            value: kpis?.ocr_warnings_count ?? 0,
-            icon: FileWarning,
-            tone: "bg-gold-soft text-primary",
-          },
-          {
-            key: "archived",
-            label: "Archived",
-            value: kpis?.archived_count ?? 0,
-            icon: Archive,
-            tone: "bg-muted text-foreground",
-          },
-        ].map((item) => (
-          <Card
+      <MetricStrip columns={5}>
+        {triageFilters.map((item) => (
+          <MetricStripFilterItem
             key={item.key}
-            className={`border-border bg-card transition-colors ${
-              triage === item.key ? "ring-2 ring-primary/40" : ""
-            }`}
-          >
-            <CardContent className="p-0">
-              <button
-                type="button"
-                aria-pressed={triage === item.key}
-                onClick={() => {
-                  setTriage(triage === item.key ? "all" : item.key);
-                  setOffset(0);
-                  setActiveTab("triage");
-                }}
-                className="w-full p-3.5 flex items-center justify-between text-left cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">{item.label}</p>
-                  <p className="text-xl font-bold text-foreground tabular-nums mt-0.5">
-                    {item.value}
-                  </p>
-                </div>
-                <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${item.tone}`}>
-                  <item.icon className="w-4 h-4" aria-hidden="true" />
-                </div>
-              </button>
-            </CardContent>
-          </Card>
+            label={item.label}
+            value={item.value.toLocaleString()}
+            icon={item.icon}
+            tone={item.tone}
+            active={triage === item.key}
+            onClick={() => {
+              setTriage(triage === item.key ? "all" : item.key);
+              setOffset(0);
+              handleTabChange("triage");
+            }}
+          />
         ))}
-      </div>
+      </MetricStrip>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="triage">
             Freshness Triage ({kpis?.total_documents ?? total})

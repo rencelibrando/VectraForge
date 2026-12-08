@@ -18,8 +18,10 @@ import {
   getProviderPreset,
   getProvidersForPurpose,
 } from "@/lib/llm-provider-presets";
+import { StatusBanner } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogBody,
@@ -29,7 +31,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -383,480 +384,501 @@ function LLMConnectionForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <DialogBody className="p-5 space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-name">Connection Name</Label>
-          <Input
-            id="conn-name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Production OpenAI GPT-4o"
-            required
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-purpose">Purpose</Label>
-          <SelectField
-            id="conn-purpose"
-            value={purpose}
-            onValueChange={(val) => handlePurposeChange(val as LLMConnectionPurpose)}
-            options={[
-              { value: "chat", label: "Chat LLM" },
-              { value: "embedding", label: "Custom Embedding API" },
-              { value: "rerank", label: "Reranker API" },
-            ]}
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-provider">Provider</Label>
-          <SelectField
-            id="conn-provider"
-            value={provider}
-            onValueChange={(val) => handleProviderChange(val as LLMProviderType)}
-            options={availableProviders.map((item) => ({
-              value: item.id,
-              label: `${item.label} (${item.category})`,
-            }))}
-          />
-          <p className="text-[11px] text-muted-foreground">{preset.description}</p>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-model-id">Model / Deployment ID</Label>
-          <Input
-            id="conn-model-id"
-            value={modelId}
-            onChange={(e) => setModelId(e.target.value)}
-            placeholder={preset.exampleChatModel}
-            required
-          />
-          <p className="text-[11px] text-muted-foreground">Auth: {preset.authHint}</p>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-base-url">
-            Base URL {preset.requiresBaseUrl ? "(Required)" : "(Optional override)"}
-          </Label>
-          <Input
-            id="conn-base-url"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder={preset.defaultBaseUrl}
-            required={preset.requiresBaseUrl}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-api-key">
-            API Key{" "}
-            {editingConnection?.api_key_hint && (
-              <span className="font-mono text-xs text-muted-foreground">
-                (Saved: {editingConnection.api_key_hint})
-              </span>
-            )}
-          </Label>
-          <div className="relative">
+      <DialogBody className="space-y-4 px-5 py-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-name">Connection Name</Label>
             <Input
-              id="conn-api-key"
-              type={showKey ? "text" : "password"}
-              value={apiKey}
-              onChange={(e) => {
-                setApiKey(e.target.value);
-                if (e.target.value) setClearApiKey(false);
-              }}
-              placeholder={
-                isEditing && editingConnection?.api_key_hint
-                  ? "Leave blank to keep existing key"
-                  : preset.requiresApiKey
-                  ? "Enter provider API key"
-                  : "Optional"
-              }
-              className="pr-9"
+              id="conn-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Production OpenAI GPT-4o"
+              required
             />
-            <button
-              type="button"
-              onClick={() => setShowKey((prev) => !prev)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              aria-label={showKey ? "Hide API key" : "Show API key"}
-            >
-              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
           </div>
-          {isEditing && editingConnection?.api_key_hint && (
-            <div className="inline-flex items-center gap-2 text-[11px] text-muted-foreground pt-0.5">
-              <Checkbox
-                id="conn-clear-key"
-                checked={clearApiKey}
-                onCheckedChange={(checked) => {
-                  setClearApiKey(checked);
-                  if (checked) setApiKey("");
+
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-purpose">Purpose</Label>
+            <SelectField
+              id="conn-purpose"
+              value={purpose}
+              onValueChange={(val) => handlePurposeChange(val as LLMConnectionPurpose)}
+              options={[
+                { value: "chat", label: "Chat LLM" },
+                { value: "embedding", label: "Custom Embedding API" },
+                { value: "rerank", label: "Reranker API" },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-provider">Provider</Label>
+            <SelectField
+              id="conn-provider"
+              value={provider}
+              onValueChange={(val) => handleProviderChange(val as LLMProviderType)}
+              options={availableProviders.map((item) => ({
+                value: item.id,
+                label: `${item.label} (${item.category})`,
+              }))}
+            />
+            <p className="text-[11px] text-muted-foreground">{preset.description}</p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-model-id">Model / Deployment ID</Label>
+            <Input
+              id="conn-model-id"
+              value={modelId}
+              onChange={(e) => setModelId(e.target.value)}
+              placeholder={preset.exampleChatModel}
+              className="font-mono text-xs"
+              required
+            />
+            <p className="text-[11px] text-muted-foreground">Auth: {preset.authHint}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-base-url">
+              Base URL {preset.requiresBaseUrl ? "(Required)" : "(Optional override)"}
+            </Label>
+            <Input
+              id="conn-base-url"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={preset.defaultBaseUrl}
+              spellCheck={false}
+              className="font-mono text-xs"
+              required={preset.requiresBaseUrl}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="conn-api-key">
+              API Key{" "}
+              {editingConnection?.api_key_hint && (
+                <span className="font-mono text-xs text-muted-foreground">
+                  (Saved: {editingConnection.api_key_hint})
+                </span>
+              )}
+            </Label>
+            <div className="relative">
+              <Input
+                id="conn-api-key"
+                type={showKey ? "text" : "password"}
+                value={apiKey}
+                onChange={(e) => {
+                  setApiKey(e.target.value);
+                  if (e.target.value) setClearApiKey(false);
                 }}
-              />
-              <Label htmlFor="conn-clear-key" className="text-[11px] font-normal cursor-pointer">
-                Remove stored API key
-              </Label>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {purpose === "chat" && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="conn-ctx">Context Window (tokens)</Label>
-            <Input
-              id="conn-ctx"
-              type="number"
-              min={1024}
-              max={2000000}
-              value={contextWindow}
-              onChange={(e) => setContextWindow(Number(e.target.value) || 8192)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="conn-temp">Default Temperature</Label>
-            <Input
-              id="conn-temp"
-              type="number"
-              step="0.05"
-              min={0}
-              max={2}
-              value={temperature}
-              onChange={(e) => setTemperature(Number(e.target.value))}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="conn-max-tok">Default Max Tokens</Label>
-            <Input
-              id="conn-max-tok"
-              type="number"
-              min={64}
-              max={100000}
-              value={maxTokens}
-              onChange={(e) => setMaxTokens(Number(e.target.value) || 2048)}
-            />
-          </div>
-        </div>
-      )}
-
-      {purpose === "embedding" && (
-        <div className="space-y-1.5">
-          <Label htmlFor="conn-dim">Vector Dimensions</Label>
-          <SelectField
-            id="conn-dim"
-            value={embeddingDim}
-            onValueChange={setEmbeddingDim}
-            options={[
-              { value: "", label: "Auto-discover via Test Connection" },
-              ...SUPPORTED_DIMS.map((dim) => ({
-                value: String(dim),
-                label: `${dim} dimensions`,
-              })),
-            ]}
-          />
-        </div>
-      )}
-
-      {provider === "azure_openai" && (
-        <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3">
-          <Label htmlFor="conn-azure-version">Azure OpenAI api-version</Label>
-          <Input
-            id="conn-azure-version"
-            value={azureApiVersion}
-            onChange={(e) => setAzureApiVersion(e.target.value)}
-            placeholder="2024-10-21"
-          />
-        </div>
-      )}
-
-      {isLocalProvider && purpose === "chat" && (
-        <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 p-3">
-          <div>
-            <p className="text-xs font-medium text-foreground">
-              Strip &lt;think&gt; reasoning blocks
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Hide internal chain-of-thought tags emitted by local reasoning models.
-            </p>
-          </div>
-          <Switch checked={stripThinkTags} onCheckedChange={setStripThinkTags} />
-        </div>
-      )}
-
-      {showCustomAuth && (
-        <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
-          <p className="text-xs font-semibold text-foreground">
-            Custom Authentication &amp; Headers
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="conn-auth-header">Auth Header Name</Label>
-              <Input
-                id="conn-auth-header"
-                value={authHeaderName}
-                onChange={(e) => setAuthHeaderName(e.target.value)}
-                placeholder="Authorization"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="conn-auth-prefix">Auth Header Prefix</Label>
-              <Input
-                id="conn-auth-prefix"
-                value={authHeaderPrefix}
-                onChange={(e) => setAuthHeaderPrefix(e.target.value)}
-                placeholder="Bearer "
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label>Extra HTTP Headers</Label>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
-                onClick={() =>
-                  setCustomHeaders((prev) => [...prev, { key: "", value: "" }])
+                placeholder={
+                  isEditing && editingConnection?.api_key_hint
+                    ? "Leave blank to keep existing key"
+                    : preset.requiresApiKey
+                      ? "Enter provider API key"
+                      : "Optional"
                 }
+                className="pr-9"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => !prev)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={showKey ? "Hide API key" : "Show API key"}
               >
-                <Plus className="w-3 h-3 mr-1" />
-                Add Header
-              </Button>
+                {showKey ? (
+                  <EyeOff className="size-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="size-4" aria-hidden="true" />
+                )}
+              </button>
             </div>
-            {customHeaders.map((pair, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <Input
-                  value={pair.key}
-                  onChange={(e) =>
-                    setCustomHeaders((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, key: e.target.value } : item
-                      )
-                    )
-                  }
-                  placeholder="X-Tenant-Id"
-                  className="h-8 text-xs font-mono"
+            {isEditing && editingConnection?.api_key_hint && (
+              <div className="inline-flex items-center gap-2 pt-0.5 text-[11px] text-muted-foreground">
+                <Checkbox
+                  id="conn-clear-key"
+                  checked={clearApiKey}
+                  onCheckedChange={(checked) => {
+                    setClearApiKey(checked);
+                    if (checked) setApiKey("");
+                  }}
                 />
-                <Input
-                  value={pair.value}
-                  onChange={(e) =>
-                    setCustomHeaders((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, value: e.target.value } : item
-                      )
-                    )
-                  }
-                  placeholder="acme-prod"
-                  className="h-8 text-xs font-mono"
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
-                  onClick={() =>
-                    setCustomHeaders((prev) => prev.filter((_, i) => i !== idx))
-                  }
-                  aria-label="Remove header"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </Button>
+                <Label htmlFor="conn-clear-key" className="cursor-pointer text-[11px] font-normal">
+                  Remove stored API key
+                </Label>
               </div>
-            ))}
+            )}
           </div>
         </div>
-      )}
 
-      {provider === "custom_http" && (
-        <details open className="rounded-xl border border-border bg-muted/20 p-3 group">
-          <summary className="flex items-center justify-between flex-wrap gap-2 cursor-pointer text-xs font-semibold text-foreground select-none">
-            <span>Typed JSON AST Request Adapter</span>
-            <span className="text-[11px] font-normal text-muted-foreground">
-              {httpMethod} &middot; {streamMode.toUpperCase()}
-            </span>
-          </summary>
-
-          <div className="space-y-3 pt-3">
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="space-y-1">
-                <Label htmlFor="conn-http-method" className="text-xs">HTTP Method</Label>
-                <SelectField
-                  id="conn-http-method"
-                  size="sm"
-                  value={httpMethod}
-                  onValueChange={(v) => setHttpMethod(v as "POST" | "PUT")}
-                  options={[
-                    { value: "POST", label: "POST" },
-                    { value: "PUT", label: "PUT" },
-                  ]}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="conn-stream-mode" className="text-xs">Response Mode</Label>
-                <SelectField
-                  id="conn-stream-mode"
-                  size="sm"
-                  value={streamMode}
-                  onValueChange={(v) => setStreamMode(v as "json" | "sse")}
-                  options={[
-                    { value: "json", label: "JSON response" },
-                    { value: "sse", label: "SSE stream" },
-                  ]}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="conn-body-template">Body Template (JSON)</Label>
-              <Textarea
-                id="conn-body-template"
-                rows={5}
-                value={bodyTemplateText}
-                onChange={(e) => setBodyTemplateText(e.target.value)}
-                spellCheck={false}
-                className="font-mono text-xs"
+        {purpose === "chat" && (
+          <div className="grid grid-cols-1 gap-3 border-t border-border pt-4 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="conn-ctx">Context Window (tokens)</Label>
+              <Input
+                id="conn-ctx"
+                type="number"
+                min={1024}
+                max={2000000}
+                value={contextWindow}
+                onChange={(e) => setContextWindow(Number(e.target.value) || 8192)}
+                className="tabular-nums"
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="conn-temp">Default Temperature</Label>
+              <Input
+                id="conn-temp"
+                type="number"
+                step="0.05"
+                min={0}
+                max={2}
+                value={temperature}
+                onChange={(e) => setTemperature(Number(e.target.value))}
+                className="tabular-nums"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="conn-max-tok">Default Max Tokens</Label>
+              <Input
+                id="conn-max-tok"
+                type="number"
+                min={64}
+                max={100000}
+                value={maxTokens}
+                onChange={(e) => setMaxTokens(Number(e.target.value) || 2048)}
+                className="tabular-nums"
+              />
+            </div>
+          </div>
+        )}
+
+        {purpose === "embedding" && (
+          <div className="space-y-1.5 border-t border-border pt-4">
+            <Label htmlFor="conn-dim">Vector Dimensions</Label>
+            <SelectField
+              id="conn-dim"
+              value={embeddingDim}
+              onValueChange={setEmbeddingDim}
+              options={[
+                { value: "", label: "Auto-discover via Test Connection" },
+                ...SUPPORTED_DIMS.map((dim) => ({
+                  value: String(dim),
+                  label: `${dim} dimensions`,
+                })),
+              ]}
+            />
+          </div>
+        )}
+
+        {provider === "azure_openai" && (
+          <div className="space-y-1.5 border-t border-border pt-4">
+            <Label htmlFor="conn-azure-version">Azure OpenAI api-version</Label>
+            <Input
+              id="conn-azure-version"
+              value={azureApiVersion}
+              onChange={(e) => setAzureApiVersion(e.target.value)}
+              placeholder="2024-10-21"
+              className="font-mono text-xs"
+            />
+          </div>
+        )}
+
+        {isLocalProvider && purpose === "chat" && (
+          <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+            <div className="min-w-0 space-y-0.5">
+              <Label htmlFor="conn-strip-think" className="cursor-pointer text-xs font-medium">
+                Strip &lt;think&gt; reasoning blocks
+              </Label>
               <p className="text-[11px] text-muted-foreground">
-                Placeholders:{" "}
-                {`{{model_id}}, {{system_prompt}}, {{user_query}}, {{messages}}, {{temperature}}, {{max_tokens}}`}
+                Hide internal chain-of-thought tags emitted by local reasoning models.
               </p>
             </div>
+            <Switch
+              id="conn-strip-think"
+              checked={stripThinkTags}
+              onCheckedChange={setStripThinkTags}
+            />
+          </div>
+        )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {showCustomAuth && (
+          <div className="space-y-3 border-t border-border pt-4">
+            <p className="text-xs font-semibold text-foreground">
+              Custom Authentication &amp; Headers
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <Label htmlFor="conn-resp-path">
-                  {streamMode === "sse" ? "Stream Chunk Path" : "Response Text Path"}
-                </Label>
+                <Label htmlFor="conn-auth-header">Auth Header Name</Label>
                 <Input
-                  id="conn-resp-path"
-                  value={streamMode === "sse" ? streamTextPath : responseTextPath}
-                  onChange={(e) =>
-                    streamMode === "sse"
-                      ? setStreamTextPath(e.target.value)
-                      : setResponseTextPath(e.target.value)
-                  }
-                  placeholder={streamMode === "sse" ? "delta.text" : "data.generated_text"}
-                  className="h-8 text-xs font-mono"
+                  id="conn-auth-header"
+                  value={authHeaderName}
+                  onChange={(e) => setAuthHeaderName(e.target.value)}
+                  placeholder="Authorization"
+                  className="font-mono text-xs"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <Label htmlFor="conn-in-path">Input Tokens Path</Label>
-                  <Input
-                    id="conn-in-path"
-                    value={usageInputPath}
-                    onChange={(e) => setUsageInputPath(e.target.value)}
-                    placeholder="meta.prompt_tokens"
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="conn-out-path">Output Tokens Path</Label>
-                  <Input
-                    id="conn-out-path"
-                    value={usageOutputPath}
-                    onChange={(e) => setUsageOutputPath(e.target.value)}
-                    placeholder="meta.completion_tokens"
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
+              <div className="space-y-1">
+                <Label htmlFor="conn-auth-prefix">Auth Header Prefix</Label>
+                <Input
+                  id="conn-auth-prefix"
+                  value={authHeaderPrefix}
+                  onChange={(e) => setAuthHeaderPrefix(e.target.value)}
+                  placeholder="Bearer "
+                  className="font-mono text-xs"
+                />
               </div>
             </div>
 
-            {templatePreview && (
-              <div className="space-y-1">
-                <p className="text-[11px] font-medium text-muted-foreground">
-                  Live Typed AST Preview
-                </p>
-                {templatePreview.ok ? (
-                  <pre className="max-h-36 overflow-auto rounded-lg border border-border bg-background p-2.5 text-[11px] font-mono text-foreground">
-                    {templatePreview.formatted}
-                  </pre>
-                ) : (
-                  <p className="text-xs text-destructive">{templatePreview.error}</p>
-                )}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label>Extra HTTP Headers</Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    setCustomHeaders((prev) => [...prev, { key: "", value: "" }])
+                  }
+                >
+                  <Plus className="size-3" aria-hidden="true" />
+                  Add Header
+                </Button>
               </div>
-            )}
+              {customHeaders.map((pair, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <Input
+                    value={pair.key}
+                    onChange={(e) =>
+                      setCustomHeaders((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, key: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder="X-Tenant-Id"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <Input
+                    value={pair.value}
+                    onChange={(e) =>
+                      setCustomHeaders((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, value: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder="acme-prod"
+                    className="h-8 font-mono text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="shrink-0 text-muted-foreground hover:text-destructive"
+                    onClick={() =>
+                      setCustomHeaders((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    aria-label="Remove header"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              ))}
+            </div>
           </div>
-        </details>
-      )}
+        )}
 
-      <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 p-3">
-        <div>
-          <p className="text-xs font-medium text-foreground">
-            Set as workspace default ({purpose})
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Automatically pre-selected for new Knowledge Bases and Playground sessions.
-          </p>
-        </div>
-        <Switch checked={isDefault} onCheckedChange={setIsDefault} />
-      </div>
+        {provider === "custom_http" && (
+          <details open className="border-t border-border pt-4">
+            <summary className="flex cursor-pointer select-none flex-wrap items-center justify-between gap-2 text-xs font-semibold text-foreground">
+              <span>Typed JSON AST Request Adapter</span>
+              <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                {httpMethod} &middot; {streamMode.toUpperCase()}
+              </span>
+            </summary>
 
-      {testResult && (
-        <div
-          role={testResult.ok ? "status" : "alert"}
-          className={
-            testResult.ok
-              ? "rounded-xl border border-green/30 bg-green-soft p-3 text-xs space-y-1"
-              : "rounded-xl border border-destructive/40 bg-destructive-soft p-3 text-xs space-y-1"
-          }
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              {testResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-green" aria-hidden="true" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 text-destructive" aria-hidden="true" />
+            <div className="space-y-3 pt-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <Label htmlFor="conn-http-method" className="text-xs">
+                    HTTP Method
+                  </Label>
+                  <SelectField
+                    id="conn-http-method"
+                    size="sm"
+                    value={httpMethod}
+                    onValueChange={(v) => setHttpMethod(v as "POST" | "PUT")}
+                    options={[
+                      { value: "POST", label: "POST" },
+                      { value: "PUT", label: "PUT" },
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="conn-stream-mode" className="text-xs">
+                    Response Mode
+                  </Label>
+                  <SelectField
+                    id="conn-stream-mode"
+                    size="sm"
+                    value={streamMode}
+                    onValueChange={(v) => setStreamMode(v as "json" | "sse")}
+                    options={[
+                      { value: "json", label: "JSON response" },
+                      { value: "sse", label: "SSE stream" },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="conn-body-template">Body Template (JSON)</Label>
+                <Textarea
+                  id="conn-body-template"
+                  rows={5}
+                  value={bodyTemplateText}
+                  onChange={(e) => setBodyTemplateText(e.target.value)}
+                  spellCheck={false}
+                  className="font-mono text-xs"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Placeholders:{" "}
+                  {`{{model_id}}, {{system_prompt}}, {{user_query}}, {{messages}}, {{temperature}}, {{max_tokens}}`}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="conn-resp-path">
+                    {streamMode === "sse" ? "Stream Chunk Path" : "Response Text Path"}
+                  </Label>
+                  <Input
+                    id="conn-resp-path"
+                    value={streamMode === "sse" ? streamTextPath : responseTextPath}
+                    onChange={(e) =>
+                      streamMode === "sse"
+                        ? setStreamTextPath(e.target.value)
+                        : setResponseTextPath(e.target.value)
+                    }
+                    placeholder={streamMode === "sse" ? "delta.text" : "data.generated_text"}
+                    className="h-8 font-mono text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="conn-in-path">Input Tokens Path</Label>
+                    <Input
+                      id="conn-in-path"
+                      value={usageInputPath}
+                      onChange={(e) => setUsageInputPath(e.target.value)}
+                      placeholder="meta.prompt_tokens"
+                      className="h-8 font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="conn-out-path">Output Tokens Path</Label>
+                    <Input
+                      id="conn-out-path"
+                      value={usageOutputPath}
+                      onChange={(e) => setUsageOutputPath(e.target.value)}
+                      placeholder="meta.completion_tokens"
+                      className="h-8 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {templatePreview && (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    Live Typed AST Preview
+                  </p>
+                  {templatePreview.ok ? (
+                    <pre className="max-h-36 overflow-auto rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[11px] text-foreground">
+                      {templatePreview.formatted}
+                    </pre>
+                  ) : (
+                    <p className="text-xs text-destructive">{templatePreview.error}</p>
+                  )}
+                </div>
               )}
-              {testResult.ok
-                ? `Connection verified (${testResult.latency_ms}ms)`
-                : `Connection failed${testResult.error_code ? ` (${testResult.error_code})` : ""}`}
-            </span>
-            {testResult.discovered_dimensions && (
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                {testResult.discovered_dimensions}d discovered
-              </Badge>
+            </div>
+          </details>
+        )}
+
+        <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+          <div className="min-w-0 space-y-0.5">
+            <Label htmlFor="conn-is-default" className="cursor-pointer text-xs font-medium">
+              Set as workspace default ({purpose})
+            </Label>
+            <p className="text-[11px] text-muted-foreground">
+              Automatically pre-selected for new Knowledge Bases and Playground sessions.
+            </p>
+          </div>
+          <Switch
+            id="conn-is-default"
+            checked={isDefault}
+            onCheckedChange={setIsDefault}
+          />
+        </div>
+
+        {testResult && (
+          <div
+            role={testResult.ok ? "status" : "alert"}
+            className={
+              testResult.ok
+                ? "space-y-1 rounded-md border border-green/30 bg-green-soft p-3 text-xs"
+                : "space-y-1 rounded-md border border-destructive/40 bg-destructive-soft p-3 text-xs"
+            }
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums">
+                {testResult.ok ? (
+                  <CheckCircle2 className="size-4 text-green" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="size-4 text-destructive" aria-hidden="true" />
+                )}
+                {testResult.ok
+                  ? `Connection verified (${testResult.latency_ms}ms)`
+                  : `Connection failed${testResult.error_code ? ` (${testResult.error_code})` : ""}`}
+              </span>
+              {testResult.discovered_dimensions && (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {testResult.discovered_dimensions}d discovered
+                </Badge>
+              )}
+            </div>
+            {testResult.error && (
+              <p className="break-words text-destructive">{testResult.error}</p>
+            )}
+            {testResult.ok && testResult.models.length > 0 && (
+              <p className="truncate text-muted-foreground">
+                Models detected: {testResult.models.slice(0, 5).join(", ")}
+              </p>
             )}
           </div>
-          {testResult.error && (
-            <p className="text-destructive break-words">{testResult.error}</p>
-          )}
-          {testResult.ok && testResult.models.length > 0 && (
-            <p className="text-muted-foreground truncate">
-              Models detected: {testResult.models.slice(0, 5).join(", ")}
-            </p>
-          )}
-        </div>
-      )}
+        )}
 
-      {formError && (
-        <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs text-destructive">
-          {formError}
-        </p>
-      )}
+        {formError && <StatusBanner variant="error">{formError}</StatusBanner>}
       </DialogBody>
 
-      <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border gap-2 sm:justify-between">
+      <DialogFooter className="mx-0 mb-0 gap-2 px-5 py-3.5 sm:justify-between">
         <Button
           type="button"
           variant="outline"
+          size="sm"
           onClick={handleTest}
           disabled={testing || saving}
         >
           {testing ? (
-            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Play className="w-4 h-4 mr-1.5" aria-hidden="true" />
+            <Play className="size-3.5" aria-hidden="true" />
           )}
           Test Connection
         </Button>
@@ -865,13 +887,14 @@ function LLMConnectionForm({
           <Button
             type="button"
             variant="ghost"
+            size="sm"
             onClick={() => onOpenChange(false)}
             disabled={saving}
           >
             Cancel
           </Button>
-          <Button type="submit" disabled={saving}>
-            {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+          <Button type="submit" size="sm" disabled={saving}>
+            {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
             {isEditing ? "Save Changes" : "Save Connection"}
           </Button>
         </div>
@@ -894,8 +917,8 @@ export function LLMConnectionModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-        <DialogHeader className="p-5 pb-4 border-b border-border/60">
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle>
             {isEditing ? "Edit Model Connection" : "Add Model Connection"}
           </DialogTitle>

@@ -1,17 +1,19 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, AlertTriangle, BellRing, RefreshCw, Webhook } from "lucide-react";
 import { AlertRulesTab } from "@/components/alerts/alert-rules-tab";
 import { WebhooksTab } from "@/components/alerts/webhooks-tab";
 import {
+  MetricStrip,
+  MetricStripItem,
   PageHeader,
   PageShell,
   ReadOnlyNotice,
   StatusBanner,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/context/workspace-context";
 import { ApiError, apiFetch } from "@/lib/api-client";
@@ -26,12 +28,14 @@ import type {
 export default function AlertsWebhooksPage() {
   const { activeWorkspaceId, activeRole, canAdmin } = useWorkspace();
   return (
-    <AlertsWebhooksContent
-      key={activeWorkspaceId || "none"}
-      activeWorkspaceId={activeWorkspaceId}
-      activeRole={activeRole}
-      canAdmin={canAdmin}
-    />
+    <Suspense fallback={null}>
+      <AlertsWebhooksContent
+        key={activeWorkspaceId || "none"}
+        activeWorkspaceId={activeWorkspaceId}
+        activeRole={activeRole}
+        canAdmin={canAdmin}
+      />
+    </Suspense>
   );
 }
 
@@ -40,7 +44,12 @@ function AlertsWebhooksContent({
   activeRole,
   canAdmin,
 }: Pick<ReturnType<typeof useWorkspace>, "activeWorkspaceId" | "activeRole" | "canAdmin">) {
-  const [activeTab, setActiveTab] = useState("webhooks");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "rules" ? "rules" : "webhooks";
+
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [webhooks, setWebhooks] = useState<WorkspaceWebhook[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
   const [deliverySummary, setDeliverySummary] = useState<{
@@ -57,6 +66,15 @@ function AlertsWebhooksContent({
     null
   );
   const reqSeqRef = useRef(0);
+
+  const handleTabChange = (next: string) => {
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === "webhooks") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   const loadAll = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -390,16 +408,19 @@ function AlertsWebhooksContent({
             variant="outline"
             size="sm"
             onClick={() => void loadAll()}
-            className="rounded-xl cursor-pointer"
+            className="cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+            <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
             Refresh
           </Button>
         }
       />
 
       {!canAdmin && (
-        <ReadOnlyNotice roleLabel={activeRole} scope="outbound webhooks or alert rules (admin/owner required)" />
+        <ReadOnlyNotice
+          roleLabel={activeRole}
+          scope="outbound webhooks or alert rules (admin/owner required)"
+        />
       )}
 
       {feedback && (
@@ -411,71 +432,35 @@ function AlertsWebhooksContent({
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Active Webhooks</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {enabledWebhooks} / {webhooks.length}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">HMAC-SHA256 signed</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-gold-soft flex items-center justify-center text-primary">
-              <Webhook className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="Active Webhooks"
+          value={`${enabledWebhooks} / ${webhooks.length}`}
+          subtext="HMAC-SHA256 signed"
+          icon={<Webhook className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Active Alert Rules"
+          value={`${enabledRules} / ${rules.length}`}
+          subtext="Multi-channel routing"
+          icon={<BellRing className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Total Deliveries"
+          value={totalDeliveries.toLocaleString()}
+          subtext={`${deliverySummary.delivered_count} delivered workspace-wide`}
+          icon={<Activity className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Failed Deliveries"
+          value={failedDeliveries.toLocaleString()}
+          valueClassName={failedDeliveries > 0 ? "text-destructive" : undefined}
+          subtext="Retryable from delivery log"
+          icon={<AlertTriangle className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
 
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Active Alert Rules</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {enabledRules} / {rules.length}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Multi-channel routing</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-green-soft flex items-center justify-center text-green">
-              <BellRing className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Total Deliveries</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {totalDeliveries}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {deliverySummary.delivered_count} delivered workspace-wide
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <Activity className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Failed Deliveries</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {failedDeliveries}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Retryable from log</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center text-destructive">
-              <AlertTriangle className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="webhooks">Outbound Webhooks ({webhooks.length})</TabsTrigger>
           <TabsTrigger value="rules">Alert Rules ({rules.length})</TabsTrigger>

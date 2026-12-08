@@ -2,9 +2,18 @@
 
 import React, { useState } from "react";
 import { BellRing, Loader2, Plus, Send, Trash2 } from "lucide-react";
+import { DataTableShell } from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogBody,
@@ -118,116 +127,121 @@ export function AlertRulesTab({
 
   return (
     <div className="space-y-4">
-      <Card className="border-border bg-card">
-        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3">
-          <div>
-            <CardTitle className="text-base">Team Alert Rules ({rules.length})</CardTitle>
-            <CardDescription>
-              Route operational alerts to Slack, Microsoft Teams, Discord, email, or signed
-              workspace webhooks.
-            </CardDescription>
-          </div>
-          {canAdmin && (
-            <Button
-              size="sm"
-              onClick={() => {
-                setWebhookId(webhooks[0]?.id || "");
-                setCreateOpen(true);
-              }}
-              className="rounded-xl shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-              New Alert Rule
-            </Button>
-          )}
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {loading && rules.length === 0 ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading alert rules...
-            </div>
-          ) : rules.length === 0 ? (
-            <div className="py-10 text-center">
-              <BellRing className="w-7 h-7 text-muted-foreground mx-auto mb-2" aria-hidden="true" />
-              <p className="text-sm font-medium text-foreground">No alert rules configured</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Create a rule to notify your team when ingestion fails or evaluation scores drop.
+      <DataTableShell
+        header={
+          <>
+            <div>
+              <h2 className="text-xs font-semibold text-foreground tabular-nums">
+                Team Alert Rules ({rules.length})
+              </h2>
+              <p className="text-[11px] text-muted-foreground">
+                Route operational alerts to Slack, Microsoft Teams, Discord, email, or signed
+                workspace webhooks.
               </p>
             </div>
-          ) : (
-            rules.map((rule) => (
-              <div
-                key={rule.id}
-                className="rounded-xl border border-border/80 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+            {canAdmin && (
+              <Button
+                size="xs"
+                onClick={() => {
+                  setWebhookId(webhooks[0]?.id || "");
+                  setCreateOpen(true);
+                }}
+                className="shrink-0 cursor-pointer"
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-semibold text-foreground">{rule.name}</span>
-                    <Badge
-                      variant="outline"
-                      className="text-[10px] bg-gold-soft text-primary border-primary/25"
-                    >
-                      {ALERT_CHANNEL_LABELS[rule.channel_type] || rule.channel_type}
-                    </Badge>
-                    <Badge variant="outline" className="text-[10px]">
-                      {ALERT_RULE_TYPE_LABELS[rule.rule_type] || rule.rule_type}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {formatAlertRuleSummary(rule.rule_type, rule.threshold_config)}
-                    {rule.channel_target_hint ? ` · Target: ${rule.channel_target_hint}` : ""}
-                    {` · Triggered ${rule.trigger_count} time${rule.trigger_count === 1 ? "" : "s"}`}
-                  </p>
+                <Plus aria-hidden="true" />
+                New Alert Rule
+              </Button>
+            )}
+          </>
+        }
+        loading={loading && rules.length === 0}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading alert rules…
+          </div>
+        }
+        empty={!loading && rules.length === 0}
+        emptyState={
+          <div className="mx-auto flex max-w-md flex-col items-center gap-1.5">
+            <BellRing className="size-6 text-muted-foreground" aria-hidden="true" />
+            <p className="text-sm font-medium text-foreground">No alert rules configured</p>
+            <p className="text-xs text-muted-foreground">
+              Create a rule to notify your team when ingestion fails or evaluation scores drop.
+            </p>
+          </div>
+        }
+      >
+        <div className="divide-y divide-border">
+          {rules.map((rule) => (
+            <div
+              key={rule.id}
+              className="flex flex-col justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 lg:flex-row lg:items-center"
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[13px] font-semibold text-foreground">{rule.name}</span>
+                  <Badge variant="secondary">
+                    {ALERT_CHANNEL_LABELS[rule.channel_type] || rule.channel_type}
+                  </Badge>
+                  <Badge variant="outline">
+                    {ALERT_RULE_TYPE_LABELS[rule.rule_type] || rule.rule_type}
+                  </Badge>
                 </div>
-
-                {canAdmin && (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Switch
-                      checked={rule.is_enabled}
-                      disabled={busy}
-                      onCheckedChange={(checked) => void onToggleRule(rule, checked)}
-                      aria-label={`Enable alert rule ${rule.name}`}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void onTestRule(rule)}
-                      className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
-                    >
-                      <Send className="w-3 h-3 mr-1" aria-hidden="true" />
-                      Test
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => setDeleteTarget(rule)}
-                      aria-label={`Delete alert rule ${rule.name}`}
-                      className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                )}
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {formatAlertRuleSummary(rule.rule_type, rule.threshold_config)}
+                  {rule.channel_target_hint ? ` · Target: ${rule.channel_target_hint}` : ""}
+                  {` · Triggered ${rule.trigger_count} time${rule.trigger_count === 1 ? "" : "s"}`}
+                </p>
               </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+
+              {canAdmin && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Switch
+                    size="sm"
+                    checked={rule.is_enabled}
+                    disabled={busy}
+                    onCheckedChange={(checked) => void onToggleRule(rule, checked)}
+                    aria-label={`Enable alert rule ${rule.name}`}
+                  />
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void onTestRule(rule)}
+                    className="cursor-pointer"
+                  >
+                    <Send aria-hidden="true" />
+                    Test
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setDeleteTarget(rule)}
+                    aria-label={`Delete alert rule ${rule.name}`}
+                    className="cursor-pointer text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </DataTableShell>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Create Alert Rule</DialogTitle>
             <DialogDescription>
               Channel URLs and email recipients are encrypted at rest with workspace-bound AES-256
               GCM.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSubmit}>
-            <DialogBody className="space-y-3">
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <DialogBody className="space-y-3.5 px-5 py-4">
               <div className="space-y-1.5">
                 <Label htmlFor="ar-name" className="text-xs font-medium">
                   Rule Name
@@ -237,18 +251,18 @@ export function AlertRulesTab({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Notify Slack on Eval Regression"
-                  className="rounded-xl"
                   required
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="ar-type" className="text-xs font-medium">
                     Trigger Condition
                   </Label>
                   <SelectField
                     id="ar-type"
+                    size="sm"
                     value={ruleType}
                     onValueChange={(v) => setRuleType(v as AlertRuleType)}
                     options={RULE_TYPE_OPTIONS}
@@ -260,6 +274,7 @@ export function AlertRulesTab({
                   </Label>
                   <SelectField
                     id="ar-channel"
+                    size="sm"
                     value={channelType}
                     onValueChange={(v) => setChannelType(v as AlertChannelType)}
                     options={CHANNEL_TYPE_OPTIONS}
@@ -279,6 +294,7 @@ export function AlertRulesTab({
                   ) : (
                     <SelectField
                       id="ar-webhook"
+                      size="sm"
                       value={webhookId || webhooks[0]?.id || ""}
                       onValueChange={setWebhookId}
                       options={webhooks.map((w) => ({ value: w.id, label: w.name }))}
@@ -298,9 +314,8 @@ export function AlertRulesTab({
                     placeholder={
                       channelType === "email"
                         ? "ops-alerts@company.com"
-                        : "https://hooks.slack.com/services/..."
+                        : "https://hooks.slack.com/services/…"
                     }
-                    className="rounded-xl"
                     required
                   />
                 </div>
@@ -318,7 +333,7 @@ export function AlertRulesTab({
                     max={100}
                     value={minDropPct}
                     onChange={(e) => setMinDropPct(e.target.value)}
-                    className="rounded-xl"
+                    className="tabular-nums"
                   />
                 </div>
               )}
@@ -335,7 +350,7 @@ export function AlertRulesTab({
                     max={365}
                     value={daysBefore}
                     onChange={(e) => setDaysBefore(e.target.value)}
-                    className="rounded-xl"
+                    className="tabular-nums"
                   />
                 </div>
               )}
@@ -352,13 +367,19 @@ export function AlertRulesTab({
                     max={10000}
                     value={min429}
                     onChange={(e) => setMin429(e.target.value)}
-                    className="rounded-xl"
+                    className="tabular-nums"
                   />
                 </div>
               )}
             </DialogBody>
-            <DialogFooter>
-              <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
+            <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCreateOpen(false)}
+                className="cursor-pointer"
+              >
                 Cancel
               </Button>
               <Button
@@ -369,8 +390,9 @@ export function AlertRulesTab({
                   !name.trim() ||
                   (channelType === "webhook" ? webhooks.length === 0 : !channelTarget.trim())
                 }
+                className="cursor-pointer"
               >
-                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />}
+                {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
                 Save Rule
               </Button>
             </DialogFooter>
@@ -378,18 +400,19 @@ export function AlertRulesTab({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete Alert Rule &ldquo;{deleteTarget?.name}&rdquo;?</DialogTitle>
-            <DialogDescription>
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Alert Rule &ldquo;{deleteTarget?.name}&rdquo;?</AlertDialogTitle>
+            <AlertDialogDescription>
               This permanently removes the alert rule from this workspace.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               size="sm"
@@ -399,12 +422,13 @@ export function AlertRulesTab({
                 await onDeleteRule(deleteTarget);
                 setDeleteTarget(null);
               }}
+              className="cursor-pointer"
             >
               Delete Rule
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

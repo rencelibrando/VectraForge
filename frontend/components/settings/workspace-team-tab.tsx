@@ -1,30 +1,29 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Loader2, Trash2, UserPlus, Users } from "lucide-react";
+import { Loader2, Trash2 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
-import { ReadOnlyNotice, StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  ReadOnlyNotice,
+  SectionGroup,
+  SectionRow,
+  StatusBanner,
+} from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -37,10 +36,6 @@ const ROLE_OPTIONS: Array<{ value: WorkspaceRole; label: string }> = [
   { value: "owner", label: "Owner (Full control)" },
 ];
 
-/**
- * Team & Access Management tab for inviting members, updating RBAC roles,
- * and safely removing collaborators via explicit confirmation.
- */
 export function WorkspaceTeamTab() {
   const { user, session, token } = useAuth();
   const authToken = token || session?.access_token || null;
@@ -190,32 +185,38 @@ export function WorkspaceTeamTab() {
 
   if (!activeWorkspace) {
     return (
-      <Card className="bg-card border border-border rounded-2xl p-6 text-sm text-muted-foreground">
+      <div className="rounded-lg border border-border bg-card px-6 py-10 text-center text-sm text-muted-foreground">
         Select or create a workspace to manage team members.
-      </Card>
+      </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!canAdmin && (
         <ReadOnlyNotice roleLabel={activeRole} scope="workspace team memberships" />
       )}
 
-      {canAdmin && (
-        <Card className="bg-card border border-border rounded-2xl shadow-sm">
-          <CardHeader className="pb-4 border-b border-border/60">
-            <div className="flex items-center gap-2.5">
-              <UserPlus className="w-5 h-5 text-primary" aria-hidden="true" />
-              <CardTitle className="text-base font-semibold">Add Team Member</CardTitle>
-            </div>
-            <CardDescription className="text-xs">
-              Grant access by registered account email and assign a workspace RBAC role.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-5">
-            <form onSubmit={handleInviteMember} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-6 space-y-1.5">
+      {teamFeedback && (
+        <StatusBanner
+          variant={teamFeedback.type}
+          onDismiss={() => setTeamFeedback(null)}
+        >
+          {teamFeedback.message}
+        </StatusBanner>
+      )}
+
+      <SectionGroup>
+        {canAdmin && (
+          <SectionRow
+            title="Add Team Member"
+            description="Grant access by registered account email and assign a workspace RBAC role."
+          >
+            <form
+              onSubmit={handleInviteMember}
+              className="grid grid-cols-1 items-end gap-3 sm:grid-cols-12"
+            >
+              <div className="space-y-1.5 sm:col-span-6">
                 <Label htmlFor="team-invite-email" className="text-xs font-medium">
                   Member Email
                 </Label>
@@ -227,10 +228,9 @@ export function WorkspaceTeamTab() {
                   placeholder="teammate@company.com"
                   spellCheck={false}
                   disabled={inviting}
-                  className="rounded-xl h-10"
                 />
               </div>
-              <div className="md:col-span-4 space-y-1.5">
+              <div className="space-y-1.5 sm:col-span-4">
                 <Label htmlFor="team-invite-role" className="text-xs font-medium">
                   Role
                 </Label>
@@ -242,186 +242,183 @@ export function WorkspaceTeamTab() {
                   options={ROLE_OPTIONS.filter((opt) => isOwner || opt.value !== "owner")}
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="sm:col-span-2">
                 <Button
                   type="submit"
                   disabled={inviting || !inviteEmail.trim()}
-                  className="w-full rounded-xl h-10 cursor-pointer"
+                  className="h-9 w-full"
                 >
                   {inviting ? (
                     <>
-                      <Loader2 className="h-4 w-4 mr-1.5 animate-spin" aria-hidden="true" />
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                       Adding…
                     </>
                   ) : (
-                    "Add Member"
+                    "Add"
                   )}
                 </Button>
               </div>
             </form>
-          </CardContent>
-        </Card>
-      )}
+          </SectionRow>
+        )}
 
-      {teamFeedback && <StatusBanner variant={teamFeedback.type}>{teamFeedback.message}</StatusBanner>}
+        <SectionRow
+          title="Workspace Members"
+          description={`Collaborators with access to ${activeWorkspace.name}.`}
+          badge={
+            <Badge variant="secondary" className="tabular-nums">
+              {members.length}
+            </Badge>
+          }
+        >
+          <DataTableShell
+            header={
+              <>
+                <span className="text-xs font-medium text-foreground">Members</span>
+                {membersLoading ? (
+                  <Loader2
+                    className="size-3.5 animate-spin text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {members.length} {members.length === 1 ? "member" : "members"}
+                  </span>
+                )}
+              </>
+            }
+            empty={!membersLoading && members.length === 0}
+            emptyState={
+              <p className="text-xs text-muted-foreground">No workspace members found.</p>
+            }
+          >
+            <div className="divide-y divide-border">
+              {members.map((member) => {
+                const displayName = member.full_name || member.email || member.user_id;
+                const isSelf = member.user_id === user?.id;
+                const isMemberOwner = member.role === "owner";
+                const canEditRole = canAdmin && (!isMemberOwner || isOwner);
+                const canRemove = (canAdmin && !isMemberOwner) || (isSelf && !isMemberOwner);
+                const initials = displayName
+                  .split(/[\s@]+/)
+                  .filter(Boolean)
+                  .map((p) => p[0])
+                  .slice(0, 2)
+                  .join("")
+                  .toUpperCase();
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60 flex flex-row items-center justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <Users className="w-5 h-5 text-primary" aria-hidden="true" />
-              <CardTitle className="text-base font-semibold">Workspace Members</CardTitle>
-            </div>
-            <CardDescription className="text-xs mt-1">
-              {members.length} {members.length === 1 ? "member" : "members"} in{" "}
-              {activeWorkspace.name}
-            </CardDescription>
-          </div>
-          {membersLoading && (
-            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />
-          )}
-        </CardHeader>
-        <CardContent className="pt-4 divide-y divide-border/60">
-          {members.length === 0 && !membersLoading ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              No workspace members found.
-            </p>
-          ) : (
-            members.map((member) => {
-              const displayName = member.full_name || member.email || member.user_id;
-              const isSelf = member.user_id === user?.id;
-              const isMemberOwner = member.role === "owner";
-              const canEditRole = canAdmin && (!isMemberOwner || isOwner);
-              const canRemove = (canAdmin && !isMemberOwner) || (isSelf && !isMemberOwner);
-              const initials = displayName
-                .split(/[\s@]+/)
-                .filter(Boolean)
-                .map((p) => p[0])
-                .slice(0, 2)
-                .join("")
-                .toUpperCase();
-
-              return (
-                <div
-                  key={member.user_id}
-                  className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar className="h-9 w-9 border border-border shrink-0">
-                      <AvatarImage src={member.avatar_url || undefined} alt={displayName} />
-                      <AvatarFallback className="text-xs font-semibold bg-primary/10 text-primary">
-                        {initials}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium text-foreground truncate">
-                          {displayName}
-                        </span>
-                        {isSelf && (
-                          <Badge variant="secondary" className="text-[10px]">
-                            You
-                          </Badge>
+                return (
+                  <div
+                    key={member.user_id}
+                    className="flex flex-col justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Avatar className="size-8 shrink-0 border border-border">
+                        <AvatarImage src={member.avatar_url || undefined} alt={displayName} />
+                        <AvatarFallback className="bg-muted text-xs font-semibold text-foreground">
+                          {initials}
+                        </AvatarFallback>
+                      </Avatar>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[13px] font-medium text-foreground">
+                            {displayName}
+                          </span>
+                          {isSelf && (
+                            <Badge variant="secondary" className="text-[10px]">
+                              You
+                            </Badge>
+                          )}
+                        </div>
+                        {member.email && member.full_name && (
+                          <p className="truncate text-xs text-muted-foreground">{member.email}</p>
                         )}
                       </div>
-                      {member.email && member.full_name && (
-                        <p className="text-xs text-muted-foreground truncate">{member.email}</p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {canEditRole ? (
+                        <div className="w-48">
+                          <SelectField
+                            ariaLabel={`Role for ${displayName}`}
+                            value={member.role}
+                            onValueChange={(v) =>
+                              void handleRoleChange(member, v as WorkspaceRole)
+                            }
+                            disabled={updatingRoleUserId === member.user_id}
+                            size="sm"
+                            options={ROLE_OPTIONS.filter(
+                              (opt) => isOwner || opt.value !== "owner"
+                            )}
+                          />
+                        </div>
+                      ) : (
+                        <Badge variant="outline" className="text-xs capitalize">
+                          {member.role}
+                        </Badge>
+                      )}
+
+                      {canRemove && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={removingUserId === member.user_id}
+                          onClick={() => setConfirmRemoveTarget(member)}
+                          aria-label={
+                            isSelf
+                              ? "Leave workspace"
+                              : `Remove ${displayName} from workspace`
+                          }
+                          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                        </Button>
                       )}
                     </div>
                   </div>
+                );
+              })}
+            </div>
+          </DataTableShell>
+        </SectionRow>
+      </SectionGroup>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {canEditRole ? (
-                      <div className="w-48">
-                        <SelectField
-                          ariaLabel={`Role for ${displayName}`}
-                          value={member.role}
-                          onValueChange={(v) => void handleRoleChange(member, v as WorkspaceRole)}
-                          disabled={updatingRoleUserId === member.user_id}
-                          size="sm"
-                          options={ROLE_OPTIONS.filter((opt) => isOwner || opt.value !== "owner")}
-                        />
-                      </div>
-                    ) : (
-                      <Badge variant="outline" className="capitalize text-xs">
-                        {member.role}
-                      </Badge>
-                    )}
-
-                    {canRemove && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        disabled={removingUserId === member.user_id}
-                        onClick={() => setConfirmRemoveTarget(member)}
-                        aria-label={
-                          isSelf
-                            ? "Leave workspace"
-                            : `Remove ${displayName} from workspace`
-                        }
-                        className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </CardContent>
-      </Card>
-
-      <Dialog
+      <AlertDialog
         open={Boolean(confirmRemoveTarget)}
         onOpenChange={(open) => {
-          if (!open) setConfirmRemoveTarget(null);
+          if (!open && !removingUserId) setConfirmRemoveTarget(null);
         }}
       >
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle className="text-base font-semibold">
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
               {confirmRemoveTarget?.user_id === user?.id
                 ? "Leave Workspace"
                 : "Remove Team Member"}
-            </DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+            </AlertDialogTitle>
+            <AlertDialogDescription>
               {confirmRemoveTarget?.user_id === user?.id
-                ? `You will lose access to ${activeWorkspace.name} unless re-invited by an admin.`
+                ? `You will lose access to ${activeWorkspace.name} unless re-invited by an admin. Existing documents and conversations remain preserved.`
                 : `${
                     confirmRemoveTarget?.full_name ||
                     confirmRemoveTarget?.email ||
                     "This member"
-                  } will immediately lose access to ${activeWorkspace.name}.`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="p-5 text-xs text-muted-foreground">
-            Existing documents, knowledge bases, and conversations created by this member remain
-            preserved in the workspace.
-          </DialogBody>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setConfirmRemoveTarget(null)}
-              disabled={Boolean(removingUserId)}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+                  } will immediately lose access to ${activeWorkspace.name}. Existing documents and conversations remain preserved.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(removingUserId)}>Cancel</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
               size="sm"
               disabled={Boolean(removingUserId)}
               onClick={() => void handleConfirmRemove()}
-              className="rounded-xl cursor-pointer"
             >
               {removingUserId ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Removing…
                 </>
               ) : confirmRemoveTarget?.user_id === user?.id ? (
@@ -430,9 +427,9 @@ export function WorkspaceTeamTab() {
                 "Remove Member"
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

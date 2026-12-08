@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import {
   PageHeader,
@@ -23,14 +24,16 @@ import type {
 export default function PipelineBlueprintsPage() {
   const { activeWorkspaceId, activeRole, canEdit, knowledgeBases, refreshKbs } = useWorkspace();
   return (
-    <PipelineBlueprintsContent
-      key={activeWorkspaceId || "none"}
-      activeWorkspaceId={activeWorkspaceId}
-      activeRole={activeRole}
-      canEdit={canEdit}
-      knowledgeBases={knowledgeBases}
-      refreshKbs={refreshKbs}
-    />
+    <Suspense fallback={null}>
+      <PipelineBlueprintsContent
+        key={activeWorkspaceId || "none"}
+        activeWorkspaceId={activeWorkspaceId}
+        activeRole={activeRole}
+        canEdit={canEdit}
+        knowledgeBases={knowledgeBases}
+        refreshKbs={refreshKbs}
+      />
+    </Suspense>
   );
 }
 
@@ -44,8 +47,13 @@ function PipelineBlueprintsContent({
   ReturnType<typeof useWorkspace>,
   "activeWorkspaceId" | "activeRole" | "canEdit" | "knowledgeBases" | "refreshKbs"
 >) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "versions" ? "versions" : "blueprints";
+
   const scopedKnowledgeBases = knowledgeBases.filter((kb) => kb.workspace_id === activeWorkspaceId);
-  const [activeTab, setActiveTab] = useState("blueprints");
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [blueprints, setBlueprints] = useState<PipelineBlueprint[]>([]);
   const [loading, setLoading] = useState(Boolean(activeWorkspaceId));
   const [busy, setBusy] = useState(false);
@@ -54,6 +62,15 @@ function PipelineBlueprintsContent({
     null
   );
   const reqSeqRef = useRef(0);
+
+  const handleTabChange = (next: string) => {
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams.toString());
+    if (next === "blueprints") params.delete("tab");
+    else params.set("tab", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   const loadBlueprints = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -127,11 +144,14 @@ function PipelineBlueprintsContent({
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ applied_count: number }>(`/api/blueprints/${blueprint.id}/apply`, {
-        method: "POST",
-        workspaceId: activeWorkspaceId,
-        json: { kb_ids: kbIds, apply_chunking: applyChunking },
-      });
+      const res = await apiFetch<{ applied_count: number }>(
+        `/api/blueprints/${blueprint.id}/apply`,
+        {
+          method: "POST",
+          workspaceId: activeWorkspaceId,
+          json: { kb_ids: kbIds, apply_chunking: applyChunking },
+        }
+      );
       setFeedback({
         type: "success",
         message: `Applied "${blueprint.name}" to ${res.applied_count} Knowledge Base(s).`,
@@ -209,9 +229,9 @@ function PipelineBlueprintsContent({
               void loadBlueprints();
               setVersionTick((t) => t + 1);
             }}
-            className="rounded-xl cursor-pointer"
+            className="cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+            <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
             Refresh
           </Button>
         }
@@ -228,7 +248,7 @@ function PipelineBlueprintsContent({
         </StatusBanner>
       )}
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="blueprints">Blueprints Library ({blueprints.length})</TabsTrigger>
           <TabsTrigger value="versions">KB Version History</TabsTrigger>

@@ -20,6 +20,9 @@ import {
 import { EvalCompareModal } from "@/components/evaluations/eval-compare-modal";
 import { KbScorecardTable } from "@/components/evaluations/kb-scorecard-table";
 import {
+  DataTableShell,
+  MetricStrip,
+  MetricStripItem,
   PageHeader,
   PageShell,
   ReadOnlyNotice,
@@ -27,7 +30,6 @@ import {
 } from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogBody,
@@ -61,18 +63,20 @@ const EvalRunLauncherModal = dynamic(
 
 const PAGE_SIZE = 25;
 
-function runStatusBadgeClass(status: EvalHubRunItem["status"]): string {
+function runStatusVariant(
+  status: EvalHubRunItem["status"]
+): "success" | "info" | "warning" | "destructive" | "secondary" {
   switch (status) {
     case "completed":
-      return "bg-green-soft text-green border-green/30";
+      return "success";
     case "running":
-      return "bg-gold-soft text-primary border-primary/30";
+      return "info";
     case "queued":
-      return "bg-muted text-foreground border-border";
+      return "warning";
     case "failed":
-      return "bg-destructive/10 text-destructive border-destructive/30";
+      return "destructive";
     case "cancelled":
-      return "bg-muted text-muted-foreground border-border";
+      return "secondary";
   }
 }
 
@@ -208,7 +212,8 @@ function EvaluationsHubContent({
     } catch (err) {
       setFeedback({
         type: "error",
-        message: err instanceof ApiError ? err.message : "Failed to load Knowledge Base eval config.",
+        message:
+          err instanceof ApiError ? err.message : "Failed to load Knowledge Base eval config.",
       });
     } finally {
       setLoadingLauncher(false);
@@ -254,9 +259,9 @@ function EvaluationsHubContent({
               size="sm"
               disabled={!canCompare}
               onClick={() => setCompareOpen(true)}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              <GitCompare className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <GitCompare aria-hidden="true" />
               Compare Runs
             </Button>
             {canEdit && (
@@ -271,12 +276,12 @@ function EvaluationsHubContent({
                     setPickKbOpen(true);
                   }
                 }}
-                className="rounded-xl cursor-pointer"
+                className="cursor-pointer"
               >
                 {loadingLauncher ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />
+                  <Loader2 className="animate-spin" aria-hidden="true" />
                 ) : (
-                  <Play className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                  <Play aria-hidden="true" />
                 )}
                 Launch Eval Run
               </Button>
@@ -285,9 +290,9 @@ function EvaluationsHubContent({
               variant="outline"
               size="sm"
               onClick={() => void loadOverview(false)}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
               Refresh
             </Button>
           </div>
@@ -305,69 +310,32 @@ function EvaluationsHubContent({
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">KBs Evaluated</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {overview?.kpis.evaluated_kbs ?? 0} / {overview?.kpis.total_kbs ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {overview?.datasets.length ?? 0} datasets workspace-wide
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <FlaskConical className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Active Runs</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {overview?.kpis.active_runs ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Queued or running now</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-gold-soft flex items-center justify-center text-primary">
-              <Activity className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Avg Faithfulness</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {formatMetricPercent(overview?.kpis.avg_faithfulness)}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Full-RAG evaluated KBs</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-green-soft flex items-center justify-center text-green">
-              <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Avg Recall@K</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {formatMetricPercent(overview?.kpis.avg_recall_at_k)}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Latest run per KB</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <Target className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="KBs Evaluated"
+          value={`${overview?.kpis.evaluated_kbs ?? 0} / ${overview?.kpis.total_kbs ?? 0}`}
+          subtext={`${overview?.datasets.length ?? 0} datasets workspace-wide`}
+          icon={<FlaskConical className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Active Runs"
+          value={(overview?.kpis.active_runs ?? 0).toLocaleString()}
+          subtext="Queued or running now"
+          icon={<Activity className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Avg Faithfulness"
+          value={formatMetricPercent(overview?.kpis.avg_faithfulness)}
+          subtext="Full-RAG evaluated KBs"
+          icon={<ShieldCheck className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Avg Recall@K"
+          value={formatMetricPercent(overview?.kpis.avg_recall_at_k)}
+          subtext="Latest run per KB"
+          icon={<Target className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
 
       <KbScorecardTable
         scorecards={overview?.kb_scorecards || []}
@@ -375,216 +343,234 @@ function EvaluationsHubContent({
         onLaunchForKb={(id) => void openLauncherForKb(id)}
       />
 
-      <Card className="border-border bg-card overflow-hidden">
-        <CardHeader className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4">
-          <div>
-            <CardTitle className="text-base">Workspace Eval Runs</CardTitle>
-            <CardDescription>
-              Filter and manage evaluation runs across all Knowledge Bases.
-            </CardDescription>
+      <DataTableShell
+        header={
+          <>
+            <div>
+              <h2 className="text-xs font-semibold text-foreground">Workspace Eval Runs</h2>
+              <p className="text-[11px] text-muted-foreground">
+                Filter and manage evaluation runs across all Knowledge Bases.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="w-40">
+                <SelectField
+                  ariaLabel="Filter runs by Knowledge Base"
+                  size="sm"
+                  value={kbFilter}
+                  onValueChange={(v) => {
+                    setKbFilter(v);
+                    setOffset(0);
+                  }}
+                  options={[
+                    { value: "all", label: "All KBs" },
+                    ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
+                  ]}
+                />
+              </div>
+              <div className="w-36">
+                <SelectField
+                  ariaLabel="Filter runs by status"
+                  size="sm"
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    setOffset(0);
+                  }}
+                  options={[
+                    { value: "all", label: "All Statuses" },
+                    { value: "queued", label: "Queued" },
+                    { value: "running", label: "Running" },
+                    { value: "completed", label: "Completed" },
+                    { value: "failed", label: "Failed" },
+                    { value: "cancelled", label: "Cancelled" },
+                  ]}
+                />
+              </div>
+              <div className="w-36">
+                <SelectField
+                  ariaLabel="Filter runs by mode"
+                  size="sm"
+                  value={modeFilter}
+                  onValueChange={(v) => {
+                    setModeFilter(v);
+                    setOffset(0);
+                  }}
+                  options={[
+                    { value: "all", label: "All Modes" },
+                    { value: "full_rag", label: "Full RAG" },
+                    { value: "retrieval_only", label: "Retrieval Only" },
+                  ]}
+                />
+              </div>
+            </div>
+          </>
+        }
+        loading={loading && !overview}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading workspace evaluations…
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 w-full md:w-auto">
-            <SelectField
-              ariaLabel="Filter runs by Knowledge Base"
-              value={kbFilter}
-              onValueChange={(v) => {
-                setKbFilter(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All KBs" },
-                ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
-              ]}
-            />
-            <SelectField
-              ariaLabel="Filter runs by status"
-              value={statusFilter}
-              onValueChange={(v) => {
-                setStatusFilter(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All Statuses" },
-                { value: "queued", label: "Queued" },
-                { value: "running", label: "Running" },
-                { value: "completed", label: "Completed" },
-                { value: "failed", label: "Failed" },
-                { value: "cancelled", label: "Cancelled" },
-              ]}
-            />
-            <SelectField
-              ariaLabel="Filter runs by mode"
-              value={modeFilter}
-              onValueChange={(v) => {
-                setModeFilter(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All Modes" },
-                { value: "full_rag", label: "Full RAG" },
-                { value: "retrieval_only", label: "Retrieval Only" },
-              ]}
-            />
-          </div>
-        </CardHeader>
-
-        <CardContent className="p-0">
-          {loading && !overview ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading workspace evaluations...
-            </div>
-          ) : (overview?.runs || []).length === 0 ? (
-            <div className="py-12 text-center px-4 text-sm text-muted-foreground">
-              No evaluation runs match the active filters.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-y border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
-                    <th className="py-3 px-4">Run</th>
-                    <th className="py-3 px-4">Knowledge Base</th>
-                    <th className="py-3 px-4">Mode</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Recall@K</th>
-                    <th className="py-3 px-4 text-right">Faithfulness</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {(overview?.runs || []).map((run) => {
-                    const isActive = run.status === "queued" || run.status === "running";
-                    const pct =
-                      run.total_cases > 0
-                        ? Math.round((run.completed_cases / run.total_cases) * 100)
-                        : 0;
-                    return (
-                      <tr key={run.id} className="hover:bg-accent/20 transition-colors">
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-foreground">{run.name}</p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {run.dataset_name || "Dataset"} · {run.completed_cases}/{run.total_cases}{" "}
-                            cases
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-foreground">{run.kb_name}</td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <Badge variant="outline" className="text-[11px]">
-                            {run.mode === "retrieval_only" ? "Retrieval Only" : "Full RAG"}
-                          </Badge>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <Badge
-                              variant="outline"
-                              className={`text-[11px] capitalize ${runStatusBadgeClass(run.status)}`}
-                            >
-                              {run.status}
-                            </Badge>
-                            {isActive && (
-                              <span className="text-xs text-muted-foreground tabular-nums">
-                                {pct}%
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
-                          {formatMetricPercent(run.aggregate_metrics?.recall_at_k)}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
-                          {run.mode === "retrieval_only"
-                            ? "--"
-                            : formatMetricPercent(run.aggregate_metrics?.faithfulness)}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {canEdit && isActive && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={busyCancelId === run.id}
-                                onClick={() => void handleCancelRun(run)}
-                                className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
-                              >
-                                {busyCancelId === run.id ? (
-                                  <Loader2 className="w-3 h-3 animate-spin mr-1" aria-hidden="true" />
-                                ) : (
-                                  <XCircle className="w-3 h-3 mr-1" aria-hidden="true" />
-                                )}
-                                Cancel
-                              </Button>
-                            )}
-                            <Link href={`/knowledge-bases/${run.kb_id}?tab=eval`}>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-xs rounded-lg cursor-pointer"
-                              >
-                                Details
-                                <ExternalLink className="w-3 h-3 ml-1" aria-hidden="true" />
-                              </Button>
-                            </Link>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {totalRuns > PAGE_SIZE && (
-            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
-              <span>
+        }
+        empty={!loading && (overview?.runs || []).length === 0}
+        emptyState={
+          <p className="text-xs text-muted-foreground">
+            No evaluation runs match the active filters.
+          </p>
+        }
+        footer={
+          totalRuns > PAGE_SIZE ? (
+            <>
+              <span className="tabular-nums">
                 Showing {offset + 1}-{Math.min(offset + (overview?.runs.length ?? 0), totalRuns)} of{" "}
                 {totalRuns} runs
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset === 0}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronLeft aria-hidden="true" />
                   Prev
                 </Button>
-                <span className="tabular-nums">
-                  Page {page} / {totalPages}
+                <span className="px-1 font-mono tabular-nums">
+                  {page} / {totalPages}
                 </span>
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset + PAGE_SIZE >= totalRuns}
                   onClick={() => setOffset(offset + PAGE_SIZE)}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
                   Next
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronRight aria-hidden="true" />
                 </Button>
               </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            </>
+          ) : undefined
+        }
+      >
+        <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Run
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Knowledge Base
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Mode
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Status
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Recall@K
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Faithfulness
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {(overview?.runs || []).map((run) => {
+              const isActive = run.status === "queued" || run.status === "running";
+              const pct =
+                run.total_cases > 0 ? Math.round((run.completed_cases / run.total_cases) * 100) : 0;
+              return (
+                <tr key={run.id} className="transition-colors hover:bg-muted/40">
+                  <td className="px-4 py-3 align-middle">
+                    <p className="font-medium text-foreground">{run.name}</p>
+                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                      {run.dataset_name || "Dataset"} &middot; {run.completed_cases}/
+                      {run.total_cases} cases
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 align-middle text-foreground">{run.kb_name}</td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
+                    <Badge variant="outline">
+                      {run.mode === "retrieval_only" ? "Retrieval Only" : "Full RAG"}
+                    </Badge>
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
+                    <div className="flex items-center gap-2">
+                      <Badge variant={runStatusVariant(run.status)} className="capitalize">
+                        {run.status}
+                      </Badge>
+                      {isActive && (
+                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {pct}%
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono tabular-nums">
+                    {formatMetricPercent(run.aggregate_metrics?.recall_at_k)}
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono tabular-nums">
+                    {run.mode === "retrieval_only"
+                      ? "--"
+                      : formatMetricPercent(run.aggregate_metrics?.faithfulness)}
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      {canEdit && isActive && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busyCancelId === run.id}
+                          onClick={() => void handleCancelRun(run)}
+                          className="cursor-pointer"
+                        >
+                          {busyCancelId === run.id ? (
+                            <Loader2 className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <XCircle aria-hidden="true" />
+                          )}
+                          Cancel
+                        </Button>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        render={<Link href={`/knowledge-bases/${run.kb_id}?tab=eval`} />}
+                      >
+                        <span>Details</span>
+                        <ExternalLink aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </DataTableShell>
 
       <Dialog open={pickKbOpen} onOpenChange={setPickKbOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Select Knowledge Base</DialogTitle>
             <DialogDescription>
               Choose which Knowledge Base to evaluate with Eval Studio.
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-2">
+          <DialogBody className="space-y-2 px-5 py-4">
             <Label htmlFor="eval-hub-pick-kb" className="text-xs font-medium">
               Knowledge Base
             </Label>
             <SelectField
               id="eval-hub-pick-kb"
+              size="sm"
               value={pickedKbId}
               onValueChange={setPickedKbId}
               options={kbsWithDatasets.map((kb) => ({
@@ -593,16 +579,22 @@ function EvaluationsHubContent({
               }))}
             />
           </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setPickKbOpen(false)}>
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPickKbOpen(false)}
+              className="cursor-pointer"
+            >
               Cancel
             </Button>
             <Button
               size="sm"
               disabled={!pickedKbId || loadingLauncher}
               onClick={() => void openLauncherForKb(pickedKbId)}
+              className="cursor-pointer"
             >
-              {loadingLauncher && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />}
+              {loadingLauncher && <Loader2 className="animate-spin" aria-hidden="true" />}
               Continue
             </Button>
           </DialogFooter>

@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { FileUp, Loader2, Plus } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { PropertyList, PropertyRow, StatusBanner } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -230,41 +231,45 @@ function EvalDatasetModalBody({
           : "Add Evaluation Case";
 
   return (
-    <DialogContent className="sm:max-w-2xl rounded-2xl border-border bg-card">
-      <form onSubmit={handleSubmit} className="flex flex-col min-h-0 gap-4">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="text-xs">
-            Curate golden Q&amp;A cases, ground-truth citations, and negative abstention checks.
-          </DialogDescription>
-        </DialogHeader>
+    <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogHeader className="border-b border-border px-5 py-4">
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>
+          Curate golden Q&amp;A cases, ground-truth citations, and negative abstention checks.
+        </DialogDescription>
+      </DialogHeader>
 
-        {!editingDataset && !editingCase && targetDatasetId && initialMode !== "dataset" && (
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DialogBody className="space-y-4 px-5 py-4">
+          {!editingDataset && !editingCase && targetDatasetId && initialMode !== "dataset" && (
+            <SegmentedControlField
+              ariaLabel="Case creation mode"
               size="sm"
-              variant={modalMode === "case" ? "default" : "outline"}
-              onClick={() => setModalMode("case")}
-              className="h-8 text-xs rounded-xl cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-              Single Case
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={modalMode === "import" ? "default" : "outline"}
-              onClick={() => setModalMode("import")}
-              className="h-8 text-xs rounded-xl cursor-pointer"
-            >
-              <FileUp className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-              CSV / JSONL Import
-            </Button>
-          </div>
-        )}
+              value={modalMode === "import" ? "import" : "case"}
+              onValueChange={(v) => setModalMode(v)}
+              options={[
+                {
+                  value: "case",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      Single Case
+                    </span>
+                  ),
+                },
+                {
+                  value: "import",
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <FileUp className="size-3.5" aria-hidden="true" />
+                      CSV / JSONL Import
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          )}
 
-        <DialogBody className="space-y-4">
           {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
 
           {modalMode === "dataset" && (
@@ -279,7 +284,6 @@ function EvalDatasetModalBody({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Support Policy Golden Set"
-                  className="h-9 text-xs rounded-xl"
                 />
               </div>
               <div className="space-y-1.5">
@@ -292,7 +296,7 @@ function EvalDatasetModalBody({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="What regression scenarios or compliance checks does this set verify?"
-                  className="text-xs rounded-xl"
+                  className="text-xs"
                 />
               </div>
             </div>
@@ -311,7 +315,7 @@ function EvalDatasetModalBody({
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   placeholder="What is the maximum refund window for enterprise accounts?"
-                  className="text-xs rounded-xl"
+                  className="text-xs"
                 />
               </div>
 
@@ -324,29 +328,28 @@ function EvalDatasetModalBody({
                   rows={3}
                   value={expectedAnswer}
                   onChange={(e) => setExpectedAnswer(e.target.value)}
-                  placeholder="Reference answer facts to grade generated responses against..."
-                  className="text-xs rounded-xl"
+                  placeholder="Reference answer facts to grade generated responses against…"
+                  className="text-xs"
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 px-3 py-2.5">
-                <div className="space-y-0.5 pr-3">
-                  <p className="text-xs font-medium text-foreground">
-                    Expect Abstention (Negative / Out-of-Scope Case)
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Enable when the pipeline should refuse or abstain due to missing context.
-                  </p>
-                </div>
-                <Switch
-                  aria-label="Expect abstention"
-                  checked={expectAbstention}
-                  onCheckedChange={setExpectAbstention}
+              <PropertyList>
+                <PropertyRow
+                  label="Expect Abstention (Negative / Out-of-Scope Case)"
+                  description="Enable when the pipeline should refuse or abstain due to missing context."
+                  control={
+                    <Switch
+                      aria-label="Expect abstention"
+                      size="sm"
+                      checked={expectAbstention}
+                      onCheckedChange={setExpectAbstention}
+                    />
+                  }
                 />
-              </div>
+              </PropertyList>
 
               <div className="space-y-1.5">
-                <Label className="text-xs font-medium">
+                <Label className="text-xs font-medium tabular-nums">
                   Expected Source Documents ({selectedDocIds.length} selected)
                 </Label>
                 {documents.length === 0 ? (
@@ -354,18 +357,18 @@ function EvalDatasetModalBody({
                     No indexed documents in this KB yet.
                   </p>
                 ) : (
-                  <div className="max-h-36 overflow-y-auto rounded-xl border border-border bg-muted/15 p-2 space-y-1.5">
+                  <div className="max-h-36 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
                     {documents.map((doc) => (
                       <label
                         key={doc.id}
-                        className="flex items-center gap-2 text-xs text-foreground cursor-pointer rounded-lg px-2 py-1 hover:bg-muted/50"
+                        className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-foreground hover:bg-muted/40"
                       >
                         <Checkbox
                           checked={selectedDocIds.includes(doc.id)}
                           onCheckedChange={() => toggleDoc(doc.id)}
                         />
-                        <span className="truncate flex-1 min-w-0">{doc.filename}</span>
-                        <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                        <span className="min-w-0 flex-1 truncate">{doc.filename}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
                           {doc.chunk_count} chunks
                         </span>
                       </label>
@@ -374,7 +377,7 @@ function EvalDatasetModalBody({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="eval-case-pages" className="text-xs font-medium">
                     Expected Pages (comma-separated)
@@ -384,7 +387,6 @@ function EvalDatasetModalBody({
                     value={expectedPagesText}
                     onChange={(e) => setExpectedPagesText(e.target.value)}
                     placeholder="e.g. 2, 5"
-                    className="h-9 text-xs rounded-xl"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -396,7 +398,6 @@ function EvalDatasetModalBody({
                     value={tagsText}
                     onChange={(e) => setTagsText(e.target.value)}
                     placeholder="e.g. billing, compliance"
-                    className="h-9 text-xs rounded-xl"
                   />
                 </div>
               </div>
@@ -411,7 +412,7 @@ function EvalDatasetModalBody({
                   value={filterJsonText}
                   onChange={(e) => setFilterJsonText(e.target.value)}
                   placeholder='{"department": "finance"}'
-                  className="text-xs font-mono rounded-xl"
+                  className="font-mono text-xs"
                 />
               </div>
             </div>
@@ -419,11 +420,12 @@ function EvalDatasetModalBody({
 
           {modalMode === "import" && (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Format</Label>
                   <SelectField
                     ariaLabel="Bulk import format"
+                    size="sm"
                     value={importFormat}
                     onValueChange={(val) => setImportFormat(val as "jsonl" | "csv")}
                     options={[
@@ -441,7 +443,7 @@ function EvalDatasetModalBody({
                     type="file"
                     accept=".jsonl,.csv,.txt"
                     onChange={(e) => void handleFileUpload(e)}
-                    className="h-9 text-xs rounded-xl cursor-pointer"
+                    className="cursor-pointer"
                   />
                 </div>
               </div>
@@ -461,28 +463,19 @@ function EvalDatasetModalBody({
                       ? '{"question":"What is the SLA?","expected_answer":"99.9% uptime","tags":["sla"]}'
                       : 'question,expected_answer,expect_abstention,tags\n"What is the SLA?","99.9% uptime",false,"sla"'
                   }
-                  className="text-xs font-mono rounded-xl"
+                  className="font-mono text-xs"
                 />
               </div>
             </div>
           )}
         </DialogBody>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            className="rounded-xl h-9 text-xs cursor-pointer"
-          >
+        <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+          <Button type="button" variant="outline" onClick={onClose} className="cursor-pointer">
             Cancel
           </Button>
-          <Button
-            type="submit"
-            disabled={submitting}
-            className="rounded-xl h-9 text-xs cursor-pointer"
-          >
-            {submitting && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />}
+          <Button type="submit" disabled={submitting} className="cursor-pointer">
+            {submitting && <Loader2 className="animate-spin" aria-hidden="true" />}
             {modalMode === "import" ? "Import Cases" : "Save"}
           </Button>
         </DialogFooter>

@@ -2,17 +2,18 @@
 
 import React, { useEffect, useState } from "react";
 import { GitCompare, History, Loader2, RotateCcw } from "lucide-react";
+import { DataTableShell, FilterToolbar } from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { ApiError, apiFetch } from "@/lib/api-client";
@@ -144,24 +145,28 @@ export function KbVersionsTab({
 
   if (knowledgeBases.length === 0) {
     return (
-      <Card className="border-border bg-card">
-        <CardContent className="py-12 text-center text-sm text-muted-foreground">
-          Create a Knowledge Base to track configuration version history and rollbacks.
-        </CardContent>
-      </Card>
+      <DataTableShell
+        empty
+        emptyState={
+          <p className="text-xs text-muted-foreground">
+            Create a Knowledge Base to track configuration version history and rollbacks.
+          </p>
+        }
+      />
     );
   }
 
   return (
     <div className="space-y-4">
-      <Card className="border-border bg-card">
-        <CardContent className="p-4 flex flex-col sm:flex-row sm:items-end gap-3">
-          <div className="w-full sm:max-w-xs space-y-1.5">
-            <Label htmlFor="kb-ver-select" className="text-xs font-medium">
+      <FilterToolbar className="items-end">
+        <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="space-y-1">
+            <Label htmlFor="kb-ver-select" className="text-[11px] text-muted-foreground">
               Knowledge Base
             </Label>
             <SelectField
               id="kb-ver-select"
+              size="sm"
               value={effectiveKbId}
               onValueChange={(v) => {
                 setSelectedKbId(v);
@@ -178,12 +183,13 @@ export function KbVersionsTab({
           </div>
           {loadedKbId === effectiveKbId && versions.length >= 2 && (
             <>
-              <div className="w-full sm:max-w-xs space-y-1.5">
-                <Label htmlFor="kb-ver-from" className="text-xs font-medium">
+              <div className="space-y-1">
+                <Label htmlFor="kb-ver-from" className="text-[11px] text-muted-foreground">
                   Compare From
                 </Label>
                 <SelectField
                   id="kb-ver-from"
+                  size="sm"
                   value={fromId}
                   onValueChange={(v) => {
                     setFromId(v);
@@ -198,12 +204,13 @@ export function KbVersionsTab({
                   }))}
                 />
               </div>
-              <div className="w-full sm:max-w-xs space-y-1.5">
-                <Label htmlFor="kb-ver-to" className="text-xs font-medium">
+              <div className="space-y-1">
+                <Label htmlFor="kb-ver-to" className="text-[11px] text-muted-foreground">
                   Compare To
                 </Label>
                 <SelectField
                   id="kb-ver-to"
+                  size="sm"
                   value={toId}
                   onValueChange={(v) => {
                     setToId(v);
@@ -220,159 +227,164 @@ export function KbVersionsTab({
               </div>
             </>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </FilterToolbar>
 
       {loadedKbId === effectiveKbId && versions.length >= 2 && fromId && toId && fromId !== toId && (
-        <Card className="border-border bg-card overflow-hidden">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <GitCompare className="w-4 h-4 text-primary" aria-hidden="true" />
-              Configuration Diff
-            </CardTitle>
-            <CardDescription>
-              {diff
-                ? `Comparing v${diff.from_version.version_number} -> v${diff.to_version.version_number} (${diff.changes.length} change${diff.changes.length === 1 ? "" : "s"})`
-                : "Inspecting differences between selected snapshots."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-0">
-            {loadingDiff ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-                Computing diff...
+        <DataTableShell
+          header={
+            <>
+              <div className="flex items-center gap-2">
+                <GitCompare className="size-3.5 text-primary" aria-hidden="true" />
+                <span className="text-xs font-semibold text-foreground">Configuration Diff</span>
               </div>
-            ) : diffError ? (
-              <p className="py-8 text-center text-xs text-destructive">{diffError}</p>
-            ) : !diff || diff.changes.length === 0 ? (
-              <p className="py-8 text-center text-xs text-muted-foreground">
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {diff
+                  ? `v${diff.from_version.version_number} -> v${diff.to_version.version_number} (${diff.changes.length} change${diff.changes.length === 1 ? "" : "s"})`
+                  : "Inspecting differences"}
+              </span>
+            </>
+          }
+          loading={loadingDiff}
+          loadingState={
+            <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+              Computing diff…
+            </div>
+          }
+          empty={!loadingDiff && (Boolean(diffError) || !diff || diff.changes.length === 0)}
+          emptyState={
+            diffError ? (
+              <p className="text-xs text-destructive">{diffError}</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
                 No configuration differences between these two versions.
               </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-y border-border bg-muted/40 text-left font-medium text-muted-foreground">
-                      <th className="py-2.5 px-4">Field Path</th>
-                      <th className="py-2.5 px-4">Before</th>
-                      <th className="py-2.5 px-4">After</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/70 font-mono">
-                    {diff.changes.map((chg) => (
-                      <tr key={chg.path}>
-                        <td className="py-2.5 px-4 text-foreground font-semibold whitespace-nowrap">
-                          {chg.path}
-                        </td>
-                        <td className="py-2.5 px-4 text-destructive/90 break-all">
-                          {formatConfigDiffValue(chg.before)}
-                        </td>
-                        <td className="py-2.5 px-4 text-green break-all">
-                          {formatConfigDiffValue(chg.after)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+            )
+          }
+        >
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Field Path
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  Before
+                </th>
+                <th scope="col" className="px-4 py-2 font-medium">
+                  After
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border font-mono">
+              {(diff?.changes || []).map((chg) => (
+                <tr key={chg.path}>
+                  <td className="px-4 py-2 font-semibold whitespace-nowrap text-foreground">
+                    {chg.path}
+                  </td>
+                  <td className="px-4 py-2 break-all text-destructive">
+                    {formatConfigDiffValue(chg.before)}
+                  </td>
+                  <td className="px-4 py-2 break-all text-green">
+                    {formatConfigDiffValue(chg.after)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </DataTableShell>
       )}
 
-      <Card className="border-border bg-card overflow-hidden">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <History className="w-4 h-4 text-primary" aria-hidden="true" />
-            Version Snapshots ({versions.length})
-          </CardTitle>
-          <CardDescription>
-            Every KB settings edit, blueprint application, and rollback records an immutable
-            version.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {loadingVersions || loadedKbId !== effectiveKbId ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading version history...
+      <DataTableShell
+        header={
+          <>
+            <div className="flex items-center gap-2">
+              <History className="size-3.5 text-primary" aria-hidden="true" />
+              <span className="text-xs font-semibold text-foreground tabular-nums">
+                Version Snapshots ({versions.length})
+              </span>
             </div>
-          ) : versionsError ? (
-            <p className="py-12 text-center text-xs text-destructive">{versionsError}</p>
-          ) : versions.length === 0 ? (
-            <p className="py-12 text-center text-xs text-muted-foreground">
+            <span className="text-[11px] text-muted-foreground">
+              Every KB edit, blueprint application, and rollback records an immutable version.
+            </span>
+          </>
+        }
+        loading={loadingVersions || loadedKbId !== effectiveKbId}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading version history…
+          </div>
+        }
+        empty={
+          !(loadingVersions || loadedKbId !== effectiveKbId) &&
+          (Boolean(versionsError) || versions.length === 0)
+        }
+        emptyState={
+          versionsError ? (
+            <p className="text-xs text-destructive">{versionsError}</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
               No configuration versions recorded for this Knowledge Base yet. Edit KB settings or
               apply a blueprint to create version 1.
             </p>
-          ) : (
-            <div className="divide-y divide-border/70">
-              {versions.map((ver, idx) => (
-                <div
-                  key={ver.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 hover:bg-accent/20"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Badge variant="outline" className="text-[11px] font-mono">
-                        v{ver.version_number}
-                      </Badge>
-                      {idx === 0 && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] bg-green-soft text-green border-green/30"
-                        >
-                          Current
-                        </Badge>
-                      )}
-                      {ver.blueprint_name && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] bg-gold-soft text-primary border-primary/25"
-                        >
-                          Blueprint: {ver.blueprint_name}
-                        </Badge>
-                      )}
-                      <span className="text-sm font-medium text-foreground">
-                        {ver.change_summary}
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {ver.creator_name || "Workspace member"} · {formatDateTime(ver.created_at)}
-                    </p>
-                  </div>
-                  {canEdit && idx > 0 && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => setRollbackTarget(ver)}
-                      className="h-7 px-2.5 text-xs rounded-lg shrink-0 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3 mr-1" aria-hidden="true" />
-                      Rollback
-                    </Button>
+          )
+        }
+      >
+        <div className="divide-y divide-border">
+          {versions.map((ver, idx) => (
+            <div
+              key={ver.id}
+              className="flex flex-col justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center"
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
+                    v{ver.version_number}
+                  </Badge>
+                  {idx === 0 && <Badge variant="success">Current</Badge>}
+                  {ver.blueprint_name && (
+                    <Badge variant="info">Blueprint: {ver.blueprint_name}</Badge>
                   )}
+                  <span className="text-xs font-medium text-foreground">{ver.change_summary}</span>
                 </div>
-              ))}
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  {ver.creator_name || "Workspace member"} &middot; {formatDateTime(ver.created_at)}
+                </p>
+              </div>
+              {canEdit && idx > 0 && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setRollbackTarget(ver)}
+                  className="shrink-0 cursor-pointer"
+                >
+                  <RotateCcw aria-hidden="true" />
+                  Rollback
+                </Button>
+              )}
             </div>
-          )}
-        </CardContent>
-      </Card>
+          ))}
+        </div>
+      </DataTableShell>
 
-      <Dialog open={rollbackTarget !== null} onOpenChange={(open) => !open && setRollbackTarget(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Rollback to v{rollbackTarget?.version_number}?</DialogTitle>
-            <DialogDescription>
+      <AlertDialog
+        open={rollbackTarget !== null}
+        onOpenChange={(open) => !open && setRollbackTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rollback to v{rollbackTarget?.version_number}?</AlertDialogTitle>
+            <AlertDialogDescription>
               This restores the Knowledge Base configuration from version{" "}
               {rollbackTarget?.version_number} and creates a new version snapshot so no history is
               lost.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setRollbackTarget(null)}>
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button
               size="sm"
               disabled={busy || !rollbackTarget}
@@ -381,12 +393,13 @@ export function KbVersionsTab({
                 await onRollback(effectiveKbId, rollbackTarget);
                 setRollbackTarget(null);
               }}
+              className="cursor-pointer"
             >
               Confirm Rollback
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

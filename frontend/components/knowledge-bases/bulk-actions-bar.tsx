@@ -43,21 +43,21 @@ export function BulkActionsBar({
   };
 
   return (
-    <div className="sticky top-2 z-20 rounded-2xl border border-primary/30 bg-card/95 backdrop-blur-sm p-3 shadow-sm space-y-2.5">
+    <div className="sticky top-2 z-20 space-y-2.5 rounded-lg border border-primary/35 bg-card/95 px-3.5 py-2.5 backdrop-blur-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Badge variant="default" className="text-xs font-medium">
+          <Badge variant="default" className="tabular-nums">
             {selectedCount} selected
           </Badge>
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={onClear}
-            className="h-7 px-2 text-xs text-muted-foreground cursor-pointer"
+            className="cursor-pointer text-muted-foreground"
           >
-            <X className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <X aria-hidden="true" />
             Clear
           </Button>
         </div>
@@ -66,45 +66,45 @@ export function BulkActionsBar({
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={() => void onAction("retry")}
-            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+            className="cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <RotateCcw aria-hidden="true" />
             Retry Failed
           </Button>
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={() => setTagPanelOpen((prev) => !prev)}
-            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+            className="cursor-pointer"
           >
-            <Tag className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <Tag aria-hidden="true" />
             Tag
           </Button>
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={() => void onAction("archive")}
-            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+            className="cursor-pointer"
           >
-            <Archive className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <Archive aria-hidden="true" />
             Archive
           </Button>
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={busy}
             onClick={() => void onAction("activate")}
-            className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+            className="cursor-pointer"
           >
-            <CheckCircle2 className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+            <CheckCircle2 aria-hidden="true" />
             Activate
           </Button>
 
@@ -113,23 +113,23 @@ export function BulkActionsBar({
               <Button
                 type="button"
                 variant="destructive"
-                size="sm"
+                size="xs"
                 disabled={busy || isReindexing}
                 onClick={() => {
                   setConfirmDelete(false);
                   void onAction("delete");
                 }}
-                className="h-8 px-2.5 text-xs rounded-lg cursor-pointer"
+                className="cursor-pointer"
               >
                 Confirm Delete ({selectedCount})
               </Button>
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
+                size="xs"
                 disabled={busy}
                 onClick={() => setConfirmDelete(false)}
-                className="h-8 px-2 text-xs rounded-lg cursor-pointer"
+                className="cursor-pointer"
               >
                 Cancel
               </Button>
@@ -138,37 +138,47 @@ export function BulkActionsBar({
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="xs"
               disabled={busy || isReindexing}
               onClick={() => setConfirmDelete(true)}
-              className="h-8 px-2.5 text-xs rounded-lg text-destructive border-destructive/30 hover:bg-destructive-soft cursor-pointer"
+              className="cursor-pointer border-destructive/30 text-destructive hover:bg-destructive-soft"
             >
-              <Trash2 className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+              <Trash2 aria-hidden="true" />
               Delete
             </Button>
           )}
 
-          {busy && <Loader2 className="w-4 h-4 animate-spin text-primary ml-1" aria-hidden="true" />}
+          {busy && (
+            <Loader2 className="ml-1 size-3.5 animate-spin text-primary" aria-hidden="true" />
+          )}
         </div>
       </div>
 
       {tagPanelOpen && (
-        <form onSubmit={handleApplyTag} className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/70">
+        <form
+          onSubmit={handleApplyTag}
+          className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5"
+        >
           <Input
             aria-label="Bulk tag key"
             value={tagKey}
             onChange={(e) => setTagKey(e.target.value)}
             placeholder="Tag key (e.g. department)"
-            className="h-8 w-44 rounded-lg text-xs"
+            className="w-44"
           />
           <Input
             aria-label="Bulk tag value"
             value={tagValue}
             onChange={(e) => setTagValue(e.target.value)}
             placeholder="Tag value (e.g. legal)"
-            className="h-8 w-44 rounded-lg text-xs"
+            className="w-44"
           />
-          <Button type="submit" size="sm" disabled={busy || !tagKey.trim()} className="h-8 rounded-lg text-xs cursor-pointer">
+          <Button
+            type="submit"
+            size="sm"
+            disabled={busy || !tagKey.trim()}
+            className="cursor-pointer"
+          >
             Apply to {selectedCount}
           </Button>
         </form>

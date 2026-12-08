@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
-  Cloud,
   Edit3,
   FolderArchive,
   Loader2,
@@ -14,7 +13,7 @@ import {
   Wifi,
   XCircle,
 } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { DataTableShell, StatusBanner } from "@/components/layout/page-shell";
 import { BackupRunsCard } from "@/components/settings/backup-runs-card";
 import {
   BackupTargetModal,
@@ -23,24 +22,17 @@ import {
   type TargetFormState,
 } from "@/components/settings/backup-target-modal";
 import { RemoteSnapshotsCard } from "@/components/settings/remote-snapshots-card";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { apiFetch } from "@/lib/api-client";
 import type {
   BackupProviderCatalogItem,
@@ -49,9 +41,6 @@ import type {
   BackupTarget,
 } from "@/types/rag-contracts";
 
-/**
- * Platform-owner Multi-Cloud Backups management tab.
- */
 export function CloudBackupsTab() {
   const [providers, setProviders] = useState<BackupProviderCatalogItem[]>([]);
   const [targets, setTargets] = useState<BackupTarget[]>([]);
@@ -385,7 +374,7 @@ export function CloudBackupsTab() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <StatusBanner variant="info" title="Encrypted Multi-Cloud Snapshots (BYOB)">
         Cloud credentials are encrypted at rest with AES-256-GCM bound to each target ID and are
         never re-exposed. When restoring a snapshot via{" "}
@@ -395,198 +384,187 @@ export function CloudBackupsTab() {
         LLM credentials remain decryptable.
       </StatusBanner>
 
-      {feedback && <StatusBanner variant={feedback.type}>{feedback.message}</StatusBanner>}
+      {feedback && (
+        <StatusBanner variant={feedback.type} onDismiss={() => setFeedback(null)}>
+          {feedback.message}
+        </StatusBanner>
+      )}
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60 flex flex-row flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base font-semibold">
-              <Cloud className="w-4 h-4 text-primary" aria-hidden="true" />
-              Cloud Backup Destinations
-            </CardTitle>
-            <CardDescription className="text-xs mt-1">
-              Supports Cloudflare R2, Amazon S3, Google Cloud Storage, Backblaze B2, and custom
-              S3-compatible object stores.
-            </CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void loadAll()}
-              disabled={loading}
-              className="rounded-xl h-8 text-xs cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 mr-1 ${loading ? "animate-spin" : ""}`}
-                aria-hidden="true"
-              />
-              Refresh
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={openCreateModal}
-              className="rounded-xl h-8 text-xs cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-              Add Target
-            </Button>
-          </div>
-        </CardHeader>
-
-        <CardContent className="pt-4 space-y-3">
-          {loading ? (
-            <div className="py-8 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              Loading configured backup destinations…
-            </div>
-          ) : targets.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border py-10 px-6 text-center space-y-2">
-              <p className="text-sm font-medium text-foreground">
-                No cloud backup destinations configured yet.
-              </p>
-              <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Add a Cloudflare R2, Amazon S3, GCS, Backblaze B2, or custom S3 bucket to run
-                encrypted database and storage snapshots.
+      <DataTableShell
+        header={
+          <>
+            <div>
+              <span className="text-xs font-medium text-foreground">
+                Cloud Backup Destinations
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                Cloudflare R2, Amazon S3, Google Cloud Storage, Backblaze B2, and custom
+                S3-compatible object stores.
               </p>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {targets.map((target) => (
-                <div
-                  key={target.id}
-                  className="rounded-xl border border-border/80 bg-background/60 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm text-foreground">{target.name}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {PROVIDER_LABELS[target.provider] || target.provider}
-                      </Badge>
-                      {target.is_default && (
-                        <Badge variant="secondary" className="text-[10px]">
-                          Default
-                        </Badge>
-                      )}
-                      {target.last_test_status === "ok" && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] border-green/40 bg-green-soft text-green"
-                        >
-                          <CheckCircle2 className="w-3 h-3 mr-1" aria-hidden="true" />
-                          Verified
-                        </Badge>
-                      )}
-                      {target.last_test_status === "error" && (
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] border-destructive/40 bg-destructive-soft text-destructive"
-                        >
-                          <XCircle className="w-3 h-3 mr-1" aria-hidden="true" />
-                          Test Failed
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className="text-xs text-muted-foreground font-mono flex flex-wrap gap-x-3 gap-y-1">
-                      <span>bucket: {target.bucket}</span>
-                      <span>prefix: {target.path_prefix || "/"}</span>
-                      <span>region: {target.region}</span>
-                      <span>retain: {target.retention_max_backups}</span>
-                      {target.credentials_hint && <span>cred: {target.credentials_hint}</span>}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      Storage files: {target.include_storage_files ? "Included" : "DB only"}{" "}
-                      &middot; Schedule:{" "}
-                      {target.schedule_enabled
-                        ? `Every ${target.schedule_interval_hours || 24}h`
-                        : "Manual only"}
-                    </div>
-                    {target.last_test_error && (
-                      <p className="text-[11px] text-destructive break-words">
-                        Last test error: {target.last_test_error}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={testingTargetId === target.id}
-                      onClick={() => void handleTestConnection(target)}
-                      className="rounded-xl h-8 text-xs cursor-pointer"
-                    >
-                      {testingTargetId === target.id ? (
-                        <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Wifi className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                      )}
-                      Test
-                    </Button>
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={runningTargetId === target.id}
-                      onClick={() => void handleTriggerRun(target)}
-                      className="rounded-xl h-8 text-xs cursor-pointer"
-                    >
-                      {runningTargetId === target.id ? (
-                        <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                      )}
-                      Backup Now
-                    </Button>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void handleLoadSnapshots(target)}
-                      className="rounded-xl h-8 text-xs cursor-pointer"
-                    >
-                      <FolderArchive className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                      Snapshots
-                    </Button>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Edit backup target ${target.name}`}
-                      onClick={() => openEditModal(target)}
-                      className="rounded-xl cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={deletingTargetId === target.id}
-                      aria-label={`Delete backup target ${target.name}`}
-                      onClick={() => setConfirmDeleteTarget(target)}
-                      className="rounded-xl text-destructive hover:text-destructive hover:bg-destructive/10 cursor-pointer"
-                    >
-                      {deletingTargetId === target.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                    </Button>
-                  </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void loadAll()}
+                disabled={loading}
+              >
+                <RefreshCw
+                  className={`size-3.5 ${loading ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                Refresh
+              </Button>
+              <Button type="button" size="xs" onClick={openCreateModal}>
+                <Plus className="size-3.5" aria-hidden="true" />
+                Add Target
+              </Button>
+            </div>
+          </>
+        }
+        loading={loading}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            Loading configured backup destinations…
+          </div>
+        }
+        empty={!loading && targets.length === 0}
+        emptyState={
+          <div className="space-y-1.5">
+            <p className="text-sm font-medium text-foreground">
+              No cloud backup destinations configured yet.
+            </p>
+            <p className="mx-auto max-w-md text-xs text-muted-foreground">
+              Add a Cloudflare R2, Amazon S3, GCS, Backblaze B2, or custom S3 bucket to run
+              encrypted database and storage snapshots.
+            </p>
+          </div>
+        }
+      >
+        <div className="divide-y divide-border">
+          {targets.map((target) => (
+            <div
+              key={target.id}
+              className="flex flex-col justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-muted/25 lg:flex-row lg:items-center"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[13px] font-semibold text-foreground">{target.name}</span>
+                  <Badge variant="outline" className="text-[10px]">
+                    {PROVIDER_LABELS[target.provider] || target.provider}
+                  </Badge>
+                  {target.is_default && (
+                    <Badge variant="secondary" className="text-[10px]">
+                      Default
+                    </Badge>
+                  )}
+                  {target.last_test_status === "ok" && (
+                    <Badge variant="success" className="text-[10px]">
+                      <CheckCircle2 className="size-3" aria-hidden="true" />
+                      Verified
+                    </Badge>
+                  )}
+                  {target.last_test_status === "error" && (
+                    <Badge variant="destructive" className="text-[10px]">
+                      <XCircle className="size-3" aria-hidden="true" />
+                      Test Failed
+                    </Badge>
+                  )}
                 </div>
-              ))}
+
+                <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                  <span>bucket: {target.bucket}</span>
+                  <span>prefix: {target.path_prefix || "/"}</span>
+                  <span>region: {target.region}</span>
+                  <span className="tabular-nums">retain: {target.retention_max_backups}</span>
+                  {target.credentials_hint && <span>cred: {target.credentials_hint}</span>}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  Storage files: {target.include_storage_files ? "Included" : "DB only"}{" "}
+                  &middot; Schedule:{" "}
+                  {target.schedule_enabled
+                    ? `Every ${target.schedule_interval_hours || 24}h`
+                    : "Manual only"}
+                </div>
+                {target.last_test_error && (
+                  <p className="break-words text-[11px] text-destructive">
+                    Last test error: {target.last_test_error}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={testingTargetId === target.id}
+                  onClick={() => void handleTestConnection(target)}
+                >
+                  {testingTargetId === target.id ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Wifi className="size-3.5" aria-hidden="true" />
+                  )}
+                  Test
+                </Button>
+
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={runningTargetId === target.id}
+                  onClick={() => void handleTriggerRun(target)}
+                >
+                  {runningTargetId === target.id ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="size-3.5" aria-hidden="true" />
+                  )}
+                  Backup Now
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void handleLoadSnapshots(target)}
+                >
+                  <FolderArchive className="size-3.5" aria-hidden="true" />
+                  Snapshots
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Edit backup target ${target.name}`}
+                  onClick={() => openEditModal(target)}
+                >
+                  <Edit3 className="size-3.5" aria-hidden="true" />
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={deletingTargetId === target.id}
+                  aria-label={`Delete backup target ${target.name}`}
+                  onClick={() => setConfirmDeleteTarget(target)}
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                >
+                  {deletingTargetId === target.id ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  )}
+                </Button>
+              </div>
             </div>
-          )}
-        </CardContent>
-      </Card>
+          ))}
+        </div>
+      </DataTableShell>
 
       {snapshotsTarget && (
         <RemoteSnapshotsCard
@@ -615,58 +593,44 @@ export function CloudBackupsTab() {
         onSave={handleSaveTarget}
       />
 
-      <Dialog
+      <AlertDialog
         open={Boolean(confirmDeleteTarget)}
         onOpenChange={(open) => {
-          if (!open) setConfirmDeleteTarget(null);
+          if (!open && !deletingTargetId) setConfirmDeleteTarget(null);
         }}
       >
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle className="text-base font-semibold text-destructive">
-              Delete Backup Destination
-            </DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Backup Destination</AlertDialogTitle>
+            <AlertDialogDescription>
               Remove destination{" "}
               <span className="font-semibold text-foreground">{confirmDeleteTarget?.name}</span> (
-              <span className="font-mono">{confirmDeleteTarget?.bucket}</span>)?
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="p-5 text-xs text-muted-foreground">
-            Existing snapshots already stored inside your cloud bucket remain untouched and can
-            still be restored manually.
-          </DialogBody>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setConfirmDeleteTarget(null)}
-              disabled={Boolean(deletingTargetId)}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+              <span className="font-mono">{confirmDeleteTarget?.bucket}</span>)? Existing snapshots
+              already stored inside your cloud bucket remain untouched and can still be restored
+              manually.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={Boolean(deletingTargetId)}>Cancel</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
               size="sm"
               disabled={Boolean(deletingTargetId)}
               onClick={() => void handleConfirmDeleteTarget()}
-              className="rounded-xl cursor-pointer"
             >
               {deletingTargetId ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Deleting…
                 </>
               ) : (
                 "Delete Destination"
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

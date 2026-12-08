@@ -1,19 +1,17 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Loader2, Sparkles } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
-import { ReadOnlyNotice, StatusBanner } from "@/components/layout/page-shell";
-import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  ReadOnlyNotice,
+  SectionGroup,
+  SectionRow,
+  StatusBanner,
+} from "@/components/layout/page-shell";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -119,45 +117,31 @@ function WorkspaceAiDefaultsForm({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!canAdmin && (
         <ReadOnlyNotice roleLabel={activeRole} scope="workspace AI defaults" />
       )}
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60">
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-5 h-5 text-primary" aria-hidden="true" />
-            <CardTitle className="text-base font-semibold">
-              Workspace AI &amp; Prompt Defaults
-            </CardTitle>
-          </div>
-          <CardDescription className="text-xs">
-            Inherited by new knowledge bases created inside this workspace. Individual KBs can
-            override any of these defaults.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5">
+      <SectionGroup>
+        <SectionRow
+          title="AI & Prompt Defaults"
+          description="Inherited by new knowledge bases created inside this workspace. Individual KBs can override any of these defaults."
+        >
           <form onSubmit={handleSaveAiDefaults} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="ws-ai-company" className="text-sm font-medium">
-                  Company / Brand Name
-                </Label>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="ws-ai-company">Company / Brand Name</Label>
                 <Input
                   id="ws-ai-company"
                   value={companyName}
                   onChange={(e) => setCompanyName(e.target.value)}
                   disabled={!canAdmin || aiSaving}
                   placeholder="Used for {{company_name}} variable"
-                  className="rounded-xl h-10"
                 />
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="ws-ai-guardrail" className="text-sm font-medium">
-                  Default Guardrail Preset
-                </Label>
+              <div className="space-y-1.5">
+                <Label htmlFor="ws-ai-guardrail">Default Guardrail Preset</Label>
                 <SelectField
                   id="ws-ai-guardrail"
                   value={defaultGuardrailPreset}
@@ -168,10 +152,8 @@ function WorkspaceAiDefaultsForm({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="ws-ai-embed" className="text-sm font-medium">
-                Default Embedding Model
-              </Label>
+            <div className="space-y-1.5">
+              <Label htmlFor="ws-ai-embed">Default Embedding Model</Label>
               <SelectField
                 id="ws-ai-embed"
                 value={defaultEmbeddingId}
@@ -181,12 +163,10 @@ function WorkspaceAiDefaultsForm({
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="ws-ai-prompt" className="text-sm font-medium">
-                  Default System Prompt Template
-                </Label>
-                <span className="text-[11px] text-muted-foreground">
+                <Label htmlFor="ws-ai-prompt">Default System Prompt Template</Label>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
                   {defaultSystemPrompt.length} chars
                 </span>
               </div>
@@ -200,7 +180,7 @@ function WorkspaceAiDefaultsForm({
                 className="font-mono text-xs leading-relaxed"
               />
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[11px] text-muted-foreground mr-1">Insert variable:</span>
+                <span className="mr-1 text-[11px] text-muted-foreground">Insert variable:</span>
                 {PROMPT_VARIABLES.map((tokenStr) => (
                   <button
                     key={tokenStr}
@@ -211,7 +191,7 @@ function WorkspaceAiDefaultsForm({
                         prev ? `${prev} ${tokenStr}` : tokenStr
                       )
                     }
-                    className="text-[11px] font-mono px-2 py-0.5 rounded-md border border-border bg-muted/50 hover:bg-accent text-foreground transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="cursor-pointer rounded-md border border-border bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                   >
                     {tokenStr}
                   </button>
@@ -225,14 +205,10 @@ function WorkspaceAiDefaultsForm({
 
             {canAdmin && (
               <div className="flex justify-end">
-                <Button
-                  type="submit"
-                  disabled={aiSaving}
-                  className="rounded-xl px-5 cursor-pointer"
-                >
+                <Button type="submit" size="sm" disabled={aiSaving}>
                   {aiSaving ? (
                     <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                       Saving…
                     </>
                   ) : (
@@ -242,15 +218,12 @@ function WorkspaceAiDefaultsForm({
               </div>
             )}
           </form>
-        </CardContent>
-      </Card>
+        </SectionRow>
+      </SectionGroup>
     </div>
   );
 }
 
-/**
- * Workspace AI & Prompt Defaults settings tab.
- */
 export function WorkspaceAiDefaultsTab() {
   const { session, token } = useAuth();
   const authToken = token || session?.access_token || null;
@@ -258,11 +231,11 @@ export function WorkspaceAiDefaultsTab() {
   const [embeddingModels, setEmbeddingModels] = useState<EmbeddingModel[]>([]);
 
   useEffect(() => {
-    if (!authToken) return;
+    if (!authToken || !activeWorkspace?.id) return;
     let cancelled = false;
-    apiFetch<{ models: EmbeddingModel[] }>("/api/embedding-models", {
+    apiFetch<{ models: EmbeddingModel[] }>("/api/models/embeddings", {
       token: authToken,
-      skipWorkspace: true,
+      workspaceId: activeWorkspace.id,
     })
       .then((res) => {
         if (!cancelled) {
@@ -273,13 +246,13 @@ export function WorkspaceAiDefaultsTab() {
     return () => {
       cancelled = true;
     };
-  }, [authToken]);
+  }, [authToken, activeWorkspace?.id]);
 
   if (!activeWorkspace) {
     return (
-      <Card className="bg-card border border-border rounded-2xl p-6 text-sm text-muted-foreground">
+      <div className="rounded-lg border border-border bg-card px-6 py-10 text-center text-sm text-muted-foreground">
         Select or create a workspace to manage AI defaults.
-      </Card>
+      </div>
     );
   }
 

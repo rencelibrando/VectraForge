@@ -4,26 +4,26 @@ import { useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
-  ChevronRight,
   ExternalLink,
   Loader2,
   Plus,
   RotateCcw,
   Save,
-  Sparkles,
   Trash2,
 } from "lucide-react";
+import {
+  DataTableShell,
+  SectionGroup,
+  SectionRow,
+} from "@/components/layout/page-shell";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -84,7 +84,6 @@ export function PromptPersonaTab({
 }: PromptPersonaTabProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [newStarterPrompt, setNewStarterPrompt] = useState("");
-  const [previewOpen, setPreviewOpen] = useState(false);
 
   const isPresetLang = PRESET_LANGUAGES.some(
     (opt) => opt.value !== "__custom__" && opt.value === promptConfig.response_language
@@ -169,48 +168,37 @@ export function PromptPersonaTab({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Starter Industry Templates */}
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-primary" />
-                System Prompt &amp; Industry Templates
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Apply a domain preset or tailor your Knowledge Base persona with safe template
-                variables.
-              </CardDescription>
-            </div>
-            {canEdit && (
+    <div className="space-y-6">
+      <SectionGroup>
+        <SectionRow
+          title="System Prompt & Templates"
+          description="Apply a domain preset or tailor your Knowledge Base persona with safe template variables."
+          meta={
+            canEdit ? (
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 onClick={() => onSystemPromptChange(DEFAULT_KB_SYSTEM_PROMPT)}
-                className="rounded-xl h-8 px-3 text-xs cursor-pointer"
+                className="cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                <RotateCcw aria-hidden="true" />
                 Reset to Default
               </Button>
-            )}
-          </div>
-        </CardHeader>
-
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            ) : undefined
+          }
+        >
+          <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-2 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
             {INDUSTRY_PROMPT_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
                 disabled={!canEdit}
                 onClick={() => applyTemplate(tpl)}
-                className="text-left rounded-xl border border-border/80 bg-muted/20 hover:border-primary/50 hover:bg-accent/40 p-2.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer space-y-1"
+                className="cursor-pointer space-y-1 px-3 py-2.5 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <p className="text-xs font-semibold text-foreground">{tpl.name}</p>
-                <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2">
+                <p className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
                   {tpl.tagline}
                 </p>
               </button>
@@ -219,29 +207,29 @@ export function PromptPersonaTab({
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-xs font-medium text-foreground">
+              <Label htmlFor="kb-system-prompt" className="text-xs font-medium text-foreground">
                 System Prompt Instructions
-              </label>
-              <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
+              </Label>
+              <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
                 <span>{systemPrompt.length.toLocaleString()} / 8,000 chars</span>
-                <span>·</span>
+                <span>&middot;</span>
                 <span>~{promptTokens.toLocaleString()} tokens</span>
               </div>
             </div>
 
             <Textarea
+              id="kb-system-prompt"
               ref={textareaRef}
               rows={5}
               value={systemPrompt}
               onChange={(e) => onSystemPromptChange(e.target.value)}
               disabled={!canEdit}
-              aria-label="System Prompt Instructions"
               placeholder={DEFAULT_KB_SYSTEM_PROMPT}
-              className="text-xs sm:text-sm"
+              className="text-xs sm:text-[13px]"
             />
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-muted-foreground mr-1">Insert variable:</span>
+              <span className="mr-1 text-[11px] text-muted-foreground">Insert variable:</span>
               {PROMPT_TEMPLATE_VARIABLES.map((v) => (
                 <button
                   key={v.token}
@@ -249,53 +237,51 @@ export function PromptPersonaTab({
                   disabled={!canEdit}
                   title={v.description}
                   onClick={() => insertVariable(v.token)}
-                  className="rounded-lg border border-border/80 bg-muted/40 hover:bg-primary/10 hover:border-primary/40 hover:text-primary px-2 py-0.5 text-[11px] font-mono text-foreground transition-colors disabled:opacity-50 cursor-pointer"
+                  className="cursor-pointer rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary disabled:opacity-50"
                 >
                   {v.token}
                 </button>
               ))}
             </div>
           </div>
-        </CardContent>
-      </Card>
+        </SectionRow>
 
-      {/* Brand, Tone, Output Format, Citations & Disclaimer */}
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm font-semibold">Brand &amp; Response Style</CardTitle>
-          <CardDescription className="text-xs">
-            Declarative persona directives appended automatically to the system prompt at runtime.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Assistant Name</label>
+        <SectionRow
+          title="Brand & Response Style"
+          description="Declarative persona directives appended automatically to the system prompt at runtime."
+        >
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="prompt-assistant-name" className="text-xs font-medium text-foreground">
+                Assistant Name
+              </Label>
               <Input
+                id="prompt-assistant-name"
                 value={promptConfig.assistant_name}
                 onChange={(e) =>
                   onPromptConfigChange({ ...promptConfig, assistant_name: e.target.value })
                 }
                 disabled={!canEdit}
                 placeholder="Knowledge Assistant"
-                className="rounded-xl h-9 text-xs"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">Company Name</label>
+            <div className="space-y-1.5">
+              <Label htmlFor="prompt-company-name" className="text-xs font-medium text-foreground">
+                Company Name
+              </Label>
               <Input
+                id="prompt-company-name"
                 value={promptConfig.company_name}
                 onChange={(e) =>
                   onPromptConfigChange({ ...promptConfig, company_name: e.target.value })
                 }
                 disabled={!canEdit}
                 placeholder={workspaceName || "Acme Corporation"}
-                className="rounded-xl h-9 text-xs"
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label htmlFor="prompt-tone" className="text-xs font-medium text-foreground">
                 Tone
               </Label>
@@ -317,7 +303,7 @@ export function PromptPersonaTab({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label htmlFor="prompt-format" className="text-xs font-medium text-foreground">
                 Output Format
               </Label>
@@ -340,7 +326,7 @@ export function PromptPersonaTab({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label htmlFor="prompt-language" className="text-xs font-medium text-foreground">
                 Response Language
               </Label>
@@ -375,13 +361,16 @@ export function PromptPersonaTab({
                   disabled={!canEdit}
                   aria-label="Custom response language"
                   placeholder="Enter custom language (e.g., French)"
-                  className="rounded-xl h-8 text-xs mt-1.5"
+                  className="mt-1.5"
                 />
               )}
             </div>
 
-            <div className="space-y-1">
-              <Label htmlFor="prompt-citation-style" className="text-xs font-medium text-foreground">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="prompt-citation-style"
+                className="text-xs font-medium text-foreground"
+              >
                 Citation Style
               </Label>
               <SelectField
@@ -405,39 +394,31 @@ export function PromptPersonaTab({
             </div>
           </div>
 
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">
+          <div className="space-y-1.5">
+            <Label htmlFor="prompt-disclaimer" className="text-xs font-medium text-foreground">
               Optional Response Disclaimer / Footer
-            </label>
+            </Label>
             <Input
+              id="prompt-disclaimer"
               value={promptConfig.disclaimer_text}
               onChange={(e) =>
                 onPromptConfigChange({ ...promptConfig, disclaimer_text: e.target.value })
               }
               disabled={!canEdit}
               placeholder="Optional note appended below generated answers (e.g., Verify exceptions with HR)."
-              className="rounded-xl h-9 text-xs"
             />
           </div>
-        </CardContent>
-      </Card>
+        </SectionRow>
 
-      {/* Starter Prompts Editor */}
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="text-sm font-semibold">Starter Prompts</CardTitle>
-              <CardDescription className="text-xs">
-                Configure up to 6 clickable questions shown in Playground and exposed via KB config.
-              </CardDescription>
-            </div>
-            <Badge variant="secondary" className="font-mono text-[11px]">
+        <SectionRow
+          title="Starter Prompts"
+          description="Configure up to 6 clickable questions shown in Playground and exposed via KB config."
+          badge={
+            <Badge variant="secondary" className="font-mono tabular-nums">
               {promptConfig.starter_prompts.length} / 6
             </Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3">
+          }
+        >
           {canEdit && promptConfig.starter_prompts.length < 6 && (
             <div className="flex items-center gap-2">
               <Input
@@ -449,8 +430,9 @@ export function PromptPersonaTab({
                     handleAddStarterPrompt();
                   }
                 }}
+                aria-label="New starter question"
                 placeholder="Add a starter question (e.g., What is our PTO approval process?)"
-                className="rounded-xl h-9 text-xs flex-1"
+                className="flex-1"
               />
               <Button
                 type="button"
@@ -458,158 +440,150 @@ export function PromptPersonaTab({
                 size="sm"
                 disabled={!newStarterPrompt.trim()}
                 onClick={handleAddStarterPrompt}
-                className="rounded-xl h-9 px-3 text-xs cursor-pointer"
+                className="cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 mr-1" />
+                <Plus aria-hidden="true" />
                 Add
               </Button>
             </div>
           )}
 
-          {promptConfig.starter_prompts.length === 0 ? (
-            <p className="text-xs text-muted-foreground rounded-xl border border-dashed border-border p-3 text-center">
-              No custom starter prompts yet. Playground will show default questions until you add
-              custom prompts here.
-            </p>
-          ) : (
-            <div className="space-y-1.5">
+          <DataTableShell
+            empty={promptConfig.starter_prompts.length === 0}
+            emptyState={
+              <p className="text-xs text-muted-foreground">
+                No custom starter prompts yet. Playground will show default questions until you add
+                custom prompts here.
+              </p>
+            }
+          >
+            <div className="divide-y divide-border">
               {promptConfig.starter_prompts.map((item, idx) => (
                 <div
                   key={`${idx}-${item.slice(0, 20)}`}
-                  className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2"
+                  className="flex items-center gap-2 px-3.5 py-2"
                 >
-                  <span className="text-[11px] font-mono text-muted-foreground w-5 shrink-0">
+                  <span className="w-5 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
                     {idx + 1}.
                   </span>
-                  <span className="text-xs text-foreground flex-1 min-w-0 truncate">{item}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">{item}</span>
                   {canEdit && (
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    <div className="flex shrink-0 items-center gap-0.5">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="icon-xs"
                         disabled={idx === 0}
                         onClick={() => moveStarterPrompt(idx, -1)}
-                        className="h-7 w-7 p-0 cursor-pointer"
-                        title="Move up"
+                        className="cursor-pointer"
+                        aria-label={`Move starter prompt ${idx + 1} up`}
                       >
-                        <ArrowUp className="w-3 h-3" />
+                        <ArrowUp aria-hidden="true" />
                       </Button>
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="icon-xs"
                         disabled={idx === promptConfig.starter_prompts.length - 1}
                         onClick={() => moveStarterPrompt(idx, 1)}
-                        className="h-7 w-7 p-0 cursor-pointer"
-                        title="Move down"
+                        className="cursor-pointer"
+                        aria-label={`Move starter prompt ${idx + 1} down`}
                       >
-                        <ArrowDown className="w-3 h-3" />
+                        <ArrowDown aria-hidden="true" />
                       </Button>
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
+                        size="icon-xs"
                         onClick={() => removeStarterPrompt(idx)}
-                        className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive cursor-pointer"
-                        title="Remove"
+                        className="cursor-pointer text-muted-foreground hover:text-destructive"
+                        aria-label={`Remove starter prompt ${idx + 1}`}
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 aria-hidden="true" />
                       </Button>
                     </div>
                   )}
                 </div>
               ))}
             </div>
-          )}
-        </CardContent>
-      </Card>
+          </DataTableShell>
+        </SectionRow>
 
-      {/* Live Assembled Prompt Preview (Collapsible) */}
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardHeader className="pb-3">
-          <button
-            type="button"
-            aria-expanded={previewOpen}
-            onClick={() => setPreviewOpen((prev) => !prev)}
-            className="w-full flex items-center justify-between text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
-          >
-            <div className="flex items-center gap-2">
-              {previewOpen ? (
-                <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
-              )}
-              <CardTitle className="text-sm font-semibold">Live Assembled Prompt Preview</CardTitle>
-            </div>
-            <Badge variant="outline" className="font-mono text-[10px]">
-              ~{assembledTokens.toLocaleString()} tokens total
+        <SectionRow
+          title="Assembled Prompt Preview"
+          description="Inspect the exact system instructions sent to your chat model after variable substitution and guardrail directives."
+          badge={
+            <Badge variant="outline" className="font-mono tabular-nums">
+              ~{assembledTokens.toLocaleString()} tokens
             </Badge>
-          </button>
-        </CardHeader>
-        {previewOpen && (
-          <CardContent className="pt-0 pb-4">
-            <pre className="rounded-xl border border-border/70 bg-muted/30 p-3.5 text-xs font-mono whitespace-pre-wrap text-foreground leading-relaxed overflow-x-auto">
-              {assembledPreview}
-            </pre>
-          </CardContent>
-        )}
-      </Card>
-
-      {/* Dedicated Prompt Save Action Bar */}
-      <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-        <CardFooter className="py-3.5 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
-          <div className="text-xs">
-            {feedback ? (
-              <span
-                role="status"
-                className={
-                  feedback.type === "success"
-                    ? "text-green font-medium"
-                    : "text-destructive font-medium"
-                }
-              >
-                {feedback.message}
-              </span>
-            ) : (
-              <span className="text-muted-foreground">
-                {canEdit
-                  ? "Prompt and persona changes apply immediately to Playground and /v1 API chat."
-                  : "Read-only view (editor, admin, or owner role required to modify)."}
-              </span>
-            )}
+          }
+        >
+          <div className="rounded-lg border border-border bg-card px-4">
+            <Accordion>
+              <AccordionItem value="assembled-preview">
+                <AccordionTrigger>Expand compiled system prompt</AccordionTrigger>
+                <AccordionContent>
+                  <pre className="overflow-x-auto rounded-md border border-border bg-muted/25 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                    {assembledPreview}
+                  </pre>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
           </div>
-          {canEdit && (
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                onClick={() => void onSave()}
-                className="rounded-xl h-9 px-3.5 text-xs cursor-pointer"
-              >
-                {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Save className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                )}
-                Save Prompt
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={saving}
-                onClick={() => void onSaveAndTest()}
-                className="rounded-xl h-9 px-3.5 text-xs cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                Save &amp; Test in Playground
-              </Button>
-            </div>
+        </SectionRow>
+      </SectionGroup>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+        <div className="text-xs">
+          {feedback ? (
+            <span
+              role="status"
+              className={
+                feedback.type === "success"
+                  ? "font-medium text-green"
+                  : "font-medium text-destructive"
+              }
+            >
+              {feedback.message}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">
+              {canEdit
+                ? "Prompt and persona changes apply immediately to Playground and /v1 API chat."
+                : "Read-only view (editor, admin, or owner role required to modify)."}
+            </span>
           )}
-        </CardFooter>
-      </Card>
+        </div>
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={() => void onSave()}
+              className="cursor-pointer"
+            >
+              {saving ? (
+                <Loader2 className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Save aria-hidden="true" />
+              )}
+              Save Prompt
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              onClick={() => void onSaveAndTest()}
+              className="cursor-pointer"
+            >
+              <ExternalLink aria-hidden="true" />
+              Save &amp; Test in Playground
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

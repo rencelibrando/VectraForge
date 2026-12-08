@@ -1,18 +1,17 @@
 "use client";
 
 import React from "react";
-import { Loader2, Plus, Save, Settings2, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Loader2, Plus, Save, X } from "lucide-react";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  PropertyList,
+  PropertyRow,
+  SectionGroup,
+  SectionRow,
+} from "@/components/layout/page-shell";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -95,6 +94,11 @@ const RERANKER_OPTIONS: Array<{ value: RerankerType; label: string }> = [
   { value: "cross-encoder", label: "Cross-Encoder" },
 ];
 
+const FILTER_MODE_OPTIONS = [
+  { value: "builder" as const, label: "Rule Builder" },
+  { value: "json" as const, label: "JSON DSL" },
+];
+
 /**
  * Knowledge Base Retrieval & LLM configuration tab.
  */
@@ -173,54 +177,68 @@ export function KbRetrievalLlmTab({
       })),
   ];
 
+  const handleFilterModeSwitch = (nextMode: "builder" | "json") => {
+    if (nextMode === defaultFilterMode) return;
+    if (nextMode === "builder") {
+      try {
+        const parsed = defaultFilterJson.trim()
+          ? (JSON.parse(defaultFilterJson) as Record<string, unknown>)
+          : null;
+        const ui = parseMetadataFilterToUiState(parsed);
+        if (ui.mode === "builder") {
+          onDefaultFilterPairsChange(ui.rows);
+        }
+      } catch {
+        // Keep existing builder rows if JSON text is mid-edit
+      }
+      onDefaultFilterModeChange("builder");
+      return;
+    }
+    const obj = buildMetadataFilterFromRows(defaultFilterPairs);
+    onDefaultFilterJsonChange(obj ? JSON.stringify(obj, null, 2) : "");
+    onDefaultFilterModeChange("json");
+  };
+
   return (
-    <Card className="rounded-2xl border-border/80 bg-card shadow-xs">
-      <CardHeader className="pb-3 border-b border-border/60">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <Settings2 className="w-4 h-4 text-primary" aria-hidden="true" />
-          Retrieval, Metadata Filtering &amp; LLM Generation
-        </CardTitle>
-        <CardDescription className="text-xs">
-          Declarative per-KB settings applied automatically in RAG Playground and{" "}
-          <code className="font-mono">/v1</code> API calls.
-        </CardDescription>
-      </CardHeader>
-
-      <CardContent className="pt-5 space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="kb-edit-name" className="text-xs font-medium text-foreground">
-              Knowledge Base Name
-            </Label>
-            <Input
-              id="kb-edit-name"
-              value={editName}
-              onChange={(e) => onEditNameChange(e.target.value)}
-              disabled={!canEdit}
-              className="rounded-xl h-9 text-xs"
-            />
+    <div className="space-y-6">
+      <SectionGroup>
+        <SectionRow
+          title="Knowledge Base Identity"
+          description="Display name and description exposed across Playground, Evaluations, and /v1 endpoints."
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="kb-edit-name" className="text-xs font-medium text-foreground">
+                Knowledge Base Name
+              </Label>
+              <Input
+                id="kb-edit-name"
+                value={editName}
+                onChange={(e) => onEditNameChange(e.target.value)}
+                disabled={!canEdit}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="kb-edit-desc" className="text-xs font-medium text-foreground">
+                Description
+              </Label>
+              <Input
+                id="kb-edit-desc"
+                value={editDesc}
+                onChange={(e) => onEditDescChange(e.target.value)}
+                disabled={!canEdit}
+              />
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="kb-edit-desc" className="text-xs font-medium text-foreground">
-              Description
-            </Label>
-            <Input
-              id="kb-edit-desc"
-              value={editDesc}
-              onChange={(e) => onEditDescChange(e.target.value)}
-              disabled={!canEdit}
-              className="rounded-xl h-9 text-xs"
-            />
-          </div>
-        </div>
+        </SectionRow>
 
-        <div className="space-y-3 pt-2 border-t border-border/60">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Hybrid Search &amp; Reranking
-          </h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <SectionRow
+          title="Hybrid Search & Reranking"
+          description="Tune pgvector cosine weight, PostgreSQL full-text search weight, Reciprocal Rank Fusion (RRF), similarity cutoffs, and cross-encoder reranking."
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
-              <Label htmlFor="kb-top-k" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-top-k" className="text-xs font-medium text-foreground">
                 Top-K (1 to 30)
               </Label>
               <Input
@@ -235,11 +253,11 @@ export function KbRetrievalLlmTab({
                   onTopKChange(Number.isNaN(n) ? 8 : Math.max(1, Math.min(30, n)));
                 }}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-vector-w" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-vector-w" className="text-xs font-medium text-foreground">
                 Vector Weight
               </Label>
               <Input
@@ -251,11 +269,11 @@ export function KbRetrievalLlmTab({
                 value={vectorWeight}
                 onChange={(e) => onVectorWeightChange(Number(e.target.value))}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-fts-w" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-fts-w" className="text-xs font-medium text-foreground">
                 FTS Weight
               </Label>
               <Input
@@ -267,11 +285,11 @@ export function KbRetrievalLlmTab({
                 value={ftsWeight}
                 onChange={(e) => onFtsWeightChange(Number(e.target.value))}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-rrf-k" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-rrf-k" className="text-xs font-medium text-foreground">
                 RRF K
               </Label>
               <Input
@@ -282,11 +300,11 @@ export function KbRetrievalLlmTab({
                 value={rrfK}
                 onChange={(e) => onRrfKChange(Number(e.target.value) || 60)}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-min-sim" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-min-sim" className="text-xs font-medium text-foreground">
                 Min Similarity
               </Label>
               <Input
@@ -298,11 +316,11 @@ export function KbRetrievalLlmTab({
                 value={minSimilarity}
                 onChange={(e) => onMinSimilarityChange(Number(e.target.value))}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-reranker" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-reranker" className="text-xs font-medium text-foreground">
                 Reranker
               </Label>
               <SelectField
@@ -316,34 +334,47 @@ export function KbRetrievalLlmTab({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 pt-1">
-            <label className="inline-flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
-              <Switch
-                checked={nliEnabled}
-                onCheckedChange={onNliEnabledChange}
-                disabled={!canEdit}
-                size="sm"
-              />
-              <span>
-                Enable NLI Faithfulness verification (adds post-generation audit latency)
-              </span>
-            </label>
-            <label className="inline-flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
-              <Switch
-                checked={excludeExpiredDocuments}
-                onCheckedChange={onExcludeExpiredDocumentsChange}
-                disabled={!canEdit}
-                size="sm"
-              />
-              <span>Exclude expired &amp; archived documents from retrieval</span>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-3 border-t border-border/50">
-            <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Query Rewriting</span>
+          <PropertyList>
+            <PropertyRow
+              label="NLI Faithfulness Verification"
+              description="Runs post-generation entailment verification against retrieved chunks (adds audit latency)."
+              control={
                 <Switch
+                  aria-label="Enable NLI faithfulness verification"
+                  checked={nliEnabled}
+                  onCheckedChange={onNliEnabledChange}
+                  disabled={!canEdit}
+                  size="sm"
+                />
+              }
+            />
+            <PropertyRow
+              label="Exclude Expired & Archived Documents"
+              description="Automatically filter out expired or archived documents from hybrid search."
+              control={
+                <Switch
+                  aria-label="Exclude expired and archived documents"
+                  checked={excludeExpiredDocuments}
+                  onCheckedChange={onExcludeExpiredDocumentsChange}
+                  disabled={!canEdit}
+                  size="sm"
+                />
+              }
+            />
+          </PropertyList>
+        </SectionRow>
+
+        <SectionRow
+          title="Query Rewriting, Cache & Diversity"
+          description="Condense multi-turn queries into multi-query variants, serve cached semantic matches, expand neighbor chunks, and diversify excerpts via MMR."
+        >
+          <PropertyList>
+            <PropertyRow
+              label="Query Rewriting & Multi-Query Expansion"
+              description="Rewrites follow-up questions and fuses multiple search variants with RRF."
+              control={
+                <Switch
+                  aria-label="Enable query rewriting"
                   checked={queryRewriteConfig.enabled}
                   onCheckedChange={(checked) =>
                     onQueryRewriteConfigChange({ ...queryRewriteConfig, enabled: checked })
@@ -351,8 +382,10 @@ export function KbRetrievalLlmTab({
                   disabled={!canEdit}
                   size="sm"
                 />
-              </div>
-              <div className="space-y-2">
+              }
+            />
+            {queryRewriteConfig.enabled && (
+              <div className="grid grid-cols-1 gap-3 bg-muted/15 px-4 py-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label htmlFor="kb-mq-count" className="text-[11px] text-muted-foreground">
                     Multi-Query Variants (1-3)
@@ -367,7 +400,7 @@ export function KbRetrievalLlmTab({
                         multi_query_count: Number(val) || 1,
                       })
                     }
-                    disabled={!canEdit || !queryRewriteConfig.enabled}
+                    disabled={!canEdit}
                     options={[
                       { value: "1", label: "1 (Single condensation)" },
                       { value: "2", label: "2 variants (RRF fused)" },
@@ -389,7 +422,7 @@ export function KbRetrievalLlmTab({
                         llm_connection_id: val || null,
                       })
                     }
-                    disabled={!canEdit || !queryRewriteConfig.enabled}
+                    disabled={!canEdit}
                     options={[
                       { value: "", label: "Reuse Primary Chat LLM" },
                       ...chatConnections.map((conn) => ({
@@ -400,12 +433,14 @@ export function KbRetrievalLlmTab({
                   />
                 </div>
               </div>
-            </div>
+            )}
 
-            <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Semantic Cache</span>
+            <PropertyRow
+              label="Semantic Cache"
+              description="Reuse high-similarity verified answers to cut repeat latency and token spend."
+              control={
                 <Switch
+                  aria-label="Enable semantic cache"
                   checked={semanticCacheConfig.enabled}
                   onCheckedChange={(checked) =>
                     onSemanticCacheConfigChange({ ...semanticCacheConfig, enabled: checked })
@@ -413,282 +448,256 @@ export function KbRetrievalLlmTab({
                   disabled={!canEdit}
                   size="sm"
                 />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <Label htmlFor="kb-cache-sim" className="text-[11px] text-muted-foreground">
-                    Similarity (0.90-0.99)
-                  </Label>
-                  <Input
-                    id="kb-cache-sim"
-                    type="number"
-                    step="0.01"
-                    min={0.9}
-                    max={0.999}
-                    value={semanticCacheConfig.similarity_threshold}
-                    onChange={(e) =>
+              }
+            />
+            {semanticCacheConfig.enabled && (
+              <div className="space-y-3 bg-muted/15 px-4 py-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-cache-sim" className="text-[11px] text-muted-foreground">
+                      Similarity Threshold (0.90-0.99)
+                    </Label>
+                    <Input
+                      id="kb-cache-sim"
+                      type="number"
+                      step="0.01"
+                      min={0.9}
+                      max={0.999}
+                      value={semanticCacheConfig.similarity_threshold}
+                      onChange={(e) =>
+                        onSemanticCacheConfigChange({
+                          ...semanticCacheConfig,
+                          similarity_threshold: Number(e.target.value) || 0.96,
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-cache-ttl" className="text-[11px] text-muted-foreground">
+                      TTL (seconds)
+                    </Label>
+                    <Input
+                      id="kb-cache-ttl"
+                      type="number"
+                      min={60}
+                      max={604800}
+                      value={semanticCacheConfig.ttl_seconds}
+                      onChange={(e) =>
+                        onSemanticCacheConfigChange({
+                          ...semanticCacheConfig,
+                          ttl_seconds: Number(e.target.value) || 3600,
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                  <Switch
+                    checked={semanticCacheConfig.cache_multi_turn}
+                    onCheckedChange={(checked) =>
                       onSemanticCacheConfigChange({
                         ...semanticCacheConfig,
-                        similarity_threshold: Number(e.target.value) || 0.96,
+                        cache_multi_turn: checked,
                       })
                     }
-                    disabled={!canEdit || !semanticCacheConfig.enabled}
-                    className="rounded-xl h-8 text-xs"
+                    disabled={!canEdit}
+                    size="sm"
                   />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="kb-cache-ttl" className="text-[11px] text-muted-foreground">
-                    TTL (seconds)
-                  </Label>
-                  <Input
-                    id="kb-cache-ttl"
-                    type="number"
-                    min={60}
-                    max={604800}
-                    value={semanticCacheConfig.ttl_seconds}
-                    onChange={(e) =>
-                      onSemanticCacheConfigChange({
-                        ...semanticCacheConfig,
-                        ttl_seconds: Number(e.target.value) || 3600,
-                      })
-                    }
-                    disabled={!canEdit || !semanticCacheConfig.enabled}
-                    className="rounded-xl h-8 text-xs"
-                  />
-                </div>
+                  <span>Cache multi-turn rewritten queries</span>
+                </label>
               </div>
-              <label className="inline-flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer">
-                <Switch
-                  checked={semanticCacheConfig.cache_multi_turn}
-                  onCheckedChange={(checked) =>
-                    onSemanticCacheConfigChange({
-                      ...semanticCacheConfig,
-                      cache_multi_turn: checked,
-                    })
-                  }
-                  disabled={!canEdit || !semanticCacheConfig.enabled}
-                  size="sm"
-                />
-                <span>Cache multi-turn rewritten queries</span>
-              </label>
-            </div>
+            )}
 
-            <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  Context Expansion &amp; MMR
-                </span>
+            <PropertyRow
+              label="Maximal Marginal Relevance (MMR)"
+              description="Reduces redundant chunks across adjacent pages before LLM prompt assembly."
+              control={
                 <Switch
+                  aria-label="Enable MMR diversity"
                   checked={mmrEnabled}
                   onCheckedChange={onMmrEnabledChange}
                   disabled={!canEdit}
                   size="sm"
                 />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <Label htmlFor="kb-neighbor-win" className="text-[11px] text-muted-foreground">
-                    Neighbor Window
-                  </Label>
-                  <SelectField
-                    id="kb-neighbor-win"
-                    size="sm"
-                    value={String(neighborWindow)}
-                    onValueChange={(val) =>
-                      onNeighborWindowChange((Number(val) === 2 ? 2 : Number(val) === 1 ? 1 : 0))
-                    }
-                    disabled={!canEdit}
-                    options={[
-                      { value: "0", label: "0 (Selected only)" },
-                      { value: "1", label: "+/- 1 chunk" },
-                      { value: "2", label: "+/- 2 chunks" },
-                    ]}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="kb-mmr-lambda" className="text-[11px] text-muted-foreground">
-                    MMR Lambda (0-1)
-                  </Label>
-                  <Input
-                    id="kb-mmr-lambda"
-                    type="number"
-                    step="0.05"
-                    min={0}
-                    max={1}
-                    value={mmrLambda}
-                    onChange={(e) => onMmrLambdaChange(Number(e.target.value))}
-                    disabled={!canEdit || !mmrEnabled}
-                    className="rounded-xl h-8 text-xs"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2 pt-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Default Metadata Filter DSL (merged automatically into all KB searches)
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant={defaultFilterMode === "builder" ? "secondary" : "ghost"}
+              }
+            />
+            <div className="grid grid-cols-1 gap-3 bg-muted/15 px-4 py-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="kb-neighbor-win" className="text-[11px] text-muted-foreground">
+                  Neighbor Context Window
+                </Label>
+                <SelectField
+                  id="kb-neighbor-win"
                   size="sm"
-                  onClick={() => {
-                    if (defaultFilterMode !== "builder") {
-                      try {
-                        const parsed = defaultFilterJson.trim()
-                          ? (JSON.parse(defaultFilterJson) as Record<string, unknown>)
-                          : null;
-                        const ui = parseMetadataFilterToUiState(parsed);
-                        if (ui.mode === "builder") {
-                          onDefaultFilterPairsChange(ui.rows);
-                        }
-                      } catch {
-                        // Keep existing builder rows if JSON text is mid-edit
-                      }
-                      onDefaultFilterModeChange("builder");
-                    }
-                  }}
-                  className="h-7 px-2.5 text-[11px] rounded-lg cursor-pointer"
-                >
-                  Rule Builder
-                </Button>
-                <Button
-                  type="button"
-                  variant={defaultFilterMode === "json" ? "secondary" : "ghost"}
-                  size="sm"
-                  onClick={() => {
-                    if (defaultFilterMode !== "json") {
-                      const obj = buildMetadataFilterFromRows(defaultFilterPairs);
-                      onDefaultFilterJsonChange(obj ? JSON.stringify(obj, null, 2) : "");
-                      onDefaultFilterModeChange("json");
-                    }
-                  }}
-                  className="h-7 px-2.5 text-[11px] rounded-lg cursor-pointer"
-                >
-                  JSON DSL
-                </Button>
-                {canEdit && defaultFilterMode === "builder" && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      onDefaultFilterPairsChange((prev) => [
-                        ...prev,
-                        { key: "", op: "$eq", value: "" },
-                      ])
-                    }
-                    className="h-7 px-2 text-xs rounded-lg cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
-                    Add Rule
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            {defaultFilterMode === "json" ? (
-              <div className="space-y-1.5">
-                <Textarea
-                  aria-label="Default metadata filter JSON DSL"
-                  value={defaultFilterJson}
+                  value={String(neighborWindow)}
+                  onValueChange={(val) =>
+                    onNeighborWindowChange(Number(val) === 2 ? 2 : Number(val) === 1 ? 1 : 0)
+                  }
                   disabled={!canEdit}
-                  onChange={(e) => onDefaultFilterJsonChange(e.target.value)}
-                  placeholder='{"$and": [{"department": "hr"}, {"year": {"$gte": 2024}}]}'
-                  className="min-h-[92px] rounded-xl font-mono text-xs"
+                  options={[
+                    { value: "0", label: "0 (Selected only)" },
+                    { value: "1", label: "+/- 1 chunk" },
+                    { value: "2", label: "+/- 2 chunks" },
+                  ]}
                 />
-                <p className="text-[11px] text-muted-foreground">
-                  Supports <code className="font-mono">$eq</code>,{" "}
-                  <code className="font-mono">$ne</code>, <code className="font-mono">$in</code>,{" "}
-                  <code className="font-mono">$nin</code>, <code className="font-mono">$gte</code>,{" "}
-                  <code className="font-mono">$lte</code>,{" "}
-                  <code className="font-mono">$contains</code>, <code className="font-mono">$and</code>
-                  , and <code className="font-mono">$or</code> (max depth 4, 25 predicates).
-                </p>
               </div>
-            ) : (
-              defaultFilterPairs.length > 0 && (
-                <div className="space-y-2">
-                  {defaultFilterPairs.map((pair, idx) => (
-                    <div key={idx} className="grid grid-cols-1 sm:grid-cols-[1fr_170px_1fr_auto] gap-2 items-center">
-                      <Input
-                        value={pair.key}
-                        disabled={!canEdit}
-                        aria-label={`Default filter key ${idx + 1}`}
-                        onChange={(e) =>
-                          onDefaultFilterPairsChange((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, key: e.target.value } : item
-                            )
-                          )
-                        }
-                        placeholder="Metadata field (e.g. department)"
-                        className="rounded-xl h-8 text-xs"
-                      />
-                      <SelectField
-                        size="sm"
-                        value={pair.op}
-                        disabled={!canEdit}
-                        aria-label={`Default filter operator ${idx + 1}`}
-                        onValueChange={(val) =>
-                          onDefaultFilterPairsChange((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, op: val as MetadataFilterOperator } : item
-                            )
-                          )
-                        }
-                        options={FILTER_OPERATOR_OPTIONS}
-                      />
-                      <Input
-                        value={pair.value}
-                        disabled={!canEdit}
-                        aria-label={`Default filter value ${idx + 1}`}
-                        onChange={(e) =>
-                          onDefaultFilterPairsChange((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, value: e.target.value } : item
-                            )
-                          )
-                        }
-                        placeholder={
-                          pair.op === "$in" || pair.op === "$nin"
-                            ? "Comma-separated values"
-                            : "Value or YYYY-MM-DD"
-                        }
-                        className="rounded-xl h-8 text-xs"
-                      />
-                      {canEdit && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Remove metadata filter pair ${idx + 1}`}
-                          onClick={() =>
-                            onDefaultFilterPairsChange((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-muted-foreground hover:text-destructive cursor-pointer shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )
+              <div className="space-y-1">
+                <Label htmlFor="kb-mmr-lambda" className="text-[11px] text-muted-foreground">
+                  MMR Lambda (0-1)
+                </Label>
+                <Input
+                  id="kb-mmr-lambda"
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  max={1}
+                  value={mmrLambda}
+                  onChange={(e) => onMmrLambdaChange(Number(e.target.value))}
+                  disabled={!canEdit || !mmrEnabled}
+                  className="tabular-nums"
+                />
+              </div>
+            </div>
+          </PropertyList>
+        </SectionRow>
+
+        <SectionRow
+          title="Default Metadata Filter DSL"
+          description="Merged automatically into every KB search in Playground and /v1 API requests."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedControlField
+              ariaLabel="Metadata filter editor mode"
+              size="sm"
+              value={defaultFilterMode}
+              onValueChange={handleFilterModeSwitch}
+              options={FILTER_MODE_OPTIONS}
+            />
+            {canEdit && defaultFilterMode === "builder" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  onDefaultFilterPairsChange((prev) => [
+                    ...prev,
+                    { key: "", op: "$eq", value: "" },
+                  ])
+                }
+                className="cursor-pointer"
+              >
+                <Plus aria-hidden="true" />
+                Add Rule
+              </Button>
             )}
           </div>
-        </div>
 
-        <div className="space-y-3 pt-2 border-t border-border/60">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            LLM &amp; Generation Defaults
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {defaultFilterMode === "json" ? (
             <div className="space-y-1.5">
-              <Label htmlFor="kb-default-llm" className="text-[11px] text-muted-foreground">
+              <Textarea
+                aria-label="Default metadata filter JSON DSL"
+                value={defaultFilterJson}
+                disabled={!canEdit}
+                onChange={(e) => onDefaultFilterJsonChange(e.target.value)}
+                placeholder='{"$and": [{"department": "hr"}, {"year": {"$gte": 2024}}]}'
+                className="min-h-[96px] font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Supports <code className="font-mono">$eq</code>,{" "}
+                <code className="font-mono">$ne</code>, <code className="font-mono">$in</code>,{" "}
+                <code className="font-mono">$nin</code>, <code className="font-mono">$gte</code>,{" "}
+                <code className="font-mono">$lte</code>,{" "}
+                <code className="font-mono">$contains</code>, <code className="font-mono">$and</code>
+                , and <code className="font-mono">$or</code> (max depth 4, 25 predicates).
+              </p>
+            </div>
+          ) : defaultFilterPairs.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
+              No default metadata rules configured. Add a rule or switch to JSON DSL for nested
+              boolean predicates.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {defaultFilterPairs.map((pair, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_170px_1fr_auto]"
+                >
+                  <Input
+                    value={pair.key}
+                    disabled={!canEdit}
+                    aria-label={`Default filter key ${idx + 1}`}
+                    onChange={(e) =>
+                      onDefaultFilterPairsChange((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, key: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder="Metadata field (e.g. department)"
+                  />
+                  <SelectField
+                    size="sm"
+                    value={pair.op}
+                    disabled={!canEdit}
+                    aria-label={`Default filter operator ${idx + 1}`}
+                    onValueChange={(val) =>
+                      onDefaultFilterPairsChange((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, op: val as MetadataFilterOperator } : item
+                        )
+                      )
+                    }
+                    options={FILTER_OPERATOR_OPTIONS}
+                  />
+                  <Input
+                    value={pair.value}
+                    disabled={!canEdit}
+                    aria-label={`Default filter value ${idx + 1}`}
+                    onChange={(e) =>
+                      onDefaultFilterPairsChange((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, value: e.target.value } : item
+                        )
+                      )
+                    }
+                    placeholder={
+                      pair.op === "$in" || pair.op === "$nin"
+                        ? "Comma-separated values"
+                        : "Value or YYYY-MM-DD"
+                    }
+                  />
+                  {canEdit && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove metadata filter pair ${idx + 1}`}
+                      onClick={() =>
+                        onDefaultFilterPairsChange((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="shrink-0 cursor-pointer text-muted-foreground hover:text-destructive"
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionRow>
+
+        <SectionRow
+          title="LLM & Generation Defaults"
+          description="Select primary and automatic failover LLM connections, sampling parameters, and multi-turn conversation memory."
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="kb-default-llm" className="text-xs font-medium text-foreground">
                 Default LLM Connection
               </Label>
               <SelectField
@@ -702,8 +711,8 @@ export function KbRetrievalLlmTab({
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="kb-fallback-llm" className="text-[11px] text-muted-foreground">
-                Fallback LLM Connection (Automatic Failover on 429/5xx/Timeout)
+              <Label htmlFor="kb-fallback-llm" className="text-xs font-medium text-foreground">
+                Fallback LLM (Auto-failover on 429/5xx)
               </Label>
               <SelectField
                 id="kb-fallback-llm"
@@ -716,10 +725,10 @@ export function KbRetrievalLlmTab({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="space-y-1">
-              <Label htmlFor="kb-temp" className="text-[11px] text-muted-foreground">
-                Temperature (0 to 2)
+              <Label htmlFor="kb-temp" className="text-xs font-medium text-foreground">
+                Temperature (0-2)
               </Label>
               <Input
                 id="kb-temp"
@@ -730,11 +739,11 @@ export function KbRetrievalLlmTab({
                 value={temperature}
                 onChange={(e) => onTemperatureChange(Number(e.target.value))}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-max-tokens" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-max-tokens" className="text-xs font-medium text-foreground">
                 Max Output Tokens
               </Label>
               <Input
@@ -751,11 +760,11 @@ export function KbRetrievalLlmTab({
                   );
                 }}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-top-p" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-top-p" className="text-xs font-medium text-foreground">
                 Top-P
               </Label>
               <Input
@@ -767,11 +776,11 @@ export function KbRetrievalLlmTab({
                 value={topP}
                 onChange={(e) => onTopPChange(Number(e.target.value))}
                 disabled={!canEdit}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="kb-memory-turns" className="text-[11px] text-muted-foreground">
+              <Label htmlFor="kb-memory-turns" className="text-xs font-medium text-foreground">
                 Memory Max Turns
               </Label>
               <Input
@@ -782,34 +791,38 @@ export function KbRetrievalLlmTab({
                 value={memoryMaxTurns}
                 onChange={(e) => onMemoryMaxTurnsChange(Number(e.target.value) || 0)}
                 disabled={!canEdit || !memoryEnabled}
-                className="rounded-xl h-8 text-xs"
+                className="tabular-nums"
               />
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
-            <Switch
-              checked={memoryEnabled}
-              onCheckedChange={onMemoryEnabledChange}
-              disabled={!canEdit}
-              size="sm"
+          <PropertyList>
+            <PropertyRow
+              label="Multi-Turn Conversation Memory"
+              description="Include recent conversation turns scoped strictly to (workspace, KB, session)."
+              control={
+                <Switch
+                  aria-label="Enable multi-turn conversation memory"
+                  checked={memoryEnabled}
+                  onCheckedChange={onMemoryEnabledChange}
+                  disabled={!canEdit}
+                  size="sm"
+                />
+              }
             />
-            <span>
-              Include multi-turn conversation memory scoped strictly to (workspace, KB, session)
-            </span>
-          </label>
-        </div>
-      </CardContent>
+          </PropertyList>
+        </SectionRow>
+      </SectionGroup>
 
-      <CardFooter className="border-t border-border/60 py-3.5 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
         <div className="text-xs">
           {settingsFeedback ? (
             <span
               role="status"
               className={
                 settingsFeedback.type === "success"
-                  ? "text-green font-medium"
-                  : "text-destructive font-medium"
+                  ? "font-medium text-green"
+                  : "font-medium text-destructive"
               }
             >
               {settingsFeedback.message}
@@ -826,17 +839,17 @@ export function KbRetrievalLlmTab({
             size="sm"
             disabled={savingSettings}
             onClick={() => void onSaveSettings()}
-            className="rounded-xl h-9 px-4 cursor-pointer"
+            className="cursor-pointer"
           >
             {savingSettings ? (
-              <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="animate-spin" aria-hidden="true" />
             ) : (
-              <Save className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <Save aria-hidden="true" />
             )}
             Save Retrieval &amp; LLM Settings
           </Button>
         )}
-      </CardFooter>
-    </Card>
+      </div>
+    </div>
   );
 }

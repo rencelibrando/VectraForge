@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import { PropertyList, PropertyRow, StatusBanner } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -179,38 +179,38 @@ function SaveToEvalDialogBody({
   };
 
   return (
-    <DialogContent className="sm:max-w-lg rounded-2xl border-border bg-card">
-      <form onSubmit={handleSubmit} className="flex flex-col min-h-0 gap-4">
-        <DialogHeader>
-          <DialogTitle>Save Turn to Eval Dataset</DialogTitle>
-          <DialogDescription className="text-xs">
-            Promote this Playground interaction into a golden regression case for{" "}
-            {kbName || "this Knowledge Base"}.
-          </DialogDescription>
-        </DialogHeader>
+    <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+      <DialogHeader className="border-b border-border px-5 py-4">
+        <DialogTitle>Save Turn to Eval Dataset</DialogTitle>
+        <DialogDescription>
+          Promote this Playground interaction into a golden regression case for{" "}
+          {kbName || "this Knowledge Base"}.
+        </DialogDescription>
+      </DialogHeader>
 
-        <DialogBody className="space-y-3.5">
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DialogBody className="space-y-3.5 px-5 py-4">
           {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
           {savedSuccess && (
             <StatusBanner variant="success">Saved to evaluation dataset.</StatusBanner>
           )}
 
           {loadingDatasets ? (
-            <div className="py-4 flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading datasets...
+            <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+              Loading datasets…
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <Label className="text-xs font-medium">Target Dataset</Label>
                 {datasets.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setCreateNewMode((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline cursor-pointer"
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-primary hover:underline"
                   >
-                    <Plus className="w-3 h-3" aria-hidden="true" />
+                    <Plus className="size-3" aria-hidden="true" />
                     {createNewMode ? "Use existing dataset" : "New dataset"}
                   </button>
                 )}
@@ -221,11 +221,11 @@ function SaveToEvalDialogBody({
                   value={newDatasetName}
                   onChange={(e) => setNewDatasetName(e.target.value)}
                   placeholder="e.g. Playground Regression Set"
-                  className="h-9 text-xs rounded-xl"
                 />
               ) : (
                 <SelectField
                   ariaLabel="Target evaluation dataset"
+                  size="sm"
                   value={selectedDatasetId}
                   onValueChange={setSelectedDatasetId}
                   options={datasets.map((d) => ({
@@ -247,7 +247,7 @@ function SaveToEvalDialogBody({
               rows={2}
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              className="text-xs rounded-xl"
+              className="text-xs"
             />
           </div>
 
@@ -260,11 +260,11 @@ function SaveToEvalDialogBody({
               rows={3}
               value={expectedAnswer}
               onChange={(e) => setExpectedAnswer(e.target.value)}
-              className="text-xs rounded-xl"
+              className="text-xs"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="save-eval-pages" className="text-xs font-medium">
                 Expected Pages
@@ -274,7 +274,6 @@ function SaveToEvalDialogBody({
                 value={expectedPagesText}
                 onChange={(e) => setExpectedPagesText(e.target.value)}
                 placeholder="e.g. 1, 4"
-                className="h-9 text-xs rounded-xl"
               />
             </div>
             <div className="space-y-1.5">
@@ -285,41 +284,36 @@ function SaveToEvalDialogBody({
                 id="save-eval-tags"
                 value={tagsText}
                 onChange={(e) => setTagsText(e.target.value)}
-                className="h-9 text-xs rounded-xl"
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-border bg-muted/20 px-3 py-2 text-xs">
-            <span className="text-muted-foreground">
-              Captured {draft.expected_document_ids.length} cited source doc(s)
-            </span>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <span>Expect Abstention</span>
-              <Switch
-                size="sm"
-                checked={expectAbstention}
-                onCheckedChange={setExpectAbstention}
-              />
-            </label>
-          </div>
+          <PropertyList>
+            <PropertyRow
+              label="Expect Abstention"
+              description={`Captured ${draft.expected_document_ids.length} cited source document(s).`}
+              control={
+                <Switch
+                  aria-label="Expect abstention"
+                  size="sm"
+                  checked={expectAbstention}
+                  onCheckedChange={setExpectAbstention}
+                />
+              }
+            />
+          </PropertyList>
         </DialogBody>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            className="rounded-xl h-9 text-xs cursor-pointer"
-          >
+        <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+          <Button type="button" variant="outline" onClick={onClose} className="cursor-pointer">
             Cancel
           </Button>
           <Button
             type="submit"
             disabled={saving || loadingDatasets || savedSuccess}
-            className="rounded-xl h-9 text-xs cursor-pointer"
+            className="cursor-pointer"
           >
-            {saving && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />}
+            {saving && <Loader2 className="animate-spin" aria-hidden="true" />}
             Save Case
           </Button>
         </DialogFooter>

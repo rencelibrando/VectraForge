@@ -4,6 +4,15 @@ import React from "react";
 import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
 import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -32,8 +41,8 @@ const DocumentPreview = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="h-full flex items-center justify-center text-xs text-muted-foreground gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+      <div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         Loading document preview…
       </div>
     ),
@@ -48,8 +57,8 @@ const EmbeddingModelPicker = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-8 flex items-center justify-center text-xs text-muted-foreground gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         Loading embedding catalog…
       </div>
     ),
@@ -155,16 +164,16 @@ export function KbStudioDialogs({
   return (
     <>
       <Dialog open={Boolean(previewDoc)} onOpenChange={(open) => !open && onClosePreview()}>
-        <DialogContent className="sm:max-w-4xl h-[82vh] p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-3 border-b border-border/60">
+        <DialogContent className="flex h-[82vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
+          <DialogHeader className="border-b border-border px-5 py-3.5">
             <DialogTitle className="truncate pr-8">
               {previewDoc?.filename || "Document Preview"}
             </DialogTitle>
-            <DialogDescription className="text-xs">
+            <DialogDescription>
               Authorized private preview via short-lived 60s HMAC token / Bearer session.
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="p-4 flex-1 min-h-0">
+          <DialogBody className="min-h-0 flex-1 p-4">
             {previewDoc && (
               <DocumentPreview
                 document={previewDoc}
@@ -177,49 +186,42 @@ export function KbStudioDialogs({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={Boolean(deletingDoc)} onOpenChange={(open) => !open && onCloseDeleteDoc()}>
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle>Delete Document</DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+      <AlertDialog open={Boolean(deletingDoc)} onOpenChange={(open) => !open && onCloseDeleteDoc()}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Document</AlertDialogTitle>
+            <AlertDialogDescription>
               Permanently remove <strong>{deletingDoc?.filename}</strong>, its private storage blob,
               and all {deletingDoc?.chunk_count ?? 0} indexed chunks?
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onCloseDeleteDoc}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingDocBusy}>Cancel</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
               disabled={deletingDocBusy}
               onClick={() => void onConfirmDeleteDoc()}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              {deletingDocBusy && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+              {deletingDocBusy && <Loader2 className="animate-spin" aria-hidden="true" />}
               Delete Document
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog open={isReindexOpen} onOpenChange={onReindexOpenChange}>
-        <DialogContent className="sm:max-w-2xl p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Switch Embedding Model &amp; Zero-Downtime Re-Index</DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+            <DialogDescription>
               Builds index version v{kb.active_index_version + 1} in the background while live
               queries continue serving from v{kb.active_index_version}.
             </DialogDescription>
           </DialogHeader>
 
-          <DialogBody className="p-5 space-y-4">
+          <DialogBody className="space-y-4 px-5 py-4">
             <EmbeddingModelPicker
               models={embeddingModels}
               loading={loadingModels}
@@ -235,7 +237,7 @@ export function KbStudioDialogs({
               }
             />
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
                 <Label htmlFor="reindex-strategy" className="text-xs font-medium">
                   Strategy
@@ -259,7 +261,7 @@ export function KbStudioDialogs({
                   max={4000}
                   value={reindexChunkSize}
                   onChange={(e) => onReindexChunkSizeChange(Number(e.target.value) || 100)}
-                  className="rounded-xl h-9 text-xs"
+                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1.5">
@@ -275,7 +277,7 @@ export function KbStudioDialogs({
                   onChange={(e) =>
                     onReindexChunkOverlapChange(Math.max(0, Number(e.target.value) || 0))
                   }
-                  className="rounded-xl h-9 text-xs"
+                  className="tabular-nums"
                 />
               </div>
             </div>
@@ -296,12 +298,12 @@ export function KbStudioDialogs({
             {reindexError && <StatusBanner variant="error">{reindexError}</StatusBanner>}
           </DialogBody>
 
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
             <Button
               type="button"
               variant="outline"
               onClick={() => onReindexOpenChange(false)}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
               Cancel
             </Button>
@@ -309,9 +311,9 @@ export function KbStudioDialogs({
               type="button"
               disabled={reindexingBusy}
               onClick={() => void onConfirmReindex()}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              {reindexingBusy && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+              {reindexingBusy && <Loader2 className="animate-spin" aria-hidden="true" />}
               Start Zero-Downtime Re-Index
             </Button>
           </DialogFooter>
@@ -319,15 +321,15 @@ export function KbStudioDialogs({
       </Dialog>
 
       <Dialog open={isDeleteKbOpen} onOpenChange={onDeleteKbOpenChange}>
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Delete Knowledge Base</DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+            <DialogDescription>
               This permanently removes <strong>{kb.name}</strong>, all {documentCount} private
               storage files, and all vector chunks. Type the KB name to confirm.
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="p-5">
+          <DialogBody className="px-5 py-4">
             <div className="space-y-1.5">
               <Label htmlFor="delete-kb-confirm-name" className="text-xs font-medium">
                 Knowledge base name
@@ -337,16 +339,15 @@ export function KbStudioDialogs({
                 value={deleteKbConfirm}
                 onChange={(e) => onDeleteKbConfirmChange(e.target.value)}
                 placeholder={kb.name}
-                className="rounded-xl h-9 text-xs"
               />
             </div>
           </DialogBody>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
             <Button
               type="button"
               variant="outline"
               onClick={() => onDeleteKbOpenChange(false)}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
               Cancel
             </Button>
@@ -355,9 +356,9 @@ export function KbStudioDialogs({
               variant="destructive"
               disabled={deletingKb || deleteKbConfirm !== kb.name}
               onClick={() => void onConfirmDeleteKb()}
-              className="rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              {deletingKb && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" aria-hidden="true" />}
+              {deletingKb && <Loader2 className="animate-spin" aria-hidden="true" />}
               Delete Knowledge Base
             </Button>
           </DialogFooter>

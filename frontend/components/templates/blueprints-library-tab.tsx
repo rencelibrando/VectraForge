@@ -2,9 +2,19 @@
 
 import React, { useState } from "react";
 import { Check, Layers, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { DataTableShell, FilterToolbar } from "@/components/layout/page-shell";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogBody,
@@ -109,7 +119,7 @@ export function BlueprintsLibraryTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <FilterToolbar>
         <p className="text-xs text-muted-foreground">
           Capture proven retrieval, prompt, generation, and guardrail configurations as reusable
           templates and roll them out across multiple Knowledge Bases.
@@ -121,123 +131,146 @@ export function BlueprintsLibraryTab({
               setSourceKbId(knowledgeBases[0]?.id || "custom");
               setCreateOpen(true);
             }}
-            className="rounded-xl shrink-0 cursor-pointer"
+            className="shrink-0 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+            <Plus aria-hidden="true" />
             New Blueprint
           </Button>
         )}
-      </div>
+      </FilterToolbar>
 
-      {loading && blueprints.length === 0 ? (
-        <Card className="border-border bg-card">
-          <CardContent className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-            Loading pipeline blueprints...
-          </CardContent>
-        </Card>
-      ) : blueprints.length === 0 ? (
-        <Card className="border-border bg-card">
-          <CardContent className="py-16 text-center px-4">
-            <Layers className="w-8 h-8 text-muted-foreground mx-auto mb-2" aria-hidden="true" />
+      <DataTableShell
+        loading={loading && blueprints.length === 0}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading pipeline blueprints…
+          </div>
+        }
+        empty={!loading && blueprints.length === 0}
+        emptyState={
+          <div className="mx-auto flex max-w-md flex-col items-center gap-1.5">
+            <Layers className="size-6 text-muted-foreground" aria-hidden="true" />
             <p className="text-sm font-medium text-foreground">No pipeline blueprints yet</p>
-            <p className="text-xs text-muted-foreground mt-1">
+            <p className="text-xs text-muted-foreground">
               Clone settings from any tuned Knowledge Base to standardize RAG quality across teams.
             </p>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {blueprints.map((bp) => {
-            const cfg = bp.config || {};
-            const chunkStrat =
-              typeof cfg.chunking_strategy === "string" ? cfg.chunking_strategy : null;
-            const retCfg =
-              cfg.retrieval_config && typeof cfg.retrieval_config === "object"
-                ? (cfg.retrieval_config as Record<string, unknown>)
-                : null;
-            return (
-              <Card key={bp.id} className="border-border bg-card flex flex-col justify-between">
-                <CardHeader className="pb-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <CardTitle className="text-base truncate">{bp.name}</CardTitle>
-                      <CardDescription className="line-clamp-2 mt-1">
-                        {bp.description || "Reusable workspace pipeline recipe."}
-                      </CardDescription>
-                    </div>
-                    <Badge
-                      variant="outline"
-                      className="text-[10px] shrink-0 bg-gold-soft text-primary border-primary/25"
-                    >
+          </div>
+        }
+      >
+        <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Blueprint
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Category
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Source &amp; Profile
+              </th>
+              {canEdit && (
+                <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                  Actions
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {blueprints.map((bp) => {
+              const cfg = bp.config || {};
+              const chunkStrat =
+                typeof cfg.chunking_strategy === "string" ? cfg.chunking_strategy : null;
+              const retCfg =
+                cfg.retrieval_config && typeof cfg.retrieval_config === "object"
+                  ? (cfg.retrieval_config as Record<string, unknown>)
+                  : null;
+              return (
+                <tr key={bp.id} className="transition-colors hover:bg-muted/40">
+                  <td className="max-w-sm px-4 py-3 align-middle">
+                    <p className="truncate text-[13px] font-semibold text-foreground">{bp.name}</p>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+                      {bp.description || "Reusable workspace pipeline recipe."}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
+                    <Badge variant="secondary">
                       {BLUEPRINT_CATEGORY_LABELS[bp.category] || bp.category}
                     </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3 pt-0">
-                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    {bp.source_kb_name && (
-                      <Badge variant="outline" className="text-[10px]">
-                        From: {bp.source_kb_name}
-                      </Badge>
-                    )}
-                    {chunkStrat && (
-                      <Badge variant="outline" className="text-[10px]">
-                        Chunk: {chunkStrat}
-                      </Badge>
-                    )}
-                    {retCfg && typeof retCfg.top_k === "number" && (
-                      <Badge variant="outline" className="text-[10px]">
-                        Top-K: {retCfg.top_k}
-                      </Badge>
-                    )}
-                  </div>
-
-                  {canEdit && (
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/70">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy || knowledgeBases.length === 0}
-                        onClick={() => {
-                          setApplyTarget(bp);
-                          setSelectedKbIds(new Set());
-                          setApplyChunking(false);
-                        }}
-                        className="h-8 text-xs rounded-lg flex-1 cursor-pointer"
-                      >
-                        <Play className="w-3 h-3 mr-1.5" aria-hidden="true" />
-                        Apply to KBs
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => setDeleteTarget(bp)}
-                        aria-label={`Delete blueprint ${bp.name}`}
-                        className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </Button>
+                  </td>
+                  <td className="px-4 py-3 align-middle">
+                    <div className="flex flex-wrap gap-1.5">
+                      {bp.source_kb_name && (
+                        <Badge variant="outline" className="text-[10px]">
+                          From: {bp.source_kb_name}
+                        </Badge>
+                      )}
+                      {chunkStrat && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          Chunk: {chunkStrat}
+                        </Badge>
+                      )}
+                      {retCfg && typeof retCfg.top_k === "number" && (
+                        <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
+                          Top-K: {retCfg.top_k}
+                        </Badge>
+                      )}
+                      {!bp.source_kb_name && !chunkStrat && !retCfg && (
+                        <span className="text-muted-foreground">Custom recipe</span>
+                      )}
                     </div>
+                  </td>
+                  {canEdit && (
+                    <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy || knowledgeBases.length === 0}
+                          onClick={() => {
+                            setApplyTarget(bp);
+                            setSelectedKbIds(new Set());
+                            setApplyChunking(false);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <Play aria-hidden="true" />
+                          Apply to KBs
+                        </Button>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => setDeleteTarget(bp)}
+                          aria-label={`Delete blueprint ${bp.name}`}
+                          className="cursor-pointer text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </td>
                   )}
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </DataTableShell>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Create Pipeline Blueprint</DialogTitle>
             <DialogDescription>
               Clone configuration from an existing Knowledge Base or define a custom prompt starter.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateSubmit}>
-            <DialogBody className="space-y-3">
+          <form
+            onSubmit={handleCreateSubmit}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            <DialogBody className="space-y-3.5 px-5 py-4">
               <div className="space-y-1.5">
                 <Label htmlFor="bp-name" className="text-xs font-medium">
                   Blueprint Name
@@ -247,17 +280,17 @@ export function BlueprintsLibraryTab({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Strict Legal Citation RAG"
-                  className="rounded-xl"
                   required
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="bp-category" className="text-xs font-medium">
                     Category
                   </Label>
                   <SelectField
                     id="bp-category"
+                    size="sm"
                     value={category}
                     onValueChange={(v) => setCategory(v as BlueprintCategory)}
                     options={CATEGORY_OPTIONS}
@@ -269,6 +302,7 @@ export function BlueprintsLibraryTab({
                   </Label>
                   <SelectField
                     id="bp-source"
+                    size="sm"
                     value={sourceKbId}
                     onValueChange={setSourceKbId}
                     options={[
@@ -287,7 +321,6 @@ export function BlueprintsLibraryTab({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="When and how teams should use this blueprint"
-                  className="rounded-xl"
                 />
               </div>
               {sourceKbId === "custom" && (
@@ -300,18 +333,29 @@ export function BlueprintsLibraryTab({
                     rows={4}
                     value={customPrompt}
                     onChange={(e) => setCustomPrompt(e.target.value)}
-                    placeholder="Answer strictly using the provided citations..."
-                    className="rounded-xl"
+                    placeholder="Answer strictly using the provided citations…"
+                    className="text-xs"
                   />
                 </div>
               )}
             </DialogBody>
-            <DialogFooter>
-              <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(false)}>
+            <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCreateOpen(false)}
+                className="cursor-pointer"
+              >
                 Cancel
               </Button>
-              <Button type="submit" size="sm" disabled={busy || !name.trim()}>
-                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />}
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy || !name.trim()}
+                className="cursor-pointer"
+              >
+                {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
                 Save Blueprint
               </Button>
             </DialogFooter>
@@ -320,16 +364,16 @@ export function BlueprintsLibraryTab({
       </Dialog>
 
       <Dialog open={applyTarget !== null} onOpenChange={(open) => !open && setApplyTarget(null)}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>Apply Blueprint: {applyTarget?.name}</DialogTitle>
             <DialogDescription>
               Select one or more Knowledge Bases. Each KB automatically saves a config version
               snapshot before applying changes so you can roll back at any time.
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-3">
-            <div className="max-h-56 overflow-y-auto space-y-1.5 rounded-xl border border-border p-2">
+          <DialogBody className="space-y-3.5 px-5 py-4">
+            <div className="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
               {knowledgeBases.map((kb) => {
                 const checked = selectedKbIds.has(kb.id);
                 return (
@@ -338,34 +382,41 @@ export function BlueprintsLibraryTab({
                     type="button"
                     aria-pressed={checked}
                     onClick={() => toggleKb(kb.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                    className={`flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-left text-xs transition-colors ${
                       checked
-                        ? "bg-gold-soft/70 text-foreground border border-primary/30"
-                        : "hover:bg-accent/40 text-foreground border border-transparent"
+                        ? "bg-muted/60 font-medium text-foreground"
+                        : "text-foreground hover:bg-muted/35"
                     }`}
                   >
-                    <span className="font-medium truncate">{kb.name}</span>
-                    {checked && <Check className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />}
+                    <span className="truncate">{kb.name}</span>
+                    {checked && (
+                      <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            <label className="flex items-start gap-2.5 text-xs text-muted-foreground cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="flex items-start gap-2.5 text-xs text-muted-foreground">
+              <Checkbox
+                id="apply-bp-chunking"
                 checked={applyChunking}
-                onChange={(e) => setApplyChunking(e.target.checked)}
-                className="mt-0.5 rounded border-border"
+                onCheckedChange={setApplyChunking}
+                className="mt-0.5"
               />
-              <span>
+              <Label htmlFor="apply-bp-chunking" className="cursor-pointer text-xs font-normal">
                 Also overwrite chunking settings (chunk size, overlap, strategy). Changing chunking
                 settings requires a KB re-index to take effect on existing documents.
-              </span>
-            </label>
+              </Label>
+            </div>
           </DialogBody>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setApplyTarget(null)}>
+          <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setApplyTarget(null)}
+              className="cursor-pointer"
+            >
               Cancel
             </Button>
             <Button
@@ -376,27 +427,29 @@ export function BlueprintsLibraryTab({
                 const ok = await onApply(applyTarget, Array.from(selectedKbIds), applyChunking);
                 if (ok) setApplyTarget(null);
               }}
+              className="cursor-pointer"
             >
-              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" aria-hidden="true" />}
+              {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
               Apply to {selectedKbIds.size} KB{selectedKbIds.size === 1 ? "" : "s"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete Blueprint &ldquo;{deleteTarget?.name}&rdquo;?</DialogTitle>
-            <DialogDescription>
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Blueprint &ldquo;{deleteTarget?.name}&rdquo;?</AlertDialogTitle>
+            <AlertDialogDescription>
               This removes the saved blueprint from this workspace. Existing Knowledge Bases and
               their recorded version snapshots are preserved.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
               size="sm"
@@ -406,12 +459,13 @@ export function BlueprintsLibraryTab({
                 await onDelete(deleteTarget);
                 setDeleteTarget(null);
               }}
+              className="cursor-pointer"
             >
               Delete Blueprint
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

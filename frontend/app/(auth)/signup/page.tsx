@@ -4,26 +4,25 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Mail,
-  Lock,
+  AlertCircle,
   ArrowRight,
-  User,
   Building2,
+  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
-  AlertCircle,
-  CheckCircle2,
+  Lock,
+  Mail,
   ShieldCheck,
+  User,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { PasswordChecklist } from "@/components/auth/password-checklist";
 import { useAuth } from "@/context/auth-context";
 import { validatePassword } from "@/lib/password-policy";
-
-const INPUT_CLASS =
-  "pl-10 h-11 bg-background border-border focus-visible:ring-primary/30 focus-visible:border-primary rounded-xl text-sm";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -41,7 +40,6 @@ export default function SignupPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Redirect if already authenticated
   useEffect(() => {
     if (isAuthenticated && !isAuthLoading) {
       router.replace("/dashboard");
@@ -49,7 +47,8 @@ export default function SignupPage() {
   }, [isAuthenticated, isAuthLoading, router]);
 
   const isConfirmTyped = confirmPassword.length > 0;
-  const isPasswordMatch = isConfirmTyped && password.length > 0 && password === confirmPassword;
+  const isPasswordMatch =
+    isConfirmTyped && password.length > 0 && password === confirmPassword;
   const isPasswordMismatch = isConfirmTyped && password !== confirmPassword;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -91,7 +90,9 @@ export default function SignupPage() {
       });
 
       if (!res.success) {
-        setErrorMsg(res.error || "Failed to create account. Please try again.");
+        setErrorMsg(
+          res.error || "Failed to create account. Please try again."
+        );
         setIsLoading(false);
         return;
       }
@@ -102,45 +103,53 @@ export default function SignupPage() {
         router.push(`/verify-email?email=${encodeURIComponent(cleanEmail)}`);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to create account. Please try again.");
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Failed to create account. Please try again."
+      );
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="w-full max-w-xl mx-auto space-y-6 animate-fade-in py-2">
-      <div className="space-y-2 text-left">
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+    <div className="mx-auto w-full max-w-md space-y-6 py-2">
+      <div className="space-y-1.5 text-left">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">
             Create your account
           </h1>
-          <span className="text-[10px] font-semibold bg-primary/10 text-primary px-2 py-0.5 rounded-full flex items-center gap-1">
-            <ShieldCheck className="w-3 h-3" />
+          <Badge variant="secondary" className="gap-1">
+            <ShieldCheck className="size-3" aria-hidden="true" />
             Verified Portal
-          </span>
+          </Badge>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Join VectraForge to build managed Knowledge Bases, test RAG pipelines, and ship grounded AI APIs.
+        <p className="text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+          Join VectraForge to build managed Knowledge Bases, test RAG pipelines,
+          and ship grounded AI APIs.
         </p>
       </div>
 
-      {errorMsg && (
+      {errorMsg ? (
         <div
           role="alert"
-          className="flex items-start gap-3 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm animate-shake"
+          className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
         >
-          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="leading-snug">{errorMsg}</span>
         </div>
-      )}
+      ) : null}
 
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
         <div className="space-y-1.5">
-          <label htmlFor="username" className="text-xs font-medium text-foreground">
+          <Label htmlFor="username">
             Username <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <div className="relative">
-            <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <User
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               id="username"
               name="username"
@@ -150,17 +159,23 @@ export default function SignupPage() {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Alex Rivera"
-              className={INPUT_CLASS}
+              className="h-9 pl-9"
             />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="companyName" className="text-xs font-medium text-foreground">
-            Company / Workspace Name <span className="text-muted-foreground font-normal">(optional)</span>
-          </label>
+          <Label htmlFor="companyName">
+            Company / Workspace Name{" "}
+            <span className="font-normal text-muted-foreground">
+              (optional)
+            </span>
+          </Label>
           <div className="relative">
-            <Building2 className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Building2
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               id="companyName"
               name="companyName"
@@ -169,17 +184,20 @@ export default function SignupPage() {
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
               placeholder="Acme Corp"
-              className={INPUT_CLASS}
+              className="h-9 pl-9"
             />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="email" className="text-xs font-medium text-foreground">
+          <Label htmlFor="email">
             Email <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <div className="relative">
-            <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Mail
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               id="email"
               name="email"
@@ -189,17 +207,20 @@ export default function SignupPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className={INPUT_CLASS}
+              className="h-9 pl-9"
             />
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="password" className="text-xs font-medium text-foreground">
+          <Label htmlFor="password">
             Password <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <div className="relative">
-            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Lock
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               id="password"
               name="password"
@@ -213,22 +234,33 @@ export default function SignupPage() {
               }}
               onFocus={() => setIsPasswordFocused(true)}
               onBlur={(e) => {
-                if (!e.currentTarget.parentElement?.contains(e.relatedTarget as Node)) {
+                if (
+                  !e.currentTarget.parentElement?.contains(
+                    e.relatedTarget as Node
+                  )
+                ) {
                   setIsPasswordFocused(false);
                 }
               }}
               placeholder="Create a strong password"
-              aria-describedby={isPasswordFocused || password.length > 0 ? "password-requirements" : undefined}
-              className={`${INPUT_CLASS} pr-10`}
+              aria-describedby={
+                isPasswordFocused || password.length > 0
+                  ? "password-requirements"
+                  : undefined
+              }
+              className="h-9 pr-9 pl-9"
             />
             <button
               type="button"
-              tabIndex={-1}
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
               aria-label={showPassword ? "Hide password" : "Show password"}
             >
-              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {showPassword ? (
+                <EyeOff className="size-4" aria-hidden="true" />
+              ) : (
+                <Eye className="size-4" aria-hidden="true" />
+              )}
             </button>
           </div>
           <PasswordChecklist
@@ -239,25 +271,28 @@ export default function SignupPage() {
         </div>
 
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor="confirmPassword" className="text-xs font-medium text-foreground">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="confirmPassword">
               Confirm Password <span className="text-destructive">*</span>
-            </label>
-            {isPasswordMatch && (
-              <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1 animate-fade-in">
-                <CheckCircle2 className="w-3 h-3" />
+            </Label>
+            {isPasswordMatch ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-green">
+                <CheckCircle2 className="size-3" aria-hidden="true" />
                 Passwords match
               </span>
-            )}
-            {isPasswordMismatch && (
-              <span className="text-[11px] text-destructive font-medium flex items-center gap-1 animate-fade-in">
-                <AlertCircle className="w-3 h-3" />
+            ) : null}
+            {isPasswordMismatch ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-destructive">
+                <AlertCircle className="size-3" aria-hidden="true" />
                 Passwords do not match
               </span>
-            )}
+            ) : null}
           </div>
           <div className="relative">
-            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+            <Lock
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
             <Input
               id="confirmPassword"
               name="confirmPassword"
@@ -271,50 +306,59 @@ export default function SignupPage() {
               }}
               placeholder="Re-enter your password"
               aria-invalid={isPasswordMismatch}
-              className={`${INPUT_CLASS} pr-10 transition-colors ${
+              className={`h-9 pr-9 pl-9 ${
                 isPasswordMatch
-                  ? "border-emerald-500/60 focus-visible:ring-emerald-500/30 focus-visible:border-emerald-500"
+                  ? "border-green/60 focus-visible:border-green"
                   : isPasswordMismatch
-                    ? "border-destructive/60 focus-visible:ring-destructive/30 focus-visible:border-destructive"
-                    : "border-border focus-visible:ring-primary/30 focus-visible:border-primary"
+                    ? "border-destructive"
+                    : ""
               }`}
             />
             <button
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1"
-              aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded p-1 text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              aria-label={
+                showConfirmPassword
+                  ? "Hide confirm password"
+                  : "Show confirm password"
+              }
             >
-              {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {showConfirmPassword ? (
+                <EyeOff className="size-4" aria-hidden="true" />
+              ) : (
+                <Eye className="size-4" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
 
         <Button
           type="submit"
+          size="lg"
           disabled={isLoading || isPasswordMismatch}
-          className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground font-medium rounded-xl shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer mt-2"
+          className="mt-2 w-full"
         >
           {isLoading ? (
             <>
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-              Setting up your workspace...
+              <Loader2 className="animate-spin" aria-hidden="true" />
+              Setting up your workspace…
             </>
           ) : (
             <>
               Create Account
-              <ArrowRight className="w-4 h-4 ml-2" />
+              <ArrowRight aria-hidden="true" />
             </>
           )}
         </Button>
       </form>
 
-      <div className="text-center pt-2">
+      <div className="border-t border-border pt-4 text-center">
         <p className="text-xs text-muted-foreground">
           Already registered with VectraForge?{" "}
           <Link
             href="/login"
-            className="font-semibold text-primary hover:underline underline-offset-4"
+            className="rounded font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             Sign in
           </Link>

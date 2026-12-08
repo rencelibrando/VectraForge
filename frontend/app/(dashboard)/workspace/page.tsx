@@ -27,9 +27,7 @@ function WorkspaceContent() {
   const { activeWorkspace, activeRole, canAdmin } = useWorkspace();
 
   const rawTab = (searchParams.get("tab") || "workspace") as WorkspaceTabId;
-  const activeTab: WorkspaceTabId = WORKSPACE_TABS.has(rawTab)
-    ? rawTab
-    : "workspace";
+  const activeTab: WorkspaceTabId = WORKSPACE_TABS.has(rawTab) ? rawTab : "workspace";
 
   const handleTabChange = (nextTab: string) => {
     router.replace(`/workspace?tab=${encodeURIComponent(nextTab)}`, {
@@ -41,38 +39,34 @@ function WorkspaceContent() {
     <PageShell width="standard">
       <PageHeader
         title="Workspace"
-        description="Manage workspace identity, default AI behavior, and team access permissions."
+        description="Manage workspace identity, default AI behavior, team access permissions, and audit trails."
         badge={
           activeWorkspace ? (
-            <Badge variant="outline" className="text-xs font-normal">
-              Workspace: {activeWorkspace.name}
-              {activeRole ? ` (${activeRole})` : ""}
+            <Badge variant="outline" className="font-normal">
+              {activeWorkspace.name}
+              {activeRole ? ` · ${activeRole}` : ""}
             </Badge>
           ) : null
         }
       />
 
-      <Tabs
-        value={activeTab}
-        onValueChange={handleTabChange}
-        className="space-y-6"
-      >
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList aria-label="Workspace sections">
           <TabsTrigger value="workspace">
-            <Building2 className="w-4 h-4" aria-hidden="true" />
+            <Building2 aria-hidden="true" />
             Workspace
           </TabsTrigger>
           <TabsTrigger value="ai-defaults">
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
+            <Sparkles aria-hidden="true" />
             AI Defaults
           </TabsTrigger>
           <TabsTrigger value="team">
-            <Users className="w-4 h-4" aria-hidden="true" />
+            <Users aria-hidden="true" />
             Team &amp; Access
           </TabsTrigger>
           {canAdmin && (
             <TabsTrigger value="audit-logs">
-              <ScrollText className="w-4 h-4" aria-hidden="true" />
+              <ScrollText aria-hidden="true" />
               Audit Logs
             </TabsTrigger>
           )}
@@ -103,8 +97,8 @@ export default function WorkspacePage() {
     <Suspense
       fallback={
         <PageShell width="standard">
-          <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             Loading workspace settings…
           </div>
         </PageShell>

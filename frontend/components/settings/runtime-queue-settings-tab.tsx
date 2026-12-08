@@ -10,29 +10,28 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  Sliders,
 } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  MetricStrip,
+  MetricStripItem,
+  PropertyList,
+  PropertyRow,
+  SectionGroup,
+  SectionRow,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { RuntimeLogsPanel } from "@/components/settings/runtime-logs-panel";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
@@ -92,10 +91,6 @@ function clampInt(raw: string, min: number, max: number, fallback: number): numb
   return Math.max(min, Math.min(max, parsed));
 }
 
-/**
- * Platform-owner Runtime & Queue control tab for live device selection,
- * ingestion concurrency caps, GPU queue bounds, and audit logs.
- */
 export function RuntimeQueueSettingsTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -262,50 +257,44 @@ export function RuntimeQueueSettingsTab() {
 
   if (loading && !draft) {
     return (
-      <Card className="bg-card border border-border rounded-2xl">
-        <CardContent className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          Loading live Python runtime telemetry…
-        </CardContent>
-      </Card>
+      <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        Loading live Python runtime telemetry…
+      </div>
     );
   }
 
   if (!draft || !settings) {
     return (
-      <Card className="bg-card border border-border rounded-2xl">
-        <CardContent className="py-8 flex flex-col items-center gap-3 text-center">
-          <AlertTriangle className="w-6 h-6 text-destructive" aria-hidden="true" />
-          <p className="text-sm font-medium text-foreground">
-            {feedback?.message || "Platform runtime controls unavailable."}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void loadRuntimeSettings()}
-            className="rounded-xl cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-            Retry
-          </Button>
-        </CardContent>
-      </Card>
+      <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-card px-6 py-10 text-center">
+        <AlertTriangle className="size-5 text-destructive" aria-hidden="true" />
+        <p className="text-sm font-medium text-foreground">
+          {feedback?.message || "Platform runtime controls unavailable."}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void loadRuntimeSettings()}
+        >
+          <RefreshCw className="size-3.5" aria-hidden="true" />
+          Retry
+        </Button>
+      </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60 flex flex-row flex-wrap items-center justify-between gap-3">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <CardTitle className="flex items-center gap-2 text-base font-semibold">
-              <Activity className="w-4 h-4 text-primary" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-foreground">
               Live Python RAG Runtime Status
-            </CardTitle>
-            <CardDescription className="text-xs mt-1">
+            </h2>
+            <p className="text-xs text-muted-foreground">
               Changes persist to PostgreSQL and hot-apply immediately without service restarts.
-            </CardDescription>
+            </p>
           </div>
           <Button
             type="button"
@@ -313,228 +302,201 @@ export function RuntimeQueueSettingsTab() {
             size="sm"
             onClick={() => void loadRuntimeSettings()}
             disabled={loading}
-            className="rounded-xl h-8 text-xs cursor-pointer"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`}
+              className={`size-3.5 ${loading ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
             Refresh Status
           </Button>
-        </CardHeader>
-        <CardContent className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              Python Engine Status
-            </span>
-            <div>
-              <Badge
-                variant="outline"
-                className={
-                  pythonReachable
-                    ? "border-green/30 bg-green-soft text-green"
-                    : "border-destructive/30 bg-destructive-soft text-destructive"
-                }
-              >
+        </div>
+
+        <MetricStrip columns={3}>
+          <MetricStripItem
+            label="Python Engine Status"
+            icon={<Activity className="size-3.5" aria-hidden="true" />}
+            value={
+              <Badge variant={pythonReachable ? "success" : "destructive"} className="text-xs">
                 {pythonReachable ? "Connected & Hot-Apply Ready" : "Offline (DB-Only Save)"}
               </Badge>
+            }
+          />
+          <MetricStripItem
+            label="Resolved Compute Device"
+            icon={<Cpu className="size-3.5" aria-hidden="true" />}
+            value={<span className="font-mono">{settings.resolved_embedding_device}</span>}
+            subtext={settings.cuda_available ? "CUDA detected" : "CPU mode"}
+          />
+          <MetricStripItem
+            label="Ingestion Worker Queue"
+            icon={<Gauge className="size-3.5" aria-hidden="true" />}
+            value={settings.ingestion_worker_running ? "Running" : "Stopped"}
+            subtext={`${settings.active_ingestion_jobs} active jobs`}
+          />
+        </MetricStrip>
+      </div>
+
+      {feedback && (
+        <StatusBanner variant={feedback.type} onDismiss={() => setFeedback(null)}>
+          {feedback.message}
+        </StatusBanner>
+      )}
+
+      <SectionGroup>
+        <SectionRow
+          title="Embeddings Hardware & Offline Execution"
+          description="Switching devices evicts cached local models cleanly. Offline flags enforce local model loading (local_files_only=True)."
+        >
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="rt-embedding-device" className="text-xs font-medium">
+                Embedding Execution Device
+              </Label>
+              <code className="font-mono text-[10px] text-muted-foreground">
+                EMBEDDING_DEVICE
+              </code>
             </div>
+            <SelectField
+              id="rt-embedding-device"
+              value={draft.embedding_device}
+              onValueChange={(v) =>
+                setDraft({ ...draft, embedding_device: v as EmbeddingDeviceOption })
+              }
+              options={DEVICE_OPTIONS}
+            />
           </div>
 
-          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              Resolved Compute Device
-            </span>
-            <p className="text-sm font-semibold font-mono text-foreground">
-              {settings.resolved_embedding_device}
-              <span className="ml-2 text-xs font-sans font-normal text-muted-foreground">
-                ({settings.cuda_available ? "CUDA detected" : "CPU mode"})
-              </span>
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
-              Ingestion Worker Queue
-            </span>
-            <p className="text-sm font-semibold text-foreground">
-              {settings.ingestion_worker_running ? "Running" : "Stopped"}{" "}
-              <span className="text-xs font-normal text-muted-foreground">
-                ({settings.active_ingestion_jobs} active jobs)
-              </span>
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60">
-          <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Cpu className="w-4 h-4 text-primary" aria-hidden="true" />
-            Embeddings Hardware &amp; Offline Execution
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Switching devices evicts cached local models cleanly. Offline flags enforce local model
-            loading (<code className="font-mono">local_files_only=True</code>).
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="rt-embedding-device" className="text-xs font-medium">
-                  Embedding Execution Device
-                </Label>
-                <code className="text-[10px] font-mono text-muted-foreground">
-                  EMBEDDING_DEVICE
-                </code>
-              </div>
-              <SelectField
-                id="rt-embedding-device"
-                value={draft.embedding_device}
-                onValueChange={(v) =>
-                  setDraft({ ...draft, embedding_device: v as EmbeddingDeviceOption })
-                }
-                options={DEVICE_OPTIONS}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
-              <div className="space-y-0.5 min-w-0">
-                <Label
-                  htmlFor="rt-trust-remote-code"
-                  className="text-xs font-medium text-foreground cursor-pointer"
-                >
+          <PropertyList>
+            <PropertyRow
+              label={
+                <Label htmlFor="rt-trust-remote-code" className="cursor-pointer text-[13px] font-medium">
                   Allow Remote Model Code
                 </Label>
-                <p className="text-[11px] text-muted-foreground">
+              }
+              description={
+                <>
                   Executes custom Hugging Face modeling scripts (
                   <code className="font-mono">ALLOW_TRUST_REMOTE_CODE_MODELS</code>).
-                </p>
-              </div>
-              <Switch
-                id="rt-trust-remote-code"
-                checked={draft.allow_trust_remote_code_models}
-                onCheckedChange={(checked) =>
-                  setDraft({ ...draft, allow_trust_remote_code_models: Boolean(checked) })
-                }
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
-              <div className="space-y-0.5 min-w-0">
-                <Label
-                  htmlFor="rt-hf-offline"
-                  className="text-xs font-medium text-foreground cursor-pointer"
-                >
+                </>
+              }
+              control={
+                <Switch
+                  id="rt-trust-remote-code"
+                  checked={draft.allow_trust_remote_code_models}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, allow_trust_remote_code_models: Boolean(checked) })
+                  }
+                />
+              }
+            />
+            <PropertyRow
+              label={
+                <Label htmlFor="rt-hf-offline" className="cursor-pointer text-[13px] font-medium">
                   Hugging Face Hub Offline Mode
                 </Label>
-                <p className="text-[11px] text-muted-foreground">
-                  Restrict Hub downloads to local cache (<code className="font-mono">HF_HUB_OFFLINE</code>).
-                </p>
-              </div>
-              <Switch
-                id="rt-hf-offline"
-                checked={draft.hf_hub_offline}
-                onCheckedChange={(checked) =>
-                  setDraft({ ...draft, hf_hub_offline: Boolean(checked) })
-                }
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
-              <div className="space-y-0.5 min-w-0">
-                <Label
-                  htmlFor="rt-transformers-offline"
-                  className="text-xs font-medium text-foreground cursor-pointer"
-                >
+              }
+              description={
+                <>
+                  Restrict Hub downloads to local cache (
+                  <code className="font-mono">HF_HUB_OFFLINE</code>).
+                </>
+              }
+              control={
+                <Switch
+                  id="rt-hf-offline"
+                  checked={draft.hf_hub_offline}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, hf_hub_offline: Boolean(checked) })
+                  }
+                />
+              }
+            />
+            <PropertyRow
+              label={
+                <Label htmlFor="rt-transformers-offline" className="cursor-pointer text-[13px] font-medium">
                   Transformers Offline Mode
                 </Label>
-                <p className="text-[11px] text-muted-foreground">
-                  Prevent remote weights lookup (<code className="font-mono">TRANSFORMERS_OFFLINE</code>).
-                </p>
-              </div>
-              <Switch
-                id="rt-transformers-offline"
-                checked={draft.transformers_offline}
-                onCheckedChange={(checked) =>
-                  setDraft({ ...draft, transformers_offline: Boolean(checked) })
-                }
-              />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+              }
+              description={
+                <>
+                  Prevent remote weights lookup (
+                  <code className="font-mono">TRANSFORMERS_OFFLINE</code>).
+                </>
+              }
+              control={
+                <Switch
+                  id="rt-transformers-offline"
+                  checked={draft.transformers_offline}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, transformers_offline: Boolean(checked) })
+                  }
+                />
+              }
+            />
+          </PropertyList>
+        </SectionRow>
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60">
-          <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Sliders className="w-4 h-4 text-primary" aria-hidden="true" />
-            Ingestion Worker &amp; Guardrail Ceilings
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Control background ingestion worker execution, concurrency, and hard per-document caps.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 p-3">
-              <div className="space-y-0.5 min-w-0">
-                <Label
-                  htmlFor="rt-enable-worker"
-                  className="text-xs font-medium text-foreground cursor-pointer"
-                >
+        <SectionRow
+          title="Ingestion Worker & Guardrail Ceilings"
+          description="Control background ingestion worker execution, concurrency, and hard per-document caps."
+        >
+          <PropertyList>
+            <PropertyRow
+              label={
+                <Label htmlFor="rt-enable-worker" className="cursor-pointer text-[13px] font-medium">
                   Background Ingestion Worker
                 </Label>
-                <p className="text-[11px] text-muted-foreground">
+              }
+              description={
+                <>
                   Poll PostgreSQL ingestion jobs automatically (
                   <code className="font-mono">ENABLE_INGESTION_WORKER</code>).
-                </p>
-              </div>
-              <Switch
-                id="rt-enable-worker"
-                checked={draft.enable_ingestion_worker}
-                onCheckedChange={(checked) =>
-                  setDraft({ ...draft, enable_ingestion_worker: Boolean(checked) })
-                }
-              />
-            </div>
+                </>
+              }
+              control={
+                <Switch
+                  id="rt-enable-worker"
+                  checked={draft.enable_ingestion_worker}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, enable_ingestion_worker: Boolean(checked) })
+                  }
+                />
+              }
+            />
+          </PropertyList>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="rt-ingestion-concurrency" className="text-xs font-medium">
-                  Concurrent Ingestion Jobs (1 to 8)
-                </Label>
-                <code className="text-[10px] font-mono text-muted-foreground">
-                  INGESTION_MAX_CONCURRENT
-                </code>
-              </div>
-              <Input
-                id="rt-ingestion-concurrency"
-                type="number"
-                min={1}
-                max={8}
-                value={draft.ingestion_max_concurrent}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    ingestion_max_concurrent: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    ingestion_max_concurrent: clampInt(e.target.value, 1, 8, 2),
-                  })
-                }
-                className="rounded-xl h-9 text-xs"
-              />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="rt-ingestion-concurrency" className="text-xs font-medium">
+                Concurrent Ingestion Jobs (1 to 8)
+              </Label>
+              <code className="font-mono text-[10px] text-muted-foreground">
+                INGESTION_MAX_CONCURRENT
+              </code>
             </div>
+            <Input
+              id="rt-ingestion-concurrency"
+              type="number"
+              min={1}
+              max={8}
+              value={draft.ingestion_max_concurrent}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  ingestion_max_concurrent: Number(e.target.value) || 0,
+                })
+              }
+              onBlur={(e) =>
+                setDraft({
+                  ...draft,
+                  ingestion_max_concurrent: clampInt(e.target.value, 1, 8, 2),
+                })
+              }
+              className="text-xs tabular-nums"
+            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="rt-default-chunks" className="text-xs font-medium">
                 Default Max Chunks / Doc
@@ -562,9 +524,10 @@ export function RuntimeQueueSettingsTab() {
                     ),
                   })
                 }
-                className="rounded-xl h-9 text-xs"
+                className="text-xs tabular-nums"
               />
             </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="rt-ceiling-chunks" className="text-xs font-medium">
                 Chunk Ceiling (Platform)
@@ -587,9 +550,10 @@ export function RuntimeQueueSettingsTab() {
                     max_chunks_per_document_ceiling: clampInt(e.target.value, 100, 250000, 10000),
                   })
                 }
-                className="rounded-xl h-9 text-xs"
+                className="text-xs tabular-nums"
               />
             </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="rt-default-ocr" className="text-xs font-medium">
                 Default Max OCR Pages
@@ -617,9 +581,10 @@ export function RuntimeQueueSettingsTab() {
                     ),
                   })
                 }
-                className="rounded-xl h-9 text-xs"
+                className="text-xs tabular-nums"
               />
             </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="rt-ceiling-ocr" className="text-xs font-medium">
                 OCR Page Ceiling
@@ -642,128 +607,114 @@ export function RuntimeQueueSettingsTab() {
                     max_ocr_pages_ceiling: clampInt(e.target.value, 1, 1000, 200),
                   })
                 }
-                className="rounded-xl h-9 text-xs"
+                className="text-xs tabular-nums"
               />
             </div>
           </div>
-        </CardContent>
-      </Card>
+        </SectionRow>
 
-      <Card className="bg-card border border-border rounded-2xl shadow-sm">
-        <CardHeader className="pb-4 border-b border-border/60">
-          <CardTitle className="flex items-center gap-2 text-base font-semibold">
-            <Gauge className="w-4 h-4 text-primary" aria-hidden="true" />
-            Shared Local GPU Queue Limits
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Applies to the shared platform GPU endpoint. Cloud and BYOM connections execute
-            independently.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="rt-gpu-concurrent" className="text-xs font-medium">
-                Local GPU Concurrency
-              </Label>
-              <code className="text-[10px] font-mono text-muted-foreground">1 to 32</code>
+        <SectionRow
+          title="Shared Local GPU Queue Limits"
+          description="Applies to the shared platform GPU endpoint. Cloud and BYOM connections execute independently."
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="rt-gpu-concurrent" className="text-xs font-medium">
+                  GPU Concurrency
+                </Label>
+                <code className="font-mono text-[10px] text-muted-foreground">1–32</code>
+              </div>
+              <Input
+                id="rt-gpu-concurrent"
+                type="number"
+                min={1}
+                max={32}
+                value={draft.max_local_gpu_concurrent}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_local_gpu_concurrent: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_local_gpu_concurrent: clampInt(e.target.value, 1, 32, 4),
+                  })
+                }
+                className="text-xs tabular-nums"
+              />
             </div>
-            <Input
-              id="rt-gpu-concurrent"
-              type="number"
-              min={1}
-              max={32}
-              value={draft.max_local_gpu_concurrent}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  max_local_gpu_concurrent: Number(e.target.value) || 0,
-                })
-              }
-              onBlur={(e) =>
-                setDraft({
-                  ...draft,
-                  max_local_gpu_concurrent: clampInt(e.target.value, 1, 32, 4),
-                })
-              }
-              className="rounded-xl h-9 text-xs"
-            />
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="rt-queue-size" className="text-xs font-medium">
+                  Max Queue Size
+                </Label>
+                <code className="font-mono text-[10px] text-muted-foreground">1–500</code>
+              </div>
+              <Input
+                id="rt-queue-size"
+                type="number"
+                min={1}
+                max={500}
+                value={draft.max_queue_size}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_queue_size: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_queue_size: clampInt(e.target.value, 1, 500, 100),
+                  })
+                }
+                className="text-xs tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="rt-queue-timeout" className="text-xs font-medium">
+                  Queue Timeout (s)
+                </Label>
+                <code className="font-mono text-[10px] text-muted-foreground">10–600</code>
+              </div>
+              <Input
+                id="rt-queue-timeout"
+                type="number"
+                min={10}
+                max={600}
+                value={draft.queue_timeout_seconds}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    queue_timeout_seconds: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    queue_timeout_seconds: clampInt(e.target.value, 10, 600, 60),
+                  })
+                }
+                className="text-xs tabular-nums"
+              />
+            </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="rt-queue-size" className="text-xs font-medium">
-                Maximum Queue Size
-              </Label>
-              <code className="text-[10px] font-mono text-muted-foreground">1 to 500</code>
-            </div>
-            <Input
-              id="rt-queue-size"
-              type="number"
-              min={1}
-              max={500}
-              value={draft.max_queue_size}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  max_queue_size: Number(e.target.value) || 0,
-                })
-              }
-              onBlur={(e) =>
-                setDraft({
-                  ...draft,
-                  max_queue_size: clampInt(e.target.value, 1, 500, 100),
-                })
-              }
-              className="rounded-xl h-9 text-xs"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="rt-queue-timeout" className="text-xs font-medium">
-                Queue Timeout (Seconds)
-              </Label>
-              <code className="text-[10px] font-mono text-muted-foreground">10 to 600</code>
-            </div>
-            <Input
-              id="rt-queue-timeout"
-              type="number"
-              min={10}
-              max={600}
-              value={draft.queue_timeout_seconds}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  queue_timeout_seconds: Number(e.target.value) || 0,
-                })
-              }
-              onBlur={(e) =>
-                setDraft({
-                  ...draft,
-                  queue_timeout_seconds: clampInt(e.target.value, 10, 600, 60),
-                })
-              }
-              className="rounded-xl h-9 text-xs"
-            />
-          </div>
-        </CardContent>
-        <CardFooter className="border-t border-border/60 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted/15">
-          <div className="min-w-0 flex-1">
-            {feedback && (
-              <StatusBanner variant={feedback.type}>{feedback.message}</StatusBanner>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={saving || resetting}
               onClick={() => setResetDialogOpen(true)}
-              className="rounded-xl text-xs cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+              <RotateCcw className="size-3.5" aria-hidden="true" />
               Restore .env Defaults
             </Button>
             <Button
@@ -771,53 +722,41 @@ export function RuntimeQueueSettingsTab() {
               size="sm"
               disabled={saving || resetting}
               onClick={handleSaveClick}
-              className="rounded-xl text-xs cursor-pointer"
             >
               {saving ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Applying…
                 </>
               ) : (
                 <>
-                  <Save className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                  <Save className="size-3.5" aria-hidden="true" />
                   Save &amp; Apply
                 </>
               )}
             </Button>
           </div>
-        </CardFooter>
-      </Card>
+        </SectionRow>
+      </SectionGroup>
 
       <RuntimeLogsPanel liveTelemetry={liveTelemetry} auditLogs={auditLogs} />
 
-      <Dialog open={trustDialogOpen} onOpenChange={setTrustDialogOpen}>
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle className="text-base font-semibold flex items-center gap-2 text-gold">
-              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+      <AlertDialog open={trustDialogOpen} onOpenChange={setTrustDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-gold">
+              <AlertTriangle className="size-4" aria-hidden="true" />
               Confirm Remote Model Code Execution
-            </DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+            </AlertDialogTitle>
+            <AlertDialogDescription>
               Enabling <code className="font-mono">trust_remote_code=True</code> allows third-party
               Python modeling files fetched from Hugging Face repositories to execute inside the
-              worker container.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogBody className="p-5 text-xs text-muted-foreground">
-            Only enable this when every custom embedding repository configured in this platform is
-            explicitly audited and trusted.
-          </DialogBody>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setTrustDialogOpen(false)}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+              worker container. Only enable this when every custom embedding repository configured
+              in this platform is audited and trusted.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
               type="button"
               size="sm"
@@ -825,56 +764,43 @@ export function RuntimeQueueSettingsTab() {
                 setTrustDialogOpen(false);
                 void submitPatch(true);
               }}
-              className="rounded-xl cursor-pointer"
             >
               Enable &amp; Save
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      <Dialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
-        <DialogContent className="sm:max-w-md p-0 flex flex-col overflow-hidden bg-card border-border rounded-2xl">
-          <DialogHeader className="p-5 pb-4 border-b border-border/60">
-            <DialogTitle className="text-base font-semibold">
-              Restore Environment Defaults
-            </DialogTitle>
-            <DialogDescription className="text-xs mt-1">
+      <AlertDialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Restore Environment Defaults</AlertDialogTitle>
+            <AlertDialogDescription>
               Clear all PostgreSQL runtime overrides and revert the live Python service to process{" "}
               <code className="font-mono">.env</code> defaults.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="mx-0 mb-0 p-4 bg-muted/30 border-t border-border">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setResetDialogOpen(false)}
-              disabled={resetting}
-              className="rounded-xl cursor-pointer"
-            >
-              Cancel
-            </Button>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={resetting}>Cancel</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
               size="sm"
               disabled={resetting}
               onClick={() => void handleReset()}
-              className="rounded-xl cursor-pointer"
             >
               {resetting ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                   Restoring…
                 </>
               ) : (
                 "Restore Defaults"
               )}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

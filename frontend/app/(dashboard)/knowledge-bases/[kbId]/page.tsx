@@ -44,8 +44,8 @@ const GuardrailsSafetyTab = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         Loading guardrails editor…
       </div>
     ),
@@ -60,8 +60,8 @@ const PromptPersonaTab = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         Loading prompt editor…
       </div>
     ),
@@ -76,8 +76,8 @@ const KbEvalStudioTab = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="py-10 flex items-center justify-center text-xs text-muted-foreground gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+      <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
         Loading Eval Studio…
       </div>
     ),
@@ -92,8 +92,8 @@ function KnowledgeBaseDetailContent() {
   if (studio.loadingKb && !studio.kb) {
     return (
       <PageShell width="wide">
-        <div className="py-20 flex items-center justify-center text-muted-foreground gap-2">
-          <Loader2 className="w-5 h-5 animate-spin text-primary" aria-hidden="true" />
+        <div className="flex items-center justify-center gap-2 py-20 text-muted-foreground">
+          <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
           <span className="text-sm">Loading Knowledge Base Studio…</span>
         </div>
       </PageShell>
@@ -103,21 +103,24 @@ function KnowledgeBaseDetailContent() {
   if (studio.kbError || !studio.kb) {
     return (
       <PageShell width="wide">
-        <div className="py-20 flex flex-col items-center justify-center text-center px-4">
-          <AlertTriangle className="w-8 h-8 text-destructive mb-2" aria-hidden="true" />
+        <div className="flex flex-col items-center justify-center px-4 py-20 text-center">
+          <AlertTriangle className="mb-2 size-7 text-destructive" aria-hidden="true" />
           <h1 className="text-base font-semibold text-foreground">
             Unable to load Knowledge Base
           </h1>
-          <p className="text-xs text-muted-foreground mt-1 max-w-md">
+          <p className="mt-1 max-w-md text-xs text-muted-foreground">
             {studio.kbError ||
               "This Knowledge Base may have been deleted or belongs to another workspace."}
           </p>
-          <Link href="/knowledge-bases" className="mt-4">
-            <Button variant="outline" size="sm" className="rounded-xl cursor-pointer">
-              <ArrowLeft className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-              Back to Knowledge Bases
-            </Button>
-          </Link>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-4"
+            render={<Link href="/knowledge-bases" />}
+          >
+            <ArrowLeft aria-hidden="true" />
+            <span>Back to Knowledge Bases</span>
+          </Button>
         </div>
       </PageShell>
     );
@@ -137,69 +140,49 @@ function KnowledgeBaseDetailContent() {
         backHref="/knowledge-bases"
         backLabel="All Knowledge Bases"
         badge={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="font-mono text-[11px] bg-card">
-              <Cpu className="w-3 h-3 mr-1 text-primary" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="outline" className="font-mono">
+              <Cpu aria-hidden="true" />
               {kb.embedding_model_id} &middot; {kb.embedding_dim}d
             </Badge>
-            <Badge variant="secondary" className="font-mono text-[11px]">
+            <Badge variant="secondary" className="font-mono">
               v{kb.active_index_version}
             </Badge>
             {isReindexing ? (
-              <Badge
-                variant="outline"
-                className="bg-gold-soft text-gold border-gold/30 text-[11px]"
-              >
-                <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+              <Badge variant="warning">
+                <Loader2 className="animate-spin" aria-hidden="true" />
                 Re-indexing {kbDisplay.progress}%
               </Badge>
             ) : isIngesting ? (
-              <Badge
-                variant="outline"
-                className="bg-blue-soft text-blue-text border-blue-text/30 text-[11px]"
-              >
-                <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
+              <Badge variant="info">
+                <Loader2 className="animate-spin" aria-hidden="true" />
                 Ingesting ({kbDisplay.processingCount})
               </Badge>
             ) : (
-              <Badge
-                variant="outline"
-                className="bg-green-soft text-green border-green/30 text-[11px]"
-              >
-                Ready
-              </Badge>
+              <Badge variant="success">Ready</Badge>
             )}
-            {studio.hasUnsavedChanges && (
-              <Badge
-                variant="outline"
-                className="bg-gold-soft text-gold border-gold/30 text-[11px]"
-              >
-                Unsaved changes
-              </Badge>
-            )}
+            {studio.hasUnsavedChanges && <Badge variant="warning">Unsaved changes</Badge>}
           </div>
         }
         actions={
           <>
-            <Link href={`/playground?kb=${kb.id}`}>
-              <Button size="sm" className="rounded-xl h-9 px-4 cursor-pointer">
-                <MessageSquare className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                Open in Playground
-              </Button>
-            </Link>
+            <Button size="sm" render={<Link href={`/playground?kb=${kb.id}`} />}>
+              <MessageSquare aria-hidden="true" />
+              <span>Open in Playground</span>
+            </Button>
             {studio.canEdit && (
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="icon-sm"
                 aria-label="Delete knowledge base"
                 onClick={() => {
                   studio.setDeleteKbConfirm("");
                   studio.setIsDeleteKbOpen(true);
                 }}
-                className="rounded-xl h-9 px-3 text-destructive hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                className="cursor-pointer text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
-                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <Trash2 aria-hidden="true" />
               </Button>
             )}
           </>
@@ -214,16 +197,16 @@ function KnowledgeBaseDetailContent() {
       )}
 
       {isReindexing && (
-        <div className="rounded-2xl border border-gold/30 bg-gold-soft p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-medium text-foreground">
+        <div className="space-y-2 rounded-lg border border-gold/30 bg-gold-soft px-4 py-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-foreground">
             <span className="flex items-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-gold" aria-hidden="true" />
+              <Loader2 className="size-3.5 shrink-0 animate-spin text-gold" aria-hidden="true" />
               Zero-downtime re-indexing in progress; live queries remain active on v
               {kb.active_index_version}. Uploads and deletes are temporarily paused.
             </span>
-            <span className="font-mono text-gold">{kb.reindex_progress}%</span>
+            <span className="font-mono text-gold tabular-nums">{kb.reindex_progress}%</span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-gold/20 overflow-hidden">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-gold/20">
             <div
               className="h-full bg-gold transition-[width] duration-300"
               style={{ width: `${Math.max(4, kb.reindex_progress)}%` }}
@@ -242,34 +225,34 @@ function KnowledgeBaseDetailContent() {
         <StatusBanner variant="warning">{studio.kbWarnings[0].message}</StatusBanner>
       )}
 
-      <Tabs value={studio.activeTab} onValueChange={studio.setActiveTab} className="space-y-4">
+      <Tabs value={studio.activeTab} onValueChange={studio.setActiveTab}>
         <TabsList aria-label="Knowledge base studio sections">
           <TabsTrigger value="documents">
-            <FileText className="w-4 h-4" aria-hidden="true" />
+            <FileText aria-hidden="true" />
             Documents ({studio.documents.length})
           </TabsTrigger>
           <TabsTrigger value="chunks">
-            <Layers className="w-4 h-4" aria-hidden="true" />
+            <Layers aria-hidden="true" />
             Chunk Inspector ({(kb.chunk_count ?? 0).toLocaleString()})
           </TabsTrigger>
           <TabsTrigger value="prompt">
-            <Sparkles className="w-4 h-4" aria-hidden="true" />
+            <Sparkles aria-hidden="true" />
             Prompt &amp; Persona
           </TabsTrigger>
           <TabsTrigger value="guardrails">
-            <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+            <ShieldCheck aria-hidden="true" />
             Guardrails &amp; Safety
           </TabsTrigger>
           <TabsTrigger value="retrieval">
-            <Sliders className="w-4 h-4" aria-hidden="true" />
+            <Sliders aria-hidden="true" />
             Retrieval &amp; LLM
           </TabsTrigger>
           <TabsTrigger value="indexing">
-            <Cpu className="w-4 h-4" aria-hidden="true" />
+            <Cpu aria-hidden="true" />
             Indexing &amp; Processing
           </TabsTrigger>
           <TabsTrigger value="eval">
-            <FlaskConical className="w-4 h-4" aria-hidden="true" />
+            <FlaskConical aria-hidden="true" />
             Eval Studio
           </TabsTrigger>
         </TabsList>
@@ -563,8 +546,8 @@ export default function KnowledgeBaseDetailPage() {
     <Suspense
       fallback={
         <PageShell width="wide">
-          <div className="py-20 flex items-center justify-center text-muted-foreground gap-2">
-            <Loader2 className="w-5 h-5 animate-spin text-primary" aria-hidden="true" />
+          <div className="flex items-center justify-center gap-2 py-20 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
             <span className="text-sm">Loading Knowledge Base Studio…</span>
           </div>
         </PageShell>

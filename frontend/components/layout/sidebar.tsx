@@ -21,79 +21,51 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { useAuth } from "@/context/auth-context";
 import { useChatStatus } from "@/context/chat-context";
 import { useWorkspacePresence } from "@/hooks/use-workspace-presence";
 import { formatJobSidebarBadge, getMemberInitials } from "@/lib/team-ops";
 import { cn } from "@/lib/utils";
 
-const sidebarNavItems = [
+const NAV_GROUPS = [
   {
-    title: "Dashboard",
-    href: "/dashboard",
-    icon: LayoutDashboard,
+    label: "Workspace",
+    items: [
+      { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+      { title: "RAG Playground", href: "/playground", icon: MessageSquare },
+    ],
   },
   {
-    title: "Knowledge Bases",
-    href: "/knowledge-bases",
-    icon: Database,
+    label: "Knowledge",
+    items: [
+      { title: "Knowledge Bases", href: "/knowledge-bases", icon: Database },
+      { title: "Content & Freshness", href: "/documents", icon: FileClock },
+      { title: "Pipelines & Jobs", href: "/jobs", icon: Workflow },
+      { title: "Blueprints", href: "/templates", icon: Layers },
+    ],
   },
   {
-    title: "Content & Freshness",
-    href: "/documents",
-    icon: FileClock,
+    label: "Observability",
+    items: [
+      { title: "Query Traces", href: "/traces", icon: ListTree },
+      { title: "Evaluations", href: "/evaluations", icon: FlaskConical },
+      { title: "Alerts & Webhooks", href: "/alerts", icon: BellRing },
+    ],
   },
   {
-    title: "RAG Playground",
-    href: "/playground",
-    icon: MessageSquare,
+    label: "Platform",
+    items: [
+      { title: "Models & APIs", href: "/models", icon: Cpu },
+      { title: "API Keys", href: "/api-keys", icon: KeyRound },
+      { title: "Workspace", href: "/workspace", icon: Building2 },
+    ],
   },
-  {
-    title: "Pipelines & Jobs",
-    href: "/jobs",
-    icon: Workflow,
-  },
-  {
-    title: "Query Traces",
-    href: "/traces",
-    icon: ListTree,
-  },
-  {
-    title: "Evaluations",
-    href: "/evaluations",
-    icon: FlaskConical,
-  },
-  {
-    title: "Blueprints",
-    href: "/templates",
-    icon: Layers,
-  },
-  {
-    title: "Alerts & Webhooks",
-    href: "/alerts",
-    icon: BellRing,
-  },
-  {
-    title: "Models & APIs",
-    href: "/models",
-    icon: Cpu,
-  },
-  {
-    title: "API Keys",
-    href: "/api-keys",
-    icon: KeyRound,
-  },
-  {
-    title: "Workspace",
-    href: "/workspace",
-    icon: Building2,
-  },
-];
+] as const;
 
 export function SidebarNav({
   className,
@@ -118,132 +90,133 @@ export function SidebarNav({
   };
 
   return (
-    <div className={cn("flex flex-col h-full min-h-0", className)}>
-      <div className="py-3 px-2 sm:px-2.5 xl:py-4 xl:px-3 flex flex-col grow overflow-y-auto custom-scrollbar">
-        <nav aria-label="Primary navigation" className="flex flex-col gap-1">
-          {sidebarNavItems.map((item) => {
-            const isActive =
-              pathname === item.href ||
-              pathname.startsWith(item.href + "/") ||
-              (item.href === "/playground" && pathname === "/chat");
-            const isChatRunning = item.href === "/playground" && isTyping;
-            const showJobBadge = item.href === "/jobs" && jobBadge !== null;
+    <div className={cn("flex h-full min-h-0 flex-col", className)}>
+      <div className="custom-scrollbar flex grow flex-col overflow-y-auto px-2.5 py-3">
+        <nav aria-label="Primary navigation" className="flex flex-col gap-4">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/80">
+                {group.label}
+              </div>
+              {group.items.map((item) => {
+                const isActive =
+                  pathname === item.href ||
+                  pathname.startsWith(item.href + "/") ||
+                  (item.href === "/playground" && pathname === "/chat");
+                const isChatRunning = item.href === "/playground" && isTyping;
+                const showJobBadge =
+                  item.href === "/jobs" && jobBadge !== null;
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={onNavigate}
-                aria-current={isActive ? "page" : undefined}
-                className={cn(
-                  "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl transition-colors duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
-                  isActive
-                    ? "bg-accent/80 text-primary font-semibold shadow-2xs"
-                    : "text-muted-foreground hover:bg-accent/40 hover:text-foreground font-medium"
-                )}
-              >
-                <item.icon
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  className={cn(
-                    "w-4 h-4 xl:w-4.5 xl:h-4.5 2xl:w-5 2xl:h-5 shrink-0 transition-colors",
-                    isActive ? "text-primary" : "text-muted-foreground group-hover:text-foreground"
-                  )}
-                />
-                <span className="flex-1 truncate">{item.title}</span>
-                {isChatRunning && (
-                  <span className="flex items-center gap-1 text-[10px] font-medium text-primary bg-primary/10 px-2 py-0.5 rounded-full border border-primary/20 shrink-0">
-                    <span className="relative flex h-1.5 w-1.5">
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-primary" />
-                    </span>
-                    Active
-                  </span>
-                )}
-                {showJobBadge && jobBadge && (
-                  <span
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={onNavigate}
+                    aria-current={isActive ? "page" : undefined}
                     className={cn(
-                      "text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 tabular-nums",
-                      jobBadge.tone === "active"
-                        ? "bg-gold-soft text-primary border-primary/25"
-                        : "bg-destructive/10 text-destructive border-destructive/30"
+                      "group flex h-8 items-center gap-2 rounded-md px-2 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                      isActive
+                        ? "bg-muted font-medium text-foreground"
+                        : "font-normal text-muted-foreground hover:bg-muted/50 hover:text-foreground"
                     )}
                   >
-                    {jobBadge.label}
-                  </span>
-                )}
-                {isActive && !isChatRunning && !showJobBadge && (
-                  <div className="ml-auto w-1 h-3.5 xl:h-4 2xl:h-4.5 bg-primary rounded-full shrink-0" />
-                )}
-              </Link>
-            );
-          })}
+                    <item.icon
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                      className={cn(
+                        "size-4 shrink-0 transition-colors",
+                        isActive
+                          ? "text-foreground"
+                          : "text-muted-foreground group-hover:text-foreground"
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {item.title}
+                    </span>
+                    {isChatRunning ? (
+                      <span className="flex shrink-0 items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                        <span className="inline-flex size-1.5 rounded-full bg-primary" />
+                        Live
+                      </span>
+                    ) : null}
+                    {showJobBadge && jobBadge ? (
+                      <span
+                        className={cn(
+                          "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium tabular-nums",
+                          jobBadge.tone === "active"
+                            ? "bg-gold-soft text-gold"
+                            : "bg-destructive-soft text-destructive"
+                        )}
+                      >
+                        {jobBadge.label}
+                      </span>
+                    ) : null}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
       </div>
 
-      <div className="p-2 sm:p-2.5 xl:p-3 border-t border-border flex flex-col gap-0.5">
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            className="w-full flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2 rounded-xl text-muted-foreground hover:bg-accent/40 hover:text-foreground transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none cursor-pointer text-left text-[13px] sm:text-[13.5px] xl:text-sm font-medium leading-snug"
+      <div className="flex flex-col gap-0.5 border-t border-border p-2.5">
+        <Popover>
+          <PopoverTrigger
+            className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] font-normal text-muted-foreground transition-colors outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
             aria-label="Online Team members"
           >
-            <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
+            <span className="relative flex size-2 shrink-0 items-center justify-center">
               <span
                 className={cn(
-                  "h-2 w-2 rounded-full",
+                  "size-2 rounded-full",
                   onlineCount > 0 ? "bg-green" : "bg-muted-foreground/40"
                 )}
               />
             </span>
             <span className="flex-1 truncate">Online Team</span>
-            <span className="text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md bg-muted text-foreground border border-border/60 shrink-0">
+            <span className="shrink-0 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-foreground tabular-nums">
               {onlineCount}
             </span>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="w-64 p-2 rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
-          >
-            <div className="flex items-center justify-between px-2 py-1 text-xs font-semibold text-foreground">
-              <span className="flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+          </PopoverTrigger>
+          <PopoverContent side="top" align="start" sideOffset={8} className="w-64 p-3">
+            <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+              <PopoverTitle className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Users className="size-3.5 text-primary" aria-hidden="true" />
                 Online in Workspace
-              </span>
+              </PopoverTitle>
               <Badge variant="outline" className="text-[10px] tabular-nums">
                 {onlineCount} online
               </Badge>
             </div>
-            <DropdownMenuSeparator className="my-1.5" />
             {onlineMembers.length === 0 ? (
-              <p className="px-2 py-3 text-xs text-muted-foreground text-center">
+              <p className="py-2 text-center text-xs text-muted-foreground">
                 No active teammates detected yet.
               </p>
             ) : (
-              <div className="max-h-56 overflow-y-auto space-y-1">
+              <div className="max-h-56 divide-y divide-border overflow-y-auto">
                 {onlineMembers.map((member) => (
                   <div
                     key={member.user_id}
-                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-accent/40"
+                    className="flex items-center gap-2.5 py-2 first:pt-0.5 last:pb-0.5"
                   >
-                    <div className="w-7 h-7 rounded-full bg-gold-soft border border-primary/20 text-primary text-[11px] font-semibold flex items-center justify-center shrink-0">
+                    <div className="flex size-6.5 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-[10px] font-semibold text-foreground">
                       {getMemberInitials(member.full_name)}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-foreground truncate">
+                        <span className="truncate text-xs font-medium text-foreground">
                           {member.full_name}
                         </span>
-                        {member.is_current_user && (
-                          <span className="text-[10px] text-primary font-medium">(You)</span>
-                        )}
+                        {member.is_current_user ? (
+                          <span className="text-[10px] font-medium text-primary">
+                            (You)
+                          </span>
+                        ) : null}
                       </div>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className="text-[10px] text-muted-foreground truncate">
-                          {member.current_view}
-                        </span>
-                        <span className="text-[10px] text-muted-foreground/50">·</span>
-                        <span className="text-[10px] uppercase tracking-wide text-muted-foreground font-medium">
+                      <div className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground">
+                        <span className="truncate">{member.current_view}</span>
+                        <span>·</span>
+                        <span className="font-medium uppercase">
                           {member.role}
                         </span>
                       </div>
@@ -252,40 +225,41 @@ export function SidebarNav({
                 ))}
               </div>
             )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PopoverContent>
+        </Popover>
 
         <Link
           href="/settings"
           onClick={onNavigate}
           aria-current={pathname === "/settings" ? "page" : undefined}
           className={cn(
-            "flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl transition-colors duration-200 group focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] leading-snug",
+            "group flex h-8 items-center gap-2 rounded-md px-2 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
             pathname === "/settings"
-              ? "bg-accent/80 text-primary font-semibold shadow-2xs"
-              : "text-muted-foreground hover:bg-accent/40 hover:text-foreground font-medium"
+              ? "bg-muted font-medium text-foreground"
+              : "font-normal text-muted-foreground hover:bg-muted/50 hover:text-foreground"
           )}
         >
           <Settings
             strokeWidth={1.75}
             className={cn(
-              "w-4 h-4 xl:w-4.5 xl:h-4.5 2xl:w-5 2xl:h-5 shrink-0 transition-colors",
+              "size-4 shrink-0 transition-colors",
               pathname === "/settings"
-                ? "text-primary"
+                ? "text-foreground"
                 : "text-muted-foreground group-hover:text-foreground"
             )}
             aria-hidden="true"
           />
           <span className="truncate">Settings</span>
         </Link>
+
         <button
           type="button"
           onClick={handleLogout}
-          className="w-full flex items-center gap-2.5 xl:gap-3 px-3 py-2 xl:px-3.5 xl:py-2.5 rounded-xl text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-destructive focus-visible:ring-offset-2 focus-visible:outline-none cursor-pointer text-left text-[13px] sm:text-[13.5px] xl:text-sm 2xl:text-[15px] font-medium leading-snug group"
+          className="group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] font-normal text-muted-foreground transition-colors outline-none hover:bg-destructive-soft hover:text-destructive focus-visible:ring-2 focus-visible:ring-destructive/40"
         >
           <LogOut
             strokeWidth={1.75}
-            className="w-4 h-4 xl:w-4.5 xl:h-4.5 2xl:w-5 2xl:h-5 text-muted-foreground group-hover:text-destructive shrink-0 transition-colors"
+            className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-destructive"
             aria-hidden="true"
           />
           <span className="truncate">Sign Out</span>
@@ -297,7 +271,7 @@ export function SidebarNav({
 
 export function Sidebar() {
   return (
-    <aside className="w-56 xl:w-60 2xl:w-64 flex-shrink-0 border-r border-border bg-sidebar h-[calc(100dvh-3.5rem)] 2xl:h-[calc(100dvh-4rem)] flex flex-col justify-between hidden lg:flex transition-[width] duration-200 overscroll-contain">
+    <aside className="hidden h-[calc(100dvh-3rem)] w-64 shrink-0 flex-col justify-between overscroll-contain border-r border-border bg-sidebar lg:flex">
       <SidebarNav />
     </aside>
   );

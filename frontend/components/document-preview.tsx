@@ -128,32 +128,31 @@ export function DocxViewer({
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center h-full w-full min-w-0 bg-card rounded-xl shadow-sm border border-border">
-        <Loader2 className="w-8 h-8 animate-spin text-primary" />
-        <p className="mt-4 text-sm text-muted-foreground">Rendering Word document preview...</p>
+      <div className="flex h-full w-full min-w-0 flex-col items-center justify-center rounded-lg border border-border bg-card">
+        <Loader2 className="size-7 animate-spin text-primary" aria-hidden="true" />
+        <p className="mt-3 text-xs text-muted-foreground">Rendering Word document preview…</p>
       </div>
     );
   }
 
   if (renderError) {
     return (
-      <div className="flex flex-col items-center justify-center h-full w-full min-w-0 bg-card rounded-xl shadow-sm border border-border p-6 text-center">
-        <FileText className="w-10 h-10 mb-3 opacity-25" />
+      <div className="flex h-full w-full min-w-0 flex-col items-center justify-center rounded-lg border border-border bg-card p-6 text-center">
+        <FileText className="mb-3 size-9 opacity-25" aria-hidden="true" />
         <p className="text-sm font-semibold text-foreground">
           Preview unavailable for this Word document
         </p>
-        <p className="mt-1 text-xs text-muted-foreground max-w-md break-words">
+        <p className="mt-1 max-w-md break-words text-xs text-muted-foreground">
           {renderError}
         </p>
-        <div className="mt-4 flex items-center gap-2 flex-wrap justify-center">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => setAttempt((a) => a + 1)}
-            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             <span>Retry preview</span>
           </Button>
           <Button
@@ -161,12 +160,11 @@ export function DocxViewer({
             size="sm"
             disabled={downloading}
             onClick={handleDownload}
-            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
             {downloading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <Download className="w-3.5 h-3.5" />
+              <Download className="size-3.5" aria-hidden="true" />
             )}
             <span>Download original</span>
           </Button>
@@ -176,12 +174,12 @@ export function DocxViewer({
   }
 
   return (
-    <div className="w-full h-full min-w-0 overflow-auto bg-white rounded-xl shadow-sm border border-border">
+    <div className="h-full w-full min-w-0 overflow-auto rounded-lg border border-border bg-card">
       <div
-        className="p-4 sm:p-8 text-black prose prose-sm max-w-none break-words
-          [&_table]:max-w-full [&_table]:w-full [&_table]:table-auto [&_table]:break-words
+        className="prose prose-sm dark:prose-invert max-w-none break-words p-4 text-foreground sm:p-8
+          [&_table]:w-full [&_table]:max-w-full [&_table]:table-auto [&_table]:break-words
           [&_th]:break-words [&_td]:break-words [&_p]:break-words [&_li]:break-words
-          [&_img]:max-w-full [&_img]:h-auto
+          [&_img]:h-auto [&_img]:max-w-full
           [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:whitespace-pre-wrap"
         dangerouslySetInnerHTML={{ __html: html }}
       />
@@ -246,27 +244,27 @@ function TextFileViewer({
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-card rounded-xl border border-border">
-        <Loader2 className="w-6 h-6 animate-spin text-primary mb-2" />
-        <p className="text-xs text-muted-foreground">Loading document content...</p>
+      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card">
+        <Loader2 className="mb-2 size-6 animate-spin text-primary" aria-hidden="true" />
+        <p className="text-xs text-muted-foreground">Loading document content…</p>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-full bg-card rounded-xl border border-border p-6 text-center">
-        <AlertCircle className="w-8 h-8 text-destructive/70 mb-2" />
+      <div className="flex h-full flex-col items-center justify-center rounded-lg border border-border bg-card p-6 text-center">
+        <AlertCircle className="mb-2 size-8 text-destructive/70" aria-hidden="true" />
         <p className="text-sm font-medium text-foreground">Unable to preview file</p>
-        <p className="text-xs text-muted-foreground mt-1 max-w-md">{error}</p>
+        <p className="mt-1 max-w-md text-xs text-muted-foreground">{error}</p>
         <Button
           type="button"
           variant="outline"
           size="sm"
           onClick={() => setAttempt((a) => a + 1)}
-          className="mt-3 h-8 text-xs gap-1.5 cursor-pointer"
+          className="mt-3"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className="size-3.5" aria-hidden="true" />
           Retry
         </Button>
       </div>
@@ -274,8 +272,8 @@ function TextFileViewer({
   }
 
   return (
-    <div className="w-full h-full min-w-0 overflow-auto bg-card rounded-xl shadow-sm border border-border p-4 sm:p-6">
-      <pre className="whitespace-pre-wrap break-words font-mono text-xs sm:text-[13px] leading-relaxed text-foreground">
+    <div className="h-full w-full min-w-0 overflow-auto rounded-lg border border-border bg-card p-4 sm:p-6">
+      <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground sm:text-[13px]">
         {content}
       </pre>
     </div>
@@ -407,11 +405,11 @@ export function DocumentPreview({
   if (!isPdf && !isImage) {
     return (
       <div
-        className={`w-full h-full min-w-0 flex flex-col items-center justify-center bg-card rounded-xl border border-border p-6 text-center ${className}`}
+        className={`flex h-full w-full min-w-0 flex-col items-center justify-center rounded-lg border border-border bg-card p-6 text-center ${className}`}
       >
-        <FileText className="w-10 h-10 mb-3 text-primary/60" />
+        <FileText className="mb-3 size-9 text-muted-foreground" aria-hidden="true" />
         <p className="text-sm font-semibold text-foreground">{filename}</p>
-        <p className="text-xs text-muted-foreground mt-1 max-w-md">
+        <p className="mt-1 max-w-md text-xs text-muted-foreground">
           Inline browser preview is not supported for this office binary format. Use the Chunk Inspector tab to browse extracted sheets or slides, or download the original file securely.
         </p>
         <Button
@@ -419,12 +417,12 @@ export function DocumentPreview({
           size="sm"
           disabled={downloading}
           onClick={handleDownload}
-          className="mt-4 h-8 text-xs gap-1.5 cursor-pointer"
+          className="mt-4"
         >
           {downloading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Download className="w-3.5 h-3.5" />
+            <Download className="size-3.5" aria-hidden="true" />
           )}
           Download original
         </Button>
@@ -435,10 +433,10 @@ export function DocumentPreview({
   if (tokenLoading) {
     return (
       <div
-        className={`w-full h-full min-w-0 flex flex-col items-center justify-center bg-card rounded-xl border border-border ${className}`}
+        className={`flex h-full w-full min-w-0 flex-col items-center justify-center rounded-lg border border-border bg-card ${className}`}
       >
-        <Loader2 className="w-6 h-6 animate-spin text-primary mb-2" />
-        <p className="text-xs text-muted-foreground">Authorizing private document preview...</p>
+        <Loader2 className="mb-2 size-6 animate-spin text-primary" aria-hidden="true" />
+        <p className="text-xs text-muted-foreground">Authorizing private document preview…</p>
       </div>
     );
   }
@@ -446,11 +444,11 @@ export function DocumentPreview({
   if (tokenError || !signedUrl) {
     return (
       <div
-        className={`w-full h-full min-w-0 flex flex-col items-center justify-center bg-card rounded-xl border border-border p-6 text-center ${className}`}
+        className={`flex h-full w-full min-w-0 flex-col items-center justify-center rounded-lg border border-border bg-card p-6 text-center ${className}`}
       >
-        <AlertCircle className="w-8 h-8 text-destructive/70 mb-2" />
+        <AlertCircle className="mb-2 size-8 text-destructive/70" aria-hidden="true" />
         <p className="text-sm font-semibold text-foreground">Preview authorization failed</p>
-        <p className="text-xs text-muted-foreground mt-1 max-w-md">
+        <p className="mt-1 max-w-md text-xs text-muted-foreground">
           {tokenError || "Could not obtain a signed preview token."}
         </p>
         <div className="mt-4 flex items-center gap-2">
@@ -459,9 +457,8 @@ export function DocumentPreview({
             variant="outline"
             size="sm"
             onClick={() => void fetchSignedPreviewUrl()}
-            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             Retry
           </Button>
           <Button
@@ -469,9 +466,8 @@ export function DocumentPreview({
             size="sm"
             disabled={downloading}
             onClick={handleDownload}
-            className="h-8 text-xs gap-1.5 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="size-3.5" aria-hidden="true" />
             Download
           </Button>
         </div>
@@ -484,11 +480,11 @@ export function DocumentPreview({
   if (isImage) {
     return (
       <div
-        className={`w-full h-full min-w-0 flex items-center justify-center bg-card shadow-sm border border-border rounded-xl overflow-hidden p-2 sm:p-4 relative ${className}`}
+        className={`relative flex h-full w-full min-w-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-card p-2 sm:p-4 ${className}`}
       >
         {isFrameLoading && (
           <div className="absolute inset-0 flex items-center justify-center bg-background/60">
-            <Loader2 className="w-6 h-6 animate-spin text-primary" />
+            <Loader2 className="size-6 animate-spin text-primary" aria-hidden="true" />
           </div>
         )}
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -497,25 +493,25 @@ export function DocumentPreview({
           alt={formatDocDisplayName(filename)}
           onLoad={() => setFrameLoadedKey(signedUrl)}
           onError={() => setFrameLoadedKey(signedUrl)}
-          className="max-w-full max-h-full object-contain"
+          className="max-h-full max-w-full object-contain"
         />
       </div>
     );
   }
 
   return (
-    <div className={`w-full h-full min-w-0 relative ${className}`}>
+    <div className={`relative h-full w-full min-w-0 ${className}`}>
       {isFrameLoading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-card/80 rounded-xl border border-border z-10">
-          <Loader2 className="w-6 h-6 animate-spin text-primary mb-2" />
-          <p className="text-xs text-muted-foreground">Loading private PDF preview...</p>
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-lg border border-border bg-card/80">
+          <Loader2 className="mb-2 size-6 animate-spin text-primary" aria-hidden="true" />
+          <p className="text-xs text-muted-foreground">Loading private PDF preview…</p>
         </div>
       )}
       <iframe
         key={signedUrl}
         src={`${signedUrl}#toolbar=0&navpanes=0`}
         onLoad={() => setFrameLoadedKey(signedUrl)}
-        className="w-full h-full rounded-xl bg-card shadow-sm border border-border"
+        className="h-full w-full rounded-lg border border-border bg-card"
         title={formatDocDisplayName(filename)}
       />
     </div>

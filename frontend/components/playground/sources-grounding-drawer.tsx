@@ -35,258 +35,298 @@ export function SourcesGroundingDrawer({
   const uniqueCitations = dedupeCitations(citations);
   const verdicts = analytics?.grounding_verdicts ?? [];
   const hasGroundingScore =
-    analytics?.grounding_score !== null && analytics?.grounding_score !== undefined;
+    analytics?.grounding_score !== null &&
+    analytics?.grounding_score !== undefined;
 
   const entailedCount = verdicts.filter((v) => v.verdict === "entailed").length;
   const neutralCount = verdicts.filter((v) => v.verdict === "neutral").length;
-  const contradictedCount = verdicts.filter((v) => v.verdict === "contradicted").length;
+  const contradictedCount = verdicts.filter(
+    (v) => v.verdict === "contradicted"
+  ).length;
 
   return (
-    <div className="flex flex-col h-full bg-card border-l border-border">
-      <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <BookOpen className="w-4 h-4 text-primary shrink-0" />
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground truncate">
+    <div className="flex h-full flex-col border-l border-border bg-background">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <BookOpen
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <h2 className="truncate text-xs font-semibold text-foreground">
             Sources &amp; Grounding
           </h2>
-          <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0">
+          <Badge
+            variant="secondary"
+            className="px-1.5 font-mono text-[10px] tabular-nums"
+          >
             {uniqueCitations.length}
           </Badge>
         </div>
-        {onClose && (
+        {onClose ? (
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="icon-xs"
             onClick={onClose}
-            className="h-7 w-7 p-0 rounded-lg cursor-pointer"
-            title="Close drawer"
+            aria-label="Close sources drawer"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="size-3.5" aria-hidden="true" />
           </Button>
-        )}
+        ) : null}
       </div>
 
-      <div className="flex-1 overflow-y-auto custom-scrollbar p-3.5 space-y-4">
-        {/* Grounding & Guardrail Summary */}
-        {(hasGroundingScore || analytics?.abstained) && (
-          <div className="rounded-xl border border-border/80 bg-muted/25 p-3 space-y-2.5">
+      <div className="custom-scrollbar flex-1 divide-y divide-border overflow-y-auto">
+        {hasGroundingScore || analytics?.abstained ? (
+          <section className="space-y-2.5 px-4 py-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                 {analytics?.grounding_status === "grounded" ? (
-                  <ShieldCheck className="w-3.5 h-3.5 text-green" aria-hidden="true" />
+                  <ShieldCheck
+                    className="size-3.5 text-green"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <ShieldAlert className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
+                  <ShieldAlert
+                    className="size-3.5 text-gold"
+                    aria-hidden="true"
+                  />
                 )}
                 Faithfulness Audit
               </span>
-              {hasGroundingScore && (
+              {hasGroundingScore ? (
                 <Badge
-                  variant="outline"
-                  className={
+                  variant={
                     analytics?.grounding_status === "grounded"
-                      ? "bg-green-soft text-green border-green/30 font-mono text-[11px]"
-                      : "bg-gold-soft text-gold border-gold/30 font-mono text-[11px]"
+                      ? "success"
+                      : "warning"
                   }
+                  className="font-mono text-[10px] tabular-nums"
                 >
                   {Number(analytics?.grounding_score).toFixed(1)}%
                 </Badge>
-              )}
+              ) : null}
             </div>
 
-            {analytics?.abstained && (
-              <div className="rounded-lg bg-gold-soft border border-gold/30 px-2.5 py-2 text-[11px] text-foreground">
-                Guardrail abstained ({analytics.abstention_reason || "policy_fallback"}).
+            {analytics?.abstained ? (
+              <div className="rounded-md border border-gold/25 bg-gold-soft px-2.5 py-2 text-[11px] text-foreground">
+                Guardrail abstained (
+                {analytics.abstention_reason || "policy_fallback"}).
               </div>
-            )}
+            ) : null}
 
-            {verdicts.length > 0 && (
+            {verdicts.length > 0 ? (
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground">
-                  <span className="text-green">
-                    {entailedCount} entailed
-                  </span>
-                  <span>&middot;</span>
+                <div className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground tabular-nums">
+                  <span className="text-green">{entailedCount} entailed</span>
+                  <span>·</span>
                   <span>{neutralCount} neutral</span>
-                  <span>&middot;</span>
-                  <span className="text-destructive">{contradictedCount} contradicted</span>
+                  <span>·</span>
+                  <span className="text-destructive">
+                    {contradictedCount} contradicted
+                  </span>
                 </div>
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                <div className="max-h-56 divide-y divide-border overflow-y-auto border-t border-border">
                   {verdicts.map((item, idx) => (
                     <div
                       key={`${idx}-${item.claim.slice(0, 24)}`}
-                      className="rounded-lg border border-border/60 bg-background/70 p-2 space-y-1"
+                      className="space-y-1 py-2"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-[11px] text-foreground leading-snug">{item.claim}</p>
+                        <p className="text-[11px] leading-snug text-foreground">
+                          {item.claim}
+                        </p>
                         <Badge
-                          variant="outline"
-                          className={
+                          variant={
                             item.verdict === "entailed"
-                              ? "text-[9px] shrink-0 bg-green-soft text-green border-green/30"
+                              ? "success"
                               : item.verdict === "contradicted"
-                                ? "text-[9px] shrink-0 bg-destructive-soft text-destructive border-destructive/30"
-                                : "text-[9px] shrink-0 bg-muted text-muted-foreground"
+                                ? "destructive"
+                                : "secondary"
                           }
+                          className="shrink-0 text-[9px]"
                         >
                           {item.verdict}
                         </Badge>
                       </div>
-                      {item.rationale && (
-                        <p className="text-[10px] text-muted-foreground leading-snug">
+                      {item.rationale ? (
+                        <p className="text-[10px] leading-snug text-muted-foreground">
                           {item.rationale}
                         </p>
-                      )}
+                      ) : null}
                     </div>
                   ))}
                 </div>
               </div>
-            )}
-          </div>
-        )}
+            ) : null}
+          </section>
+        ) : null}
 
-        {/* Cited Chunks */}
-        {uniqueCitations.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border/80 p-5 text-center space-y-1.5">
-            <FileText className="w-6 h-6 text-muted-foreground/60 mx-auto" />
-            <p className="text-xs font-medium text-foreground">No citations selected</p>
-            <p className="text-[11px] text-muted-foreground">
-              Send a query or click an assistant reply to inspect its retrieved document excerpts.
-            </p>
+        <section>
+          <div className="bg-muted/20 px-4 py-1.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Cited Excerpts
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {uniqueCitations.map((cit, idx) => {
-              const loc = formatCitationLocation(cit);
-              return (
-                <div
-                  key={cit.chunk_id}
-                  className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-2 hover:border-primary/40 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-primary/10 text-primary text-[10px] font-mono font-semibold shrink-0">
-                          {idx + 1}
-                        </span>
-                        <p
-                          className="text-xs font-semibold text-foreground truncate"
-                          title={cit.filename}
-                        >
-                          {cit.filename}
-                        </p>
-                      </div>
-                      {loc && (
-                        <p className="text-[10px] text-muted-foreground mt-0.5 pl-6.5">{loc}</p>
-                      )}
-                      {cit.kb_name && (
-                        <div className="pl-6.5 mt-1">
-                          <Badge
-                            variant="outline"
-                            className="text-[9px] px-1.5 py-0 h-4 bg-blue-soft text-blue-text border-border"
+          {uniqueCitations.length === 0 ? (
+            <div className="space-y-1.5 px-4 py-8 text-center">
+              <FileText
+                className="mx-auto size-5 text-muted-foreground/50"
+                aria-hidden="true"
+              />
+              <p className="text-xs font-medium text-foreground">
+                No citations selected
+              </p>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Send a query or select an assistant reply to inspect its
+                retrieved document excerpts.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-border">
+              {uniqueCitations.map((cit, idx) => {
+                const loc = formatCitationLocation(cit);
+                return (
+                  <div
+                    key={cit.chunk_id}
+                    className="space-y-2 px-4 py-3 transition-colors hover:bg-muted/25"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex size-4.5 shrink-0 items-center justify-center rounded bg-muted font-mono text-[10px] font-semibold text-foreground tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <p
+                            className="truncate text-xs font-medium text-foreground"
+                            title={cit.filename}
                           >
-                            {cit.kb_name}
-                          </Badge>
+                            {cit.filename}
+                          </p>
                         </div>
-                      )}
+                        {loc ? (
+                          <p className="mt-0.5 pl-6 text-[10px] text-muted-foreground">
+                            {loc}
+                          </p>
+                        ) : null}
+                        {cit.kb_name ? (
+                          <div className="mt-1 pl-6">
+                            <Badge variant="info" className="h-4 px-1.5 text-[9px]">
+                              {cit.kb_name}
+                            </Badge>
+                          </div>
+                        ) : null}
+                      </div>
+                      <Badge
+                        variant="success"
+                        className="shrink-0 font-mono text-[10px] tabular-nums"
+                      >
+                        {formatSimilarityPercent(cit.similarity)}
+                      </Badge>
                     </div>
-                    <Badge
-                      variant="outline"
-                      className="font-mono text-[10px] shrink-0 bg-green-soft text-green border-green/30"
-                    >
-                      {formatSimilarityPercent(cit.similarity)}
-                    </Badge>
+
+                    {cit.excerpt ? (
+                      <p className="line-clamp-5 text-[11px] leading-relaxed text-muted-foreground">
+                        {cit.excerpt}
+                      </p>
+                    ) : null}
+
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="max-w-[140px] truncate font-mono text-[10px] text-muted-foreground">
+                        {cit.chunk_id}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => onPreviewDocument(cit)}
+                      >
+                        <Eye className="size-3" aria-hidden="true" />
+                        Preview
+                      </Button>
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
-                  {cit.excerpt && (
-                    <p className="text-[11px] text-muted-foreground leading-relaxed line-clamp-5">
-                      {cit.excerpt}
-                    </p>
-                  )}
-
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[10px] font-mono text-muted-foreground truncate max-w-[140px]">
-                      {cit.chunk_id}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => onPreviewDocument(cit)}
-                      className="h-7 px-2.5 text-[11px] rounded-lg cursor-pointer"
-                    >
-                      <Eye className="w-3 h-3 mr-1" />
-                      Preview
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Turn Telemetry Footer */}
-        {analytics && (
-          <div className="rounded-xl border border-border/60 bg-muted/15 p-3 text-[11px] space-y-2 text-muted-foreground">
+        {analytics ? (
+          <section className="space-y-2.5 px-4 py-3.5 text-[11px] text-muted-foreground">
             <div className="flex items-center justify-between gap-2">
-              <p className="font-semibold text-foreground text-[11px] flex items-center gap-1.5">
+              <p className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
                 {analytics.abstained ? (
-                  <AlertTriangle className="w-3.5 h-3.5 text-gold" aria-hidden="true" />
+                  <AlertTriangle
+                    className="size-3.5 text-gold"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-green" aria-hidden="true" />
+                  <CheckCircle2
+                    className="size-3.5 text-green"
+                    aria-hidden="true"
+                  />
                 )}
                 Run Telemetry
               </p>
-              {analytics.cache_hit && (
-                <Badge
-                  variant="outline"
-                  className="text-[10px] px-1.5 py-0 bg-green-soft text-green border-green/30"
-                >
-                  Semantic Cache Hit
+              {analytics.cache_hit ? (
+                <Badge variant="success" className="text-[10px]">
+                  Cache Hit
                 </Badge>
-              )}
+              ) : null}
             </div>
-            {analytics.rewritten_query && (
-              <div className="rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5 space-y-0.5">
+
+            {analytics.rewritten_query ? (
+              <div className="space-y-0.5 border-l-2 border-border pl-2.5">
                 <span className="text-[10px] font-medium text-foreground">
                   Rewritten Search Query
                 </span>
-                <p className="text-[10px] font-mono text-muted-foreground break-words">
+                <p className="font-mono text-[10px] break-words text-muted-foreground">
                   {analytics.rewritten_query}
                 </p>
               </div>
-            )}
-            <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px] tabular-nums">
               <span>Latency: {analytics.latency_ms}ms</span>
               <span>Reranker: {analytics.reranker || "none"}</span>
               <span>In Tokens: {analytics.input_tokens}</span>
               <span>Out Tokens: {analytics.output_tokens}</span>
-              {analytics.ttft_ms !== null && analytics.ttft_ms !== undefined && (
+              {analytics.ttft_ms !== null && analytics.ttft_ms !== undefined ? (
                 <span>TTFT: {analytics.ttft_ms}ms</span>
-              )}
-              {analytics.queue_wait_ms !== null && analytics.queue_wait_ms !== undefined && (
+              ) : null}
+              {analytics.queue_wait_ms !== null &&
+              analytics.queue_wait_ms !== undefined ? (
                 <span>Queue Wait: {analytics.queue_wait_ms}ms</span>
-              )}
+              ) : null}
             </div>
-            {analytics.stage_timings_ms && Object.keys(analytics.stage_timings_ms).length > 0 && (
-              <div className="space-y-1 pt-1 border-t border-border/50">
-                <span className="text-[10px] font-medium text-foreground block">
+
+            {analytics.stage_timings_ms &&
+            Object.keys(analytics.stage_timings_ms).length > 0 ? (
+              <div className="space-y-1.5 border-t border-border pt-2.5">
+                <span className="block text-[10px] font-medium text-foreground">
                   Stage Latency Waterfall
                 </span>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {Object.entries(analytics.stage_timings_ms)
                     .filter(([, ms]) => Number(ms) > 0)
                     .map(([stage, ms]) => {
-                      const pct = analytics.latency_ms > 0
-                        ? Math.min(100, Math.max(4, Math.round((Number(ms) / analytics.latency_ms) * 100)))
-                        : 8;
+                      const pct =
+                        analytics.latency_ms > 0
+                          ? Math.min(
+                              100,
+                              Math.max(
+                                4,
+                                Math.round(
+                                  (Number(ms) / analytics.latency_ms) * 100
+                                )
+                              )
+                            )
+                          : 8;
                       return (
                         <div key={stage} className="space-y-0.5">
-                          <div className="flex items-center justify-between text-[10px] font-mono">
+                          <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
                             <span className="truncate">{stage}</span>
                             <span>{ms}ms</span>
                           </div>
-                          <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                             <div
                               className="h-full rounded-full bg-primary/80"
                               style={{ width: `${pct}%` }}
@@ -297,14 +337,18 @@ export function SourcesGroundingDrawer({
                     })}
                 </div>
               </div>
-            )}
-            {(analytics.provider || analytics.model_id) && (
-              <p className="text-[10px] font-mono truncate">
-                Model: {[analytics.provider, analytics.model_id].filter(Boolean).join(" / ")}
+            ) : null}
+
+            {analytics.provider || analytics.model_id ? (
+              <p className="truncate font-mono text-[10px]">
+                Model:{" "}
+                {[analytics.provider, analytics.model_id]
+                  .filter(Boolean)
+                  .join(" / ")}
               </p>
-            )}
-          </div>
-        )}
+            ) : null}
+          </section>
+        ) : null}
       </div>
     </div>
   );

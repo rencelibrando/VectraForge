@@ -4,14 +4,14 @@ import { useState, useRef, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
-  ShieldCheck,
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
+  CheckCircle2,
+  KeyRound,
   Loader2,
   RefreshCw,
-  AlertCircle,
-  CheckCircle2,
-  ArrowLeft,
-  KeyRound,
+  ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/auth-context";
@@ -22,7 +22,12 @@ function VerifyEmailContent() {
   const initialEmail = searchParams.get("email") || "";
   const promptType = searchParams.get("prompt");
 
-  const { verifyOtp, resendVerificationOtp, isAuthenticated, isLoading: isAuthLoading } = useAuth();
+  const {
+    verifyOtp,
+    resendVerificationOtp,
+    isAuthenticated,
+    isLoading: isAuthLoading,
+  } = useAuth();
   const [email] = useState(initialEmail);
   const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [errorMsg, setErrorMsg] = useState("");
@@ -41,19 +46,16 @@ function VerifyEmailContent() {
     };
   }, []);
 
-  // If already authenticated, redirect to dashboard
   useEffect(() => {
     if (!isAuthLoading && isAuthenticated) {
       router.replace("/dashboard");
     }
   }, [isAuthLoading, isAuthenticated, router]);
 
-  // Focus the first digit input on mount
   useEffect(() => {
     inputRefs.current[0]?.focus();
   }, []);
 
-  // Cooldown countdown timer
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const interval = setInterval(() => {
@@ -73,13 +75,15 @@ function VerifyEmailContent() {
       inputRefs.current[index + 1]?.focus();
     }
 
-    // Auto-trigger if all 6 digits are filled
     if (char && index === 5 && newDigits.every((d) => d.length === 1)) {
-      triggerVerification(newDigits.join(""));
+      void triggerVerification(newDigits.join(""));
     }
   };
 
-  const handleKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
     if (e.key === "Backspace" && !digits[index] && index > 0) {
       inputRefs.current[index - 1]?.focus();
     }
@@ -87,7 +91,10 @@ function VerifyEmailContent() {
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    const pasted = e.clipboardData.getData("text").replace(/[^0-9]/g, "").slice(0, 6);
+    const pasted = e.clipboardData
+      .getData("text")
+      .replace(/[^0-9]/g, "")
+      .slice(0, 6);
     if (!pasted) return;
 
     pasteTimersRef.current.forEach(clearTimeout);
@@ -108,7 +115,7 @@ function VerifyEmailContent() {
 
         if (i === pasted.length - 1 && pasted.length === 6) {
           const settleTimer = setTimeout(() => {
-            triggerVerification(pasted);
+            void triggerVerification(pasted);
           }, 180);
           pasteTimersRef.current.push(settleTimer);
         }
@@ -138,14 +145,19 @@ function VerifyEmailContent() {
     setIsVerifying(false);
 
     if (!res.success) {
-      setErrorMsg(res.error || "Invalid or expired verification code. Please check and try again.");
+      setErrorMsg(
+        res.error ||
+          "Invalid or expired verification code. Please check and try again."
+      );
       return;
     }
 
     setIsVerifiedSuccess(true);
-    setSuccessMsg("Email successfully verified! Redirecting to sign in...");
+    setSuccessMsg("Email verified. Redirecting to sign in…");
     setTimeout(() => {
-      router.replace(`/login?verified=true&email=${encodeURIComponent(cleanEmail)}`);
+      router.replace(
+        `/login?verified=true&email=${encodeURIComponent(cleanEmail)}`
+      );
     }, 1200);
   };
 
@@ -153,7 +165,9 @@ function VerifyEmailContent() {
     if (resendCooldown > 0 || isResending) return;
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
-      setErrorMsg("Please enter your email address to receive a verification code.");
+      setErrorMsg(
+        "Please enter your email address to receive a verification code."
+      );
       return;
     }
 
@@ -165,59 +179,83 @@ function VerifyEmailContent() {
     setIsResending(false);
 
     if (res.success) {
-      setSuccessMsg("A new 6-digit verification code has been dispatched to your email.");
+      setSuccessMsg(
+        "A new 6-digit verification code has been dispatched to your email."
+      );
       setResendCooldown(60);
       setDigits(["", "", "", "", "", ""]);
       inputRefs.current[0]?.focus();
     } else {
-      setErrorMsg(res.error || "Failed to resend verification code. Please try again shortly.");
+      setErrorMsg(
+        res.error ||
+          "Failed to resend verification code. Please try again shortly."
+      );
     }
   };
 
   return (
-    <div className="w-full max-w-md mx-auto space-y-6 animate-fade-in py-2">
-      <div className="space-y-2 text-center">
-        <KeyRound className="w-8 h-8 text-primary mx-auto mb-2" />
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+    <div className="mx-auto w-full max-w-sm space-y-6 py-2">
+      <div className="space-y-1.5 text-left">
+        <div className="mb-2 flex size-9 items-center justify-center rounded-md border border-border bg-muted text-foreground">
+          <KeyRound className="size-4" aria-hidden="true" />
+        </div>
+        <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">
           Enter Verification Code
         </h1>
-        <p className="text-xs sm:text-sm text-muted-foreground max-w-sm mx-auto">
-          Please enter the 6-digit confirmation code sent to your email to verify your account.
+        <p className="text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+          Enter the 6-digit confirmation code sent to{" "}
+          {email ? (
+            <span className="font-medium text-foreground">{email}</span>
+          ) : (
+            "your email"
+          )}{" "}
+          to verify your account.
         </p>
 
-        {promptType === "existing" && (
-          <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-300 text-xs sm:text-sm text-left mt-3">
-            <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        {promptType === "existing" ? (
+          <div
+            role="status"
+            className="mt-3 flex items-start gap-2.5 rounded-lg border border-gold/25 bg-gold-soft p-3 text-left text-xs text-gold"
+          >
+            <ShieldCheck
+              className="mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
             <span>
-              <strong>Verification required to proceed:</strong> A fresh 6-digit code has been sent to your email. Please enter it below to verify your account.
+              <strong>Verification required:</strong> A fresh 6-digit code has
+              been sent to your email. Enter it below to continue.
             </span>
           </div>
-        )}
+        ) : null}
       </div>
 
-      {/* Error alert */}
-      {errorMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs sm:text-sm animate-shake">
-          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+      {errorMsg ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-destructive/25 bg-destructive-soft p-3 text-xs text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="leading-snug">{errorMsg}</span>
         </div>
-      )}
+      ) : null}
 
-      {/* Success alert */}
-      {successMsg && (
-        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm">
-          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+      {successMsg ? (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-lg border border-green/25 bg-green-soft p-3 text-xs text-green"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="leading-snug">{successMsg}</span>
         </div>
-      )}
+      ) : null}
 
-      {/* Verification Card */}
-      <div className="p-6 rounded-2xl bg-card border border-border shadow-sm space-y-6">
-        {/* 6 Digit Input Boxes */}
-        <div className="flex justify-center gap-2 sm:gap-2.5" onPaste={handlePaste}>
+      <div className="space-y-5">
+        <div className="flex justify-center gap-2" onPaste={handlePaste}>
           {digits.map((digit, idx) => (
             <input
               key={idx}
+              id={`verify-otp-digit-${idx + 1}`}
+              name={`verify_otp_digit_${idx + 1}`}
               ref={(el) => {
                 inputRefs.current[idx] = el;
               }}
@@ -227,66 +265,77 @@ function VerifyEmailContent() {
               maxLength={1}
               value={digit}
               disabled={isVerifying || isVerifiedSuccess}
+              aria-label={`Confirmation digit ${idx + 1} of 6`}
               onChange={(e) => handleDigitChange(idx, e.target.value)}
               onKeyDown={(e) => handleKeyDown(idx, e)}
-              className={`w-11 h-13 sm:w-12 sm:h-14 text-center text-xl font-bold rounded-xl border transition-all duration-200 text-foreground transform ${
+              className={`h-12 w-10 rounded-md border text-center text-lg font-semibold tabular-nums transition-[border-color,background-color,color] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:w-11 ${
                 isVerifiedSuccess
-                  ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 ring-2 ring-emerald-500/30 scale-105"
+                  ? "border-green bg-green-soft text-green"
                   : digit
-                    ? "border-primary bg-primary/5 ring-1 ring-primary/30 scale-[1.02]"
-                    : "border-border bg-muted/20 hover:border-border/80 scale-100"
-              } focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none`}
+                    ? "border-primary bg-muted/50 text-foreground"
+                    : "border-input bg-background text-foreground"
+              }`}
             />
           ))}
         </div>
 
-        {/* Submit button */}
         <Button
           type="button"
-          onClick={() => triggerVerification()}
-          disabled={isVerifying || isVerifiedSuccess || digits.some((d) => !d)}
-          className="w-full h-11 text-sm font-semibold rounded-xl"
+          size="lg"
+          onClick={() => void triggerVerification()}
+          disabled={
+            isVerifying || isVerifiedSuccess || digits.some((d) => !d)
+          }
+          className="w-full"
         >
           {isVerifying || isVerifiedSuccess ? (
             <>
-              <Loader2 className="w-4 h-4 animate-spin mr-2" />
-              {isVerifiedSuccess ? "Verified! Redirecting..." : "Verifying Code..."}
+              <Loader2 className="animate-spin" aria-hidden="true" />
+              {isVerifiedSuccess
+                ? "Verified! Redirecting…"
+                : "Verifying Code…"}
             </>
           ) : (
             <>
               Verify &amp; Enter VectraForge
-              <ArrowRight className="w-4 h-4 ml-2" />
+              <ArrowRight aria-hidden="true" />
             </>
           )}
         </Button>
 
-        {/* Resend actions */}
-        <div className="flex items-center justify-between text-xs pt-3 border-t border-border">
-          <span className="text-muted-foreground">Didn&apos;t receive the email?</span>
+        <div className="flex items-center justify-between border-t border-border pt-3 text-xs">
+          <span className="text-muted-foreground">
+            Didn&apos;t receive the email?
+          </span>
           <button
             type="button"
-            onClick={handleResend}
+            onClick={() => void handleResend()}
             disabled={resendCooldown > 0 || isResending}
-            className="font-medium text-primary hover:underline disabled:opacity-50 disabled:no-underline flex items-center gap-1.5 cursor-pointer"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50 disabled:no-underline"
           >
-            {isResending && <RefreshCw className="w-3 h-3 animate-spin" />}
-            {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend Code"}
+            {isResending ? (
+              <RefreshCw className="size-3 animate-spin" aria-hidden="true" />
+            ) : null}
+            <span className="tabular-nums">
+              {resendCooldown > 0
+                ? `Resend in ${resendCooldown}s`
+                : "Resend Code"}
+            </span>
           </button>
         </div>
       </div>
 
-      {/* Navigation links */}
-      <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
+      <div className="flex items-center justify-between border-t border-border pt-4 text-xs text-muted-foreground">
         <Link
           href="/signup"
-          className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex items-center gap-1 rounded transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <ArrowLeft className="w-3 h-3" />
+          <ArrowLeft className="size-3" aria-hidden="true" />
           Back to Registration
         </Link>
         <Link
           href="/login"
-          className="text-primary hover:underline font-medium"
+          className="rounded font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           Already verified? Sign In
         </Link>
@@ -299,9 +348,14 @@ export default function VerifyEmailPage() {
   return (
     <Suspense
       fallback={
-        <div className="w-full max-w-md mx-auto py-12 flex flex-col items-center justify-center space-y-4">
-          <Loader2 className="w-8 h-8 animate-spin text-primary" />
-          <p className="text-sm text-muted-foreground">Loading verification portal...</p>
+        <div className="mx-auto flex w-full max-w-sm flex-col items-center justify-center gap-3 py-12">
+          <Loader2
+            className="size-5 animate-spin text-primary"
+            aria-hidden="true"
+          />
+          <p className="text-xs text-muted-foreground">
+            Loading verification portal…
+          </p>
         </div>
       }
     >

@@ -34,153 +34,163 @@ export function RetrievalResultsView({
 
   if (!query) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2.5">
-        <div className="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center">
-          <FileSearch className="w-5 h-5" />
+      <div className="flex flex-1 flex-col items-center justify-center space-y-2.5 p-8 text-center">
+        <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground">
+          <FileSearch className="size-5" aria-hidden="true" />
         </div>
-        <h3 className="text-sm font-semibold text-foreground">Retrieval-Only Inspector</h3>
-        <p className="text-xs text-muted-foreground max-w-md">
-          Debug raw hybrid vector similarity, full-text rank, RRF fusion, and reranker scores
-          against your active index version without spending LLM generation tokens.
+        <h3 className="text-sm font-semibold text-foreground">
+          Retrieval-Only Inspector
+        </h3>
+        <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+          Debug raw hybrid vector similarity, full-text rank, RRF fusion, and
+          reranker scores against your active index version without spending LLM
+          generation tokens.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
-        <div className="space-y-0.5 min-w-0">
-          <p className="text-xs font-semibold text-foreground truncate">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-2.5 sm:px-6">
+        <div className="min-w-0 space-y-0.5">
+          <p className="truncate text-xs font-semibold text-foreground">
             Results for &ldquo;{query}&rdquo;
           </p>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
             {chunks.length} {chunks.length === 1 ? "chunk" : "chunks"} matched
             {indexVersion ? ` · index v${indexVersion}` : ""}
             {reranker ? ` · reranker: ${reranker}` : ""}
             {latencyMs !== null ? ` · ${latencyMs}ms` : ""}
           </p>
         </div>
-        {abstained && (
-          <Badge
-            variant="outline"
-            className="bg-gold-soft text-gold border-gold/30 text-[11px]"
-          >
+        {abstained ? (
+          <Badge variant="warning" className="text-[11px]">
             Blocked by input guardrail
           </Badge>
-        )}
+        ) : null}
       </div>
 
-      {chunks.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-          No chunks met the Knowledge Base similarity threshold and metadata filter.
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {chunks.map((chunk, idx) => {
-            const loc = formatCitationLocation({ metadata: chunk.metadata });
-            return (
-              <div
-                key={chunk.chunk_id}
-                className="rounded-xl border border-border/80 bg-card p-3.5 space-y-2.5 shadow-2xs"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <Badge variant="secondary" className="font-mono text-[10px]">
-                      #{idx + 1}
-                    </Badge>
-                    <span className="text-xs font-semibold text-foreground truncate">
-                      {chunk.filename}
-                    </span>
-                    {loc && (
-                      <Badge variant="outline" className="text-[10px]">
-                        {loc}
+      <div className="custom-scrollbar flex-1 overflow-y-auto">
+        {chunks.length === 0 ? (
+          <div className="px-6 py-12 text-center text-xs text-muted-foreground">
+            No chunks met the Knowledge Base similarity threshold and metadata
+            filter.
+          </div>
+        ) : (
+          <div className="divide-y divide-border">
+            {chunks.map((chunk, idx) => {
+              const loc = formatCitationLocation({ metadata: chunk.metadata });
+              return (
+                <article
+                  key={chunk.chunk_id}
+                  className="space-y-2.5 px-4 py-4 transition-colors hover:bg-muted/20 sm:px-6"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="secondary"
+                        className="font-mono text-[10px] tabular-nums"
+                      >
+                        #{idx + 1}
                       </Badge>
-                    )}
-                    <Badge variant="outline" className="text-[10px] font-mono">
-                      <Layers className="w-2.5 h-2.5 mr-1" />
-                      chunk {chunk.chunk_index}
-                    </Badge>
+                      <span className="truncate text-xs font-semibold text-foreground">
+                        {chunk.filename}
+                      </span>
+                      {loc ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          {loc}
+                        </Badge>
+                      ) : null}
+                      <Badge
+                        variant="outline"
+                        className="font-mono text-[10px] tabular-nums"
+                      >
+                        <Layers className="size-2.5" aria-hidden="true" />
+                        chunk {chunk.chunk_index}
+                      </Badge>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(chunk.content);
+                            setCopiedId(chunk.chunk_id);
+                            setTimeout(() => setCopiedId(null), 1500);
+                          } catch {}
+                        }}
+                      >
+                        {copiedId === chunk.chunk_id ? (
+                          <>
+                            <Check
+                              className="size-3 text-green"
+                              aria-hidden="true"
+                            />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="size-3" aria-hidden="true" />
+                            Copy
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() =>
+                          onPreviewDocument(retrievedChunkToCitation(chunk))
+                        }
+                      >
+                        <Eye className="size-3" aria-hidden="true" />
+                        Preview
+                      </Button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(chunk.content);
-                          setCopiedId(chunk.chunk_id);
-                          setTimeout(() => setCopiedId(null), 1500);
-                        } catch {}
-                      }}
-                      className="h-7 px-2 text-[11px] cursor-pointer"
-                    >
-                      {copiedId === chunk.chunk_id ? (
-                        <>
-                          <Check className="w-3 h-3 mr-1 text-green" aria-hidden="true" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3 mr-1" />
-                          Copy
-                        </>
-                      )}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => onPreviewDocument(retrievedChunkToCitation(chunk))}
-                      className="h-7 px-2.5 text-[11px] rounded-lg cursor-pointer"
-                    >
-                      <Eye className="w-3 h-3 mr-1" />
-                      Preview
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Hybrid Scoring Strip */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                  <Badge
-                    variant="outline"
-                    className="bg-blue-soft text-blue-text border-blue-text/30"
-                  >
-                    vec: {formatSimilarityPercent(chunk.vector_similarity)}
-                  </Badge>
-                  <Badge variant="outline">fts: {chunk.fts_rank.toFixed(4)}</Badge>
-                  <Badge variant="outline">rrf: {chunk.rrf_score.toFixed(4)}</Badge>
-                  {chunk.rerank_score !== null && chunk.rerank_score !== undefined && (
-                    <Badge
-                      variant="outline"
-                      className="bg-green-soft text-green border-green/30"
-                    >
-                      rerank: {chunk.rerank_score.toFixed(4)}
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                    <Badge variant="info">
+                      vec: {formatSimilarityPercent(chunk.vector_similarity)}
                     </Badge>
-                  )}
-                </div>
+                    <Badge variant="outline">
+                      fts: {chunk.fts_rank.toFixed(4)}
+                    </Badge>
+                    <Badge variant="outline">
+                      rrf: {chunk.rrf_score.toFixed(4)}
+                    </Badge>
+                    {chunk.rerank_score !== null &&
+                    chunk.rerank_score !== undefined ? (
+                      <Badge variant="success">
+                        rerank: {chunk.rerank_score.toFixed(4)}
+                      </Badge>
+                    ) : null}
+                  </div>
 
-                <p className="text-xs sm:text-[13px] text-foreground whitespace-pre-wrap leading-relaxed">
-                  {chunk.content}
-                </p>
+                  <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground sm:text-[13px]">
+                    {chunk.content}
+                  </p>
 
-                {chunk.metadata && Object.keys(chunk.metadata).length > 0 && (
-                  <details className="text-[11px] text-muted-foreground">
-                    <summary className="cursor-pointer hover:text-foreground select-none">
-                      Chunk metadata
-                    </summary>
-                    <pre className="mt-1.5 rounded-lg bg-muted/40 border border-border/60 p-2 overflow-x-auto text-[10px] font-mono">
-                      {JSON.stringify(chunk.metadata, null, 2)}
-                    </pre>
-                  </details>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+                  {chunk.metadata && Object.keys(chunk.metadata).length > 0 ? (
+                    <details className="text-[11px] text-muted-foreground">
+                      <summary className="cursor-pointer select-none hover:text-foreground">
+                        Chunk metadata
+                      </summary>
+                      <pre className="mt-1.5 overflow-x-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[10px]">
+                        {JSON.stringify(chunk.metadata, null, 2)}
+                      </pre>
+                    </details>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

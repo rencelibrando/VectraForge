@@ -12,11 +12,18 @@ import {
   Search,
   ShieldAlert,
 } from "lucide-react";
-import { PageHeader, PageShell, StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  MetricStrip,
+  MetricStripItem,
+  PageHeader,
+  PageShell,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { TraceDetailDialog, TraceOutcomePill } from "@/components/traces/trace-detail-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { useWorkspace } from "@/context/workspace-context";
@@ -140,9 +147,9 @@ function QueryTracesContent({
             variant="outline"
             size="sm"
             onClick={() => void loadTraces()}
-            className="rounded-xl cursor-pointer"
+            className="cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+            <RefreshCw className={loading ? "animate-spin" : undefined} aria-hidden="true" />
             Refresh
           </Button>
         }
@@ -154,315 +161,306 @@ function QueryTracesContent({
         </StatusBanner>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Matching Traces</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {summary?.total ?? 0}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {summary?.error_count ?? 0} error{(summary?.error_count ?? 0) === 1 ? "" : "s"}
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <Activity className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
+      <MetricStrip columns={4}>
+        <MetricStripItem
+          label="Matching Traces"
+          value={(summary?.total ?? 0).toLocaleString()}
+          subtext={`${summary?.error_count ?? 0} error${(summary?.error_count ?? 0) === 1 ? "" : "s"}`}
+          icon={<Activity className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Cache Hit Rate"
+          value={summary ? `${summary.cache_hit_rate_pct}%` : "--"}
+          subtext="Semantic cache bypass"
+          icon={<DatabaseZap className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="Abstained / Blocked"
+          value={abstainedOrBlocked.toLocaleString()}
+          subtext={`${summary?.abstained_count ?? 0} abstained · ${summary?.blocked_count ?? 0} blocked`}
+          icon={<ShieldAlert className="size-3.5" aria-hidden="true" />}
+        />
+        <MetricStripItem
+          label="p95 Latency"
+          value={formatDurationMs(summary?.p95_latency_ms)}
+          subtext="Across matching traces"
+          icon={<Clock className="size-3.5" aria-hidden="true" />}
+        />
+      </MetricStrip>
 
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Cache Hit Rate</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {summary ? `${summary.cache_hit_rate_pct}%` : "--"}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Semantic cache bypass</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-green-soft flex items-center justify-center text-green">
-              <DatabaseZap className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
+      <div className="space-y-2.5">
+        <FilterToolbar className="items-stretch">
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setOffset(0);
+              }}
+              placeholder="Search query preview, response, model, or error code…"
+              aria-label="Search query traces"
+              className="bg-card pl-8"
+            />
+          </div>
 
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">Abstained / Blocked</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {abstainedOrBlocked}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {summary?.abstained_count ?? 0} abstained · {summary?.blocked_count ?? 0} blocked
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-gold-soft flex items-center justify-center text-primary">
-              <ShieldAlert className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">p95 Latency</p>
-              <p className="text-2xl font-bold text-foreground tabular-nums mt-1">
-                {formatDurationMs(summary?.p95_latency_ms)}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">Across matching traces</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center text-foreground">
-              <Clock className="w-5 h-5" aria-hidden="true" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card className="border-border bg-card">
-        <CardContent className="p-4 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="relative lg:col-span-2">
-              <Search
-                className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <Input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-36">
+              <SelectField
+                ariaLabel="Filter by time window"
+                size="sm"
+                value={days}
+                onValueChange={(v) => {
+                  setDays(v);
                   setOffset(0);
                 }}
-                placeholder="Search query preview, response, model, or error code..."
-                aria-label="Search query traces"
-                className="pl-9 rounded-xl"
+                options={[
+                  { value: "7", label: "Last 7 Days" },
+                  { value: "30", label: "Last 30 Days" },
+                  { value: "all", label: "All Time" },
+                ]}
               />
             </div>
 
-            <SelectField
-              ariaLabel="Filter by time window"
-              value={days}
-              onValueChange={(v) => {
-                setDays(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "7", label: "Last 7 Days" },
-                { value: "30", label: "Last 30 Days" },
-                { value: "all", label: "All Time" },
-              ]}
-            />
+            <div className="w-44">
+              <SelectField
+                ariaLabel="Filter by Knowledge Base"
+                size="sm"
+                value={kbId}
+                onValueChange={(v) => {
+                  setKbId(v);
+                  setOffset(0);
+                }}
+                options={[
+                  { value: "all", label: "All Knowledge Bases" },
+                  ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
+                ]}
+              />
+            </div>
 
-            <SelectField
-              ariaLabel="Filter by Knowledge Base"
-              value={kbId}
-              onValueChange={(v) => {
-                setKbId(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All Knowledge Bases" },
-                ...knowledgeBases.map((kb) => ({ value: kb.id, label: kb.name })),
-              ]}
-            />
+            <div className="w-36">
+              <SelectField
+                ariaLabel="Filter by traffic source"
+                size="sm"
+                value={source}
+                onValueChange={(v) => {
+                  setSource(v);
+                  setOffset(0);
+                }}
+                options={[
+                  { value: "all", label: "All Sources" },
+                  { value: "playground", label: "Playground" },
+                  { value: "api", label: "API (/v1)" },
+                ]}
+              />
+            </div>
+
+            <div className="w-40">
+              <SelectField
+                ariaLabel="Filter by request type"
+                size="sm"
+                value={eventType}
+                onValueChange={(v) => {
+                  setEventType(v);
+                  setOffset(0);
+                }}
+                options={[
+                  { value: "all", label: "Chat & Retrieve" },
+                  { value: "chat_completion", label: "Chat Completion" },
+                  { value: "retrieve", label: "Retrieve Only" },
+                ]}
+              />
+            </div>
+
+            <div className="w-40">
+              <SelectField
+                ariaLabel="Filter by outcome"
+                size="sm"
+                value={outcome}
+                onValueChange={(v) => {
+                  setOutcome(v);
+                  setOffset(0);
+                }}
+                options={[
+                  { value: "all", label: "All Outcomes" },
+                  { value: "ok", label: "OK" },
+                  { value: "abstained", label: "Abstained" },
+                  { value: "guardrail_blocked", label: "Guardrail Blocked" },
+                  { value: "error", label: "Error" },
+                ]}
+              />
+            </div>
+
+            <div className="w-32">
+              <SelectField
+                ariaLabel="Filter by cache hit"
+                size="sm"
+                value={cacheHit}
+                onValueChange={(v) => {
+                  setCacheHit(v);
+                  setOffset(0);
+                }}
+                options={[
+                  { value: "all", label: "Cache: All" },
+                  { value: "true", label: "Cache Hit" },
+                  { value: "false", label: "Cache Miss" },
+                ]}
+              />
+            </div>
           </div>
+        </FilterToolbar>
+      </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <SelectField
-              ariaLabel="Filter by traffic source"
-              value={source}
-              onValueChange={(v) => {
-                setSource(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All Sources" },
-                { value: "playground", label: "Playground" },
-                { value: "api", label: "API (/v1)" },
-              ]}
-            />
-
-            <SelectField
-              ariaLabel="Filter by request type"
-              value={eventType}
-              onValueChange={(v) => {
-                setEventType(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "Chat & Retrieve" },
-                { value: "chat_completion", label: "Chat Completion" },
-                { value: "retrieve", label: "Retrieve Only" },
-              ]}
-            />
-
-            <SelectField
-              ariaLabel="Filter by outcome"
-              value={outcome}
-              onValueChange={(v) => {
-                setOutcome(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "All Outcomes" },
-                { value: "ok", label: "OK" },
-                { value: "abstained", label: "Abstained" },
-                { value: "guardrail_blocked", label: "Guardrail Blocked" },
-                { value: "error", label: "Error" },
-              ]}
-            />
-
-            <SelectField
-              ariaLabel="Filter by cache hit"
-              value={cacheHit}
-              onValueChange={(v) => {
-                setCacheHit(v);
-                setOffset(0);
-              }}
-              options={[
-                { value: "all", label: "Cache: All" },
-                { value: "true", label: "Cache Hit" },
-                { value: "false", label: "Cache Miss" },
-              ]}
-            />
+      <DataTableShell
+        loading={loading && traces.length === 0}
+        loadingState={
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+            Loading query traces…
           </div>
-        </CardContent>
-      </Card>
-
-      <Card className="border-border bg-card overflow-hidden">
-        <CardContent className="p-0">
-          {loading && traces.length === 0 ? (
-            <div className="py-16 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-              Loading query traces...
-            </div>
-          ) : traces.length === 0 ? (
-            <div className="py-16 text-center px-4">
-              <p className="text-sm font-medium text-foreground">No matching query traces</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Run a query in RAG Playground or call /v1/retrieve or /v1/chat to populate traces.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
-                    <th className="py-3 px-4">Time</th>
-                    <th className="py-3 px-4">Query</th>
-                    <th className="py-3 px-4">KB / Source</th>
-                    <th className="py-3 px-4">Outcome</th>
-                    <th className="py-3 px-4 text-right">Latency</th>
-                    <th className="py-3 px-4 text-right">Grounding</th>
-                    <th className="py-3 px-4 text-right">Tokens</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {traces.map((tr) => (
-                    <tr
-                      key={tr.id}
-                      onClick={() => setSelectedTraceId(tr.id)}
-                      className="hover:bg-accent/25 transition-colors cursor-pointer"
-                    >
-                      <td className="py-3 px-4 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-                        {formatTraceTime(tr.created_at)}
-                      </td>
-                      <td className="py-3 px-4 max-w-[320px]">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedTraceId(tr.id);
-                          }}
-                          className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-md cursor-pointer"
-                        >
-                          <p className="text-sm font-medium text-foreground truncate">
-                            {tr.query_preview || (
-                              <span className="italic text-muted-foreground font-normal">
-                                Telemetry only
-                              </span>
-                            )}
-                          </p>
-                        </button>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">
-                          <span>{tr.event_type === "retrieve" ? "Retrieve" : "Chat"}</span>
-                          {tr.model_id && (
-                            <>
-                              <span>·</span>
-                              <span className="truncate">{tr.model_id}</span>
-                            </>
-                          )}
-                          {tr.cache_hit && (
-                            <Badge variant="outline" className="text-[10px] py-0 px-1.5 bg-green-soft text-green border-green/30">
-                              Cached
-                            </Badge>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <p className="text-xs font-medium text-foreground truncate max-w-[160px]">
-                          {tr.kb_name || "--"}
-                        </p>
-                        <p className="text-[11px] text-muted-foreground">
-                          {tr.source === "api"
-                            ? `API · ${tr.api_key_prefix || "key"}`
-                            : tr.actor_name || "Playground"}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <TraceOutcomePill outcome={tr.outcome} />
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-right text-xs font-mono tabular-nums text-foreground">
-                        {formatDurationMs(tr.latency_ms)}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-right text-xs font-mono tabular-nums text-muted-foreground">
-                        {tr.grounding_score !== null ? `${tr.grounding_score}%` : "--"}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-right text-xs font-mono tabular-nums text-muted-foreground">
-                        {tr.input_tokens + tr.output_tokens}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {total > PAGE_SIZE && (
-            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
-              <span>
+        }
+        empty={!loading && traces.length === 0}
+        emptyState={
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">No matching query traces</p>
+            <p className="text-xs text-muted-foreground">
+              Run a query in RAG Playground or call /v1/retrieve or /v1/chat to populate traces.
+            </p>
+          </div>
+        }
+        footer={
+          total > PAGE_SIZE ? (
+            <>
+              <span className="tabular-nums">
                 Showing {offset + 1}-{Math.min(offset + traces.length, total)} of {total} traces
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset === 0}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronLeft aria-hidden="true" />
                   Prev
                 </Button>
-                <span className="tabular-nums">
-                  Page {page} / {totalPages}
+                <span className="px-1 font-mono tabular-nums">
+                  {page} / {totalPages}
                 </span>
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="outline"
                   disabled={offset + PAGE_SIZE >= total}
                   onClick={() => setOffset(offset + PAGE_SIZE)}
-                  className="h-7 px-2 rounded-lg cursor-pointer"
+                  className="cursor-pointer"
                 >
                   Next
-                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ChevronRight aria-hidden="true" />
                 </Button>
               </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            </>
+          ) : undefined
+        }
+      >
+        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Time
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Query
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                KB / Source
+              </th>
+              <th scope="col" className="px-4 py-2.5 font-medium">
+                Outcome
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Latency
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Grounding
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                Tokens
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {traces.map((tr) => (
+              <tr
+                key={tr.id}
+                onClick={() => setSelectedTraceId(tr.id)}
+                className="cursor-pointer transition-colors hover:bg-muted/40"
+              >
+                <td className="px-4 py-3 align-middle whitespace-nowrap text-muted-foreground tabular-nums">
+                  {formatTraceTime(tr.created_at)}
+                </td>
+                <td className="max-w-[340px] px-4 py-3 align-middle">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedTraceId(tr.id);
+                    }}
+                    className="w-full cursor-pointer rounded text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                  >
+                    <p className="truncate text-[13px] font-medium text-foreground">
+                      {tr.query_preview || (
+                        <span className="font-normal italic text-muted-foreground">
+                          Telemetry only
+                        </span>
+                      )}
+                    </p>
+                  </button>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{tr.event_type === "retrieve" ? "Retrieve" : "Chat"}</span>
+                    {tr.model_id && (
+                      <>
+                        <span>&middot;</span>
+                        <span className="truncate font-mono">{tr.model_id}</span>
+                      </>
+                    )}
+                    {tr.cache_hit && (
+                      <Badge variant="success" className="text-[10px]">
+                        Cached
+                      </Badge>
+                    )}
+                  </div>
+                </td>
+                <td className="px-4 py-3 align-middle whitespace-nowrap">
+                  <p className="max-w-[160px] truncate font-medium text-foreground">
+                    {tr.kb_name || "--"}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {tr.source === "api"
+                      ? `API · ${tr.api_key_prefix || "key"}`
+                      : tr.actor_name || "Playground"}
+                  </p>
+                </td>
+                <td className="px-4 py-3 align-middle whitespace-nowrap">
+                  <TraceOutcomePill outcome={tr.outcome} />
+                </td>
+                <td className="px-4 py-3 text-right align-middle font-mono whitespace-nowrap text-foreground tabular-nums">
+                  {formatDurationMs(tr.latency_ms)}
+                </td>
+                <td className="px-4 py-3 text-right align-middle font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+                  {tr.grounding_score !== null ? `${tr.grounding_score}%` : "--"}
+                </td>
+                <td className="px-4 py-3 text-right align-middle font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+                  {(tr.input_tokens + tr.output_tokens).toLocaleString()}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </DataTableShell>
 
       <TraceDetailDialog
         workspaceId={activeWorkspaceId}

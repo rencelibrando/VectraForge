@@ -13,10 +13,16 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  DataTableShell,
+  FilterToolbar,
+  MetricStrip,
+  MetricStripItem,
+  StatusBanner,
+} from "@/components/layout/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { apiFetch, apiFetchRaw, ApiError } from "@/lib/api-client";
 import { formatMetricPercent } from "@/lib/eval-studio";
 import type {
@@ -42,13 +48,38 @@ interface KbEvalStudioTabProps {
 
 const ACTIVE_RUN_STATUSES = new Set<EvalRunStatus>(["queued", "running"]);
 
-function statusBadgeClass(status: EvalRunStatus): string {
-  if (status === "completed") return "bg-green-soft text-green border-green/30";
-  if (status === "failed") return "bg-destructive/10 text-destructive border-destructive/30";
-  if (status === "cancelled" || status === "queued" || status === "running") {
-    return "bg-gold-soft text-gold border-gold/30";
-  }
-  return "";
+const SUBVIEW_OPTIONS = [
+  {
+    value: "studio" as const,
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <FlaskConical className="size-3.5" aria-hidden="true" />
+        Datasets &amp; Runs
+      </span>
+    ),
+  },
+  {
+    value: "compare" as const,
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <GitCompare className="size-3.5" aria-hidden="true" />
+        A/B Compare
+      </span>
+    ),
+  },
+];
+
+const RESULTS_FILTER_OPTIONS = [
+  { value: "all" as const, label: "All" },
+  { value: "failures" as const, label: "Failures" },
+  { value: "abstained" as const, label: "Abstained" },
+];
+
+function runStatusVariant(status: EvalRunStatus): "success" | "destructive" | "warning" | "outline" {
+  if (status === "completed") return "success";
+  if (status === "failed") return "destructive";
+  if (status === "cancelled" || status === "queued" || status === "running") return "warning";
+  return "outline";
 }
 
 export function KbEvalStudioTab({
@@ -333,9 +364,9 @@ export function KbEvalStudioTab({
 
   if (loadingStudio) {
     return (
-      <div className="py-12 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-        Loading Eval Studio...
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+        <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+        Loading Eval Studio…
       </div>
     );
   }
@@ -344,29 +375,13 @@ export function KbEvalStudioTab({
     <div className="space-y-4">
       {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={subView === "studio" ? "default" : "outline"}
-            onClick={() => setSubView("studio")}
-            className="h-8 text-xs rounded-xl cursor-pointer"
-          >
-            <FlaskConical className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-            Datasets &amp; Runs
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={subView === "compare" ? "default" : "outline"}
-            onClick={() => setSubView("compare")}
-            className="h-8 text-xs rounded-xl cursor-pointer"
-          >
-            <GitCompare className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-            A/B Compare
-          </Button>
-        </div>
+      <FilterToolbar>
+        <SegmentedControlField
+          ariaLabel="Evaluation Studio view"
+          value={subView}
+          onValueChange={setSubView}
+          options={SUBVIEW_OPTIONS}
+        />
 
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
@@ -380,9 +395,9 @@ export function KbEvalStudioTab({
                 setDatasetModalMode("dataset");
                 setDatasetModalOpen(true);
               }}
-              className="h-8 text-xs rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+              <Plus aria-hidden="true" />
               New Dataset
             </Button>
             <Button
@@ -390,14 +405,14 @@ export function KbEvalStudioTab({
               size="sm"
               disabled={datasets.length === 0}
               onClick={() => setLauncherOpen(true)}
-              className="h-8 text-xs rounded-xl cursor-pointer"
+              className="cursor-pointer"
             >
-              <Play className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+              <Play aria-hidden="true" />
               Run Evaluation
             </Button>
           </div>
         )}
-      </div>
+      </FilterToolbar>
 
       {subView === "compare" ? (
         <EvalCompareView
@@ -409,449 +424,424 @@ export function KbEvalStudioTab({
           onRunBIdChange={setCompareRunBId}
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-5 space-y-4 min-w-0">
-            <Card className="rounded-2xl border-border bg-card">
-              <CardHeader className="pb-2.5 flex flex-row items-center justify-between gap-2">
-                <CardTitle className="text-sm">Evaluation Datasets ({datasets.length})</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {datasets.length === 0 ? (
-                  <p className="text-xs text-muted-foreground py-4 text-center">
-                    No datasets yet. Create a golden Q&amp;A dataset or save turns from Playground.
-                  </p>
-                ) : (
-                  datasets.map((ds) => {
-                    const isSelected = ds.id === selectedDatasetId;
-                    return (
-                      <div
-                        key={ds.id}
-                        className={`rounded-xl border p-2.5 transition-colors ${
-                          isSelected
-                            ? "border-primary/50 bg-primary/5"
-                            : "border-border/80 bg-muted/10 hover:bg-muted/25"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedDatasetId(ds.id)}
-                            className="text-left min-w-0 flex-1 cursor-pointer"
-                          >
-                            <p className="text-xs font-semibold text-foreground truncate">
-                              {ds.name}
-                            </p>
-                            {ds.description && (
-                              <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                                {ds.description}
-                              </p>
-                            )}
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <Badge variant="outline" className="text-[10px] font-mono">
-                              {ds.case_count} cases
-                            </Badge>
-                            {canEdit && (
-                              <>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  aria-label={`Edit dataset ${ds.name}`}
-                                  onClick={() => {
-                                    setEditingDataset(ds);
-                                    setEditingCase(null);
-                                    setDatasetModalMode("dataset");
-                                    setDatasetModalOpen(true);
-                                  }}
-                                  className="h-7 w-7 p-0 cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3" aria-hidden="true" />
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  aria-label={`Delete dataset ${ds.name}`}
-                                  onClick={() => void handleDeleteDataset(ds.id)}
-                                  className="h-7 w-7 p-0 text-destructive hover:bg-destructive/10 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" aria-hidden="true" />
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </CardContent>
-            </Card>
-
-            {selectedDataset && (
-              <Card className="rounded-2xl border-border bg-card">
-                <CardHeader className="pb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <CardTitle className="text-sm truncate">
-                    Cases: {selectedDataset.name}
-                  </CardTitle>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {canEdit && (
-                      <Button
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="min-w-0 space-y-4 lg:col-span-5">
+            <DataTableShell
+              header={
+                <span className="text-xs font-semibold text-foreground tabular-nums">
+                  Evaluation Datasets ({datasets.length})
+                </span>
+              }
+              empty={datasets.length === 0}
+              emptyState={
+                <p className="text-xs text-muted-foreground">
+                  No datasets yet. Create a golden Q&amp;A dataset or save turns from Playground.
+                </p>
+              }
+            >
+              <div className="divide-y divide-border">
+                {datasets.map((ds) => {
+                  const isSelected = ds.id === selectedDatasetId;
+                  return (
+                    <div
+                      key={ds.id}
+                      className={`relative flex items-start justify-between gap-2 px-4 py-2.5 transition-colors ${
+                        isSelected
+                          ? "bg-muted/50 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary"
+                          : "hover:bg-muted/30"
+                      }`}
+                    >
+                      <button
                         type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setEditingDataset(null);
-                          setEditingCase(null);
-                          setDatasetModalMode("case");
-                          setDatasetModalOpen(true);
-                        }}
-                        className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
+                        onClick={() => setSelectedDatasetId(ds.id)}
+                        className="min-w-0 flex-1 cursor-pointer text-left"
                       >
-                        <FilePlus className="w-3 h-3 mr-1" aria-hidden="true" />
-                        Add / Import
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={cases.length === 0}
-                      onClick={() => void handleExportDataset("jsonl")}
-                      className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
-                    >
-                      <Download className="w-3 h-3 mr-1" aria-hidden="true" />
-                      JSONL
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={cases.length === 0}
-                      onClick={() => void handleExportDataset("csv")}
-                      className="h-7 px-2 text-[11px] rounded-lg cursor-pointer"
-                    >
-                      CSV
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-2 max-h-96 overflow-y-auto custom-scrollbar">
-                  {loadingCases ? (
-                    <div className="py-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                      Loading cases...
-                    </div>
-                  ) : cases.length === 0 ? (
-                    <p className="text-xs text-muted-foreground py-4 text-center">
-                      No cases in this dataset yet.
-                    </p>
-                  ) : (
-                    cases.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-xl border border-border/70 bg-muted/10 p-2.5 space-y-1.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-medium text-foreground min-w-0 flex-1">
-                            {item.question}
+                        <p className="truncate text-xs font-semibold text-foreground">{ds.name}</p>
+                        {ds.description && (
+                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {ds.description}
                           </p>
-                          {canEdit && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                aria-label="Edit case"
-                                onClick={() => {
-                                  setEditingDataset(null);
-                                  setEditingCase(item);
-                                  setDatasetModalMode("case");
-                                  setDatasetModalOpen(true);
-                                }}
-                                className="h-6 w-6 p-0 cursor-pointer"
-                              >
-                                <Pencil className="w-3 h-3" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                aria-label="Delete case"
-                                onClick={() => void handleDeleteCase(item.id)}
-                                className="h-6 w-6 p-0 text-destructive hover:bg-destructive/10 cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" aria-hidden="true" />
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                          {item.expect_abstention && (
-                            <Badge variant="outline" className="bg-gold-soft text-gold border-gold/30">
-                              Expect Abstention
-                            </Badge>
-                          )}
-                          {item.expected_document_ids.length > 0 && (
-                            <Badge variant="outline" className="font-mono">
-                              {item.expected_document_ids.length} doc(s)
-                            </Badge>
-                          )}
-                          {item.expected_pages.length > 0 && (
-                            <Badge variant="outline" className="font-mono">
-                              p.{item.expected_pages.join(",")}
-                            </Badge>
-                          )}
-                          {item.tags.map((t) => (
-                            <Badge key={t} variant="secondary">
-                              {t}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </CardContent>
-              </Card>
-            )}
-          </div>
-
-          <div className="lg:col-span-7 space-y-4 min-w-0">
-            <Card className="rounded-2xl border-border bg-card">
-              <CardHeader className="pb-2.5">
-                <CardTitle className="text-sm">Evaluation Runs ({runs.length})</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 max-h-80 overflow-y-auto custom-scrollbar">
-                {runs.length === 0 ? (
-                  <p className="text-xs text-muted-foreground py-6 text-center">
-                    Launch an evaluation run to measure retrieval accuracy, abstention, and LLM
-                    faithfulness.
-                  </p>
-                ) : (
-                  runs.map((run) => {
-                    const isSelected = run.id === selectedRunId;
-                    const isActive = ACTIVE_RUN_STATUSES.has(run.status);
-                    const pct =
-                      run.total_cases > 0
-                        ? Math.round((run.completed_cases / run.total_cases) * 100)
-                        : 0;
-
-                    return (
-                      <div
-                        key={run.id}
-                        className={`rounded-xl border p-3 transition-colors space-y-2 ${
-                          isSelected
-                            ? "border-primary/50 bg-primary/5"
-                            : "border-border/80 bg-muted/10 hover:bg-muted/25"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRunId(run.id)}
-                            className="text-left min-w-0 flex-1 cursor-pointer"
-                          >
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold text-foreground truncate">
-                                {run.name}
-                              </span>
-                              <Badge
-                                variant="outline"
-                                className={`text-[10px] ${statusBadgeClass(run.status)}`}
-                              >
-                                {isActive && (
-                                  <Loader2 className="w-3 h-3 mr-1 animate-spin" aria-hidden="true" />
-                                )}
-                                {run.status}
-                              </Badge>
-                              <Badge variant="outline" className="text-[10px] font-mono">
-                                {run.mode}
-                              </Badge>
-                            </div>
-                            <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                              {run.dataset_name || "Dataset"} &middot; {run.completed_cases}/
-                              {run.total_cases} cases &middot; Recall{" "}
-                              {formatMetricPercent(run.aggregate_metrics?.recall_at_k)} &middot; MRR{" "}
-                              {formatMetricPercent(run.aggregate_metrics?.mrr)}
-                              {run.mode === "full_rag" &&
-                                ` · Faith ${formatMetricPercent(run.aggregate_metrics?.faithfulness)}`}
-                            </p>
-                          </button>
-
-                          {isActive && canEdit && (
+                        )}
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
+                          {ds.case_count} cases
+                        </Badge>
+                        {canEdit && (
+                          <>
                             <Button
                               type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleCancelRun(run.id)}
-                              className="h-7 px-2 text-[11px] rounded-lg text-destructive cursor-pointer"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Edit dataset ${ds.name}`}
+                              onClick={() => {
+                                setEditingDataset(ds);
+                                setEditingCase(null);
+                                setDatasetModalMode("dataset");
+                                setDatasetModalOpen(true);
+                              }}
+                              className="cursor-pointer"
                             >
-                              <Square className="w-3 h-3 mr-1" aria-hidden="true" />
-                              Cancel
+                              <Pencil aria-hidden="true" />
                             </Button>
-                          )}
-                        </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Delete dataset ${ds.name}`}
+                              onClick={() => void handleDeleteDataset(ds.id)}
+                              className="cursor-pointer text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 aria-hidden="true" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </DataTableShell>
 
-                        {isActive && (
-                          <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                            <div
-                              className="h-full bg-primary transition-[width] duration-300"
-                              style={{ width: `${Math.max(4, pct)}%` }}
-                            />
+            {selectedDataset && (
+              <DataTableShell
+                header={
+                  <>
+                    <span className="truncate text-xs font-semibold text-foreground">
+                      Cases: {selectedDataset.name}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {canEdit && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            setEditingDataset(null);
+                            setEditingCase(null);
+                            setDatasetModalMode("case");
+                            setDatasetModalOpen(true);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <FilePlus aria-hidden="true" />
+                          Add / Import
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={cases.length === 0}
+                        onClick={() => void handleExportDataset("jsonl")}
+                        className="cursor-pointer"
+                      >
+                        <Download aria-hidden="true" />
+                        JSONL
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={cases.length === 0}
+                        onClick={() => void handleExportDataset("csv")}
+                        className="cursor-pointer"
+                      >
+                        CSV
+                      </Button>
+                    </div>
+                  </>
+                }
+                loading={loadingCases}
+                loadingState={
+                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                    <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden="true" />
+                    Loading cases…
+                  </div>
+                }
+                empty={!loadingCases && cases.length === 0}
+                emptyState={
+                  <p className="text-xs text-muted-foreground">No cases in this dataset yet.</p>
+                }
+                bodyClassName="max-h-96 overflow-y-auto"
+              >
+                <div className="divide-y divide-border">
+                  {cases.map((item) => (
+                    <div key={item.id} className="space-y-1.5 px-4 py-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="min-w-0 flex-1 text-xs font-medium text-foreground">
+                          {item.question}
+                        </p>
+                        {canEdit && (
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Edit case"
+                              onClick={() => {
+                                setEditingDataset(null);
+                                setEditingCase(item);
+                                setDatasetModalMode("case");
+                                setDatasetModalOpen(true);
+                              }}
+                              className="cursor-pointer"
+                            >
+                              <Pencil aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Delete case"
+                              onClick={() => void handleDeleteCase(item.id)}
+                              className="cursor-pointer text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 aria-hidden="true" />
+                            </Button>
                           </div>
                         )}
                       </div>
-                    );
-                  })
-                )}
-              </CardContent>
-            </Card>
+                      <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                        {item.expect_abstention && (
+                          <Badge variant="warning">Expect Abstention</Badge>
+                        )}
+                        {item.expected_document_ids.length > 0 && (
+                          <Badge variant="outline" className="font-mono tabular-nums">
+                            {item.expected_document_ids.length} doc(s)
+                          </Badge>
+                        )}
+                        {item.expected_pages.length > 0 && (
+                          <Badge variant="outline" className="font-mono tabular-nums">
+                            p.{item.expected_pages.join(",")}
+                          </Badge>
+                        )}
+                        {item.tags.map((t) => (
+                          <Badge key={t} variant="secondary">
+                            {t}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </DataTableShell>
+            )}
+          </div>
+
+          <div className="min-w-0 space-y-4 lg:col-span-7">
+            <DataTableShell
+              header={
+                <span className="text-xs font-semibold text-foreground tabular-nums">
+                  Evaluation Runs ({runs.length})
+                </span>
+              }
+              empty={runs.length === 0}
+              emptyState={
+                <p className="text-xs text-muted-foreground">
+                  Launch an evaluation run to measure retrieval accuracy, abstention, and LLM
+                  faithfulness.
+                </p>
+              }
+              bodyClassName="max-h-72 overflow-y-auto"
+            >
+              <div className="divide-y divide-border">
+                {runs.map((run) => {
+                  const isSelected = run.id === selectedRunId;
+                  const isActive = ACTIVE_RUN_STATUSES.has(run.status);
+                  const pct =
+                    run.total_cases > 0
+                      ? Math.round((run.completed_cases / run.total_cases) * 100)
+                      : 0;
+
+                  return (
+                    <div
+                      key={run.id}
+                      className={`relative space-y-2 px-4 py-3 transition-colors ${
+                        isSelected
+                          ? "bg-muted/50 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary"
+                          : "hover:bg-muted/30"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRunId(run.id)}
+                          className="min-w-0 flex-1 cursor-pointer text-left"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {run.name}
+                            </span>
+                            <Badge variant={runStatusVariant(run.status)}>
+                              {isActive && (
+                                <Loader2 className="animate-spin" aria-hidden="true" />
+                              )}
+                              {run.status}
+                            </Badge>
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {run.mode}
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground tabular-nums">
+                            {run.dataset_name || "Dataset"} &middot; {run.completed_cases}/
+                            {run.total_cases} cases &middot; Recall{" "}
+                            {formatMetricPercent(run.aggregate_metrics?.recall_at_k)} &middot; MRR{" "}
+                            {formatMetricPercent(run.aggregate_metrics?.mrr)}
+                            {run.mode === "full_rag" &&
+                              ` · Faith ${formatMetricPercent(run.aggregate_metrics?.faithfulness)}`}
+                          </p>
+                        </button>
+
+                        {isActive && canEdit && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => void handleCancelRun(run.id)}
+                            className="cursor-pointer text-destructive"
+                          >
+                            <Square aria-hidden="true" />
+                            Cancel
+                          </Button>
+                        )}
+                      </div>
+
+                      {isActive && (
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full bg-primary transition-[width] duration-300"
+                            style={{ width: `${Math.max(4, pct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </DataTableShell>
 
             {activeRun && (
-              <Card className="rounded-2xl border-border bg-card">
-                <CardHeader className="pb-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-sm">{activeRun.name}</CardTitle>
-                    <p className="text-[11px] text-muted-foreground">
-                      Index v{activeRun.index_version} &middot; p50{" "}
-                      {activeRun.aggregate_metrics?.p50_latency_ms ?? 0}ms &middot; p95{" "}
-                      {activeRun.aggregate_metrics?.p95_latency_ms ?? 0}ms
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {(["all", "failures", "abstained"] as const).map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => setResultsFilter(f)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer ${
-                          resultsFilter === f
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
-                        }`}
-                      >
-                        {f === "all" ? "All" : f === "failures" ? "Failures" : "Abstained"}
-                      </button>
-                    ))}
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {activeRun.error_message && (
-                    <StatusBanner variant="error">{activeRun.error_message}</StatusBanner>
-                  )}
+              <div className="space-y-3">
+                {activeRun.error_message && (
+                  <StatusBanner variant="error">{activeRun.error_message}</StatusBanner>
+                )}
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="rounded-xl border border-border/80 bg-muted/15 p-2.5">
-                      <p className="text-[10px] text-muted-foreground">Recall@K</p>
-                      <p className="text-sm font-mono font-semibold text-foreground">
-                        {formatMetricPercent(activeRun.aggregate_metrics?.recall_at_k)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border/80 bg-muted/15 p-2.5">
-                      <p className="text-[10px] text-muted-foreground">MRR / NDCG</p>
-                      <p className="text-sm font-mono font-semibold text-foreground">
-                        {formatMetricPercent(activeRun.aggregate_metrics?.mrr)} /{" "}
-                        {formatMetricPercent(activeRun.aggregate_metrics?.ndcg)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border/80 bg-muted/15 p-2.5">
-                      <p className="text-[10px] text-muted-foreground">Abstention Acc</p>
-                      <p className="text-sm font-mono font-semibold text-foreground">
-                        {formatMetricPercent(activeRun.aggregate_metrics?.abstention_accuracy)}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-border/80 bg-muted/15 p-2.5">
-                      <p className="text-[10px] text-muted-foreground">Faith / Correctness</p>
-                      <p className="text-sm font-mono font-semibold text-foreground">
-                        {formatMetricPercent(activeRun.aggregate_metrics?.faithfulness)} /{" "}
-                        {formatMetricPercent(activeRun.aggregate_metrics?.answer_correctness)}
-                      </p>
-                    </div>
-                  </div>
+                <MetricStrip columns={4}>
+                  <MetricStripItem
+                    label="Recall@K"
+                    value={formatMetricPercent(activeRun.aggregate_metrics?.recall_at_k)}
+                    valueClassName="text-base font-mono"
+                  />
+                  <MetricStripItem
+                    label="MRR / NDCG"
+                    value={`${formatMetricPercent(activeRun.aggregate_metrics?.mrr)} / ${formatMetricPercent(activeRun.aggregate_metrics?.ndcg)}`}
+                    valueClassName="text-base font-mono"
+                  />
+                  <MetricStripItem
+                    label="Abstention Acc"
+                    value={formatMetricPercent(activeRun.aggregate_metrics?.abstention_accuracy)}
+                    valueClassName="text-base font-mono"
+                  />
+                  <MetricStripItem
+                    label="Faith / Correctness"
+                    value={`${formatMetricPercent(activeRun.aggregate_metrics?.faithfulness)} / ${formatMetricPercent(activeRun.aggregate_metrics?.answer_correctness)}`}
+                    valueClassName="text-base font-mono"
+                  />
+                </MetricStrip>
 
-                  {loadingRunDetail ? (
-                    <div className="py-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
-                      Loading case results...
+                <DataTableShell
+                  header={
+                    <>
+                      <div className="min-w-0">
+                        <h3 className="truncate text-xs font-semibold text-foreground">
+                          {activeRun.name}
+                        </h3>
+                        <p className="text-[11px] text-muted-foreground tabular-nums">
+                          Index v{activeRun.index_version} &middot; p50{" "}
+                          {activeRun.aggregate_metrics?.p50_latency_ms ?? 0}ms &middot; p95{" "}
+                          {activeRun.aggregate_metrics?.p95_latency_ms ?? 0}ms
+                        </p>
+                      </div>
+                      <SegmentedControlField
+                        ariaLabel="Filter run case results"
+                        size="sm"
+                        value={resultsFilter}
+                        onValueChange={setResultsFilter}
+                        options={RESULTS_FILTER_OPTIONS}
+                      />
+                    </>
+                  }
+                  loading={loadingRunDetail}
+                  loadingState={
+                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin text-primary" aria-hidden="true" />
+                      Loading case results…
                     </div>
-                  ) : runResults.length === 0 ? (
-                    <p className="text-xs text-muted-foreground py-4 text-center">
+                  }
+                  empty={!loadingRunDetail && runResults.length === 0}
+                  emptyState={
+                    <p className="text-xs text-muted-foreground">
                       No per-case results recorded for this filter yet.
                     </p>
-                  ) : (
-                    <div className="space-y-2 max-h-96 overflow-y-auto custom-scrollbar">
-                      {runResults.map((res) => (
-                        <div
-                          key={res.id}
-                          className="rounded-xl border border-border/70 bg-muted/10 p-3 space-y-1.5 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="font-medium text-foreground min-w-0 flex-1">
-                              {res.question}
-                            </p>
-                            <span className="font-mono text-[10px] text-muted-foreground shrink-0">
-                              {res.latency_ms}ms &middot; {res.retrieved_chunks.length} chunks
-                            </span>
-                          </div>
-                          {res.generated_answer && (
-                            <p className="text-[11px] text-muted-foreground line-clamp-3">
-                              {res.generated_answer}
-                            </p>
-                          )}
-                          {res.error_message && (
-                            <p className="text-[11px] text-destructive">{res.error_message}</p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                            <Badge variant="outline">
-                              Recall {formatMetricPercent(res.recall_at_k)}
-                            </Badge>
-                            <Badge variant="outline">MRR {formatMetricPercent(res.mrr)}</Badge>
-                            {res.citation_hit !== null && (
-                              <Badge
-                                variant="outline"
-                                className={
-                                  res.citation_hit
-                                    ? "bg-green-soft text-green border-green/30"
-                                    : "bg-destructive/10 text-destructive border-destructive/30"
-                                }
-                              >
-                                Cite {res.citation_hit ? "Hit" : "Miss"}
-                              </Badge>
-                            )}
-                            {res.abstention_correct !== null && (
-                              <Badge
-                                variant="outline"
-                                className={
-                                  res.abstention_correct
-                                    ? "bg-green-soft text-green border-green/30"
-                                    : "bg-destructive/10 text-destructive border-destructive/30"
-                                }
-                              >
-                                Abstain {res.abstention_correct ? "OK" : "Miss"}
-                              </Badge>
-                            )}
-                            {res.faithfulness_score !== null && (
-                              <Badge variant="outline">
-                                Faith {formatMetricPercent(res.faithfulness_score)}
-                              </Badge>
-                            )}
-                            {res.answer_relevancy_score !== null && (
-                              <Badge variant="outline">
-                                Rel {formatMetricPercent(res.answer_relevancy_score)}
-                              </Badge>
-                            )}
-                            {res.answer_correctness_score !== null && (
-                              <Badge variant="outline">
-                                Corr {formatMetricPercent(res.answer_correctness_score)}
-                              </Badge>
-                            )}
-                          </div>
+                  }
+                  bodyClassName="max-h-96 overflow-y-auto"
+                >
+                  <div className="divide-y divide-border">
+                    {runResults.map((res) => (
+                      <div key={res.id} className="space-y-1.5 px-4 py-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="min-w-0 flex-1 font-medium text-foreground">
+                            {res.question}
+                          </p>
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                            {res.latency_ms}ms &middot; {res.retrieved_chunks.length} chunks
+                          </span>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+                        {res.generated_answer && (
+                          <p className="line-clamp-3 text-[11px] text-muted-foreground">
+                            {res.generated_answer}
+                          </p>
+                        )}
+                        {res.error_message && (
+                          <p className="text-[11px] text-destructive">{res.error_message}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                          <Badge variant="outline">
+                            Recall {formatMetricPercent(res.recall_at_k)}
+                          </Badge>
+                          <Badge variant="outline">MRR {formatMetricPercent(res.mrr)}</Badge>
+                          {res.citation_hit !== null && (
+                            <Badge variant={res.citation_hit ? "success" : "destructive"}>
+                              Cite {res.citation_hit ? "Hit" : "Miss"}
+                            </Badge>
+                          )}
+                          {res.abstention_correct !== null && (
+                            <Badge variant={res.abstention_correct ? "success" : "destructive"}>
+                              Abstain {res.abstention_correct ? "OK" : "Miss"}
+                            </Badge>
+                          )}
+                          {res.faithfulness_score !== null && (
+                            <Badge variant="outline">
+                              Faith {formatMetricPercent(res.faithfulness_score)}
+                            </Badge>
+                          )}
+                          {res.answer_relevancy_score !== null && (
+                            <Badge variant="outline">
+                              Rel {formatMetricPercent(res.answer_relevancy_score)}
+                            </Badge>
+                          )}
+                          {res.answer_correctness_score !== null && (
+                            <Badge variant="outline">
+                              Corr {formatMetricPercent(res.answer_correctness_score)}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </DataTableShell>
+              </div>
             )}
           </div>
         </div>

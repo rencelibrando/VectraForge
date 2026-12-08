@@ -65,7 +65,11 @@ function extractUserTagDrafts(doc: KBDocument): Array<{ key: string; value: stri
   const pairs: Array<{ key: string; value: string }> = [];
   for (const [k, v] of Object.entries(meta)) {
     if (INTERNAL_DOC_META_KEYS.has(k) || v === undefined || v === null) continue;
-    const text = Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v);
+    const text = Array.isArray(v)
+      ? v.join(", ")
+      : typeof v === "object"
+        ? JSON.stringify(v)
+        : String(v);
     pairs.push({ key: k, value: text });
   }
   return pairs;
@@ -158,11 +162,11 @@ function DocumentMetadataDialogForm({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
-      <DialogBody className="space-y-4">
+    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <DialogBody className="space-y-4 px-5 py-4">
         {errorMsg && <StatusBanner variant="error">{errorMsg}</StatusBanner>}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="space-y-1.5">
             <Label className="text-xs font-medium">Lifecycle Status</Label>
             <SelectField
@@ -170,7 +174,9 @@ function DocumentMetadataDialogForm({
               size="sm"
               value={lifecycleStatus}
               onValueChange={(v) =>
-                setLifecycleStatus((v === "archived" ? "archived" : "active") as DocumentLifecycleStatus)
+                setLifecycleStatus(
+                  (v === "archived" ? "archived" : "active") as DocumentLifecycleStatus
+                )
               }
               options={LIFECYCLE_OPTIONS}
             />
@@ -185,7 +191,6 @@ function DocumentMetadataDialogForm({
               type="date"
               value={effectiveDate}
               onChange={(e) => setEffectiveDate(e.target.value)}
-              className="h-9 rounded-xl text-xs"
             />
           </div>
 
@@ -198,7 +203,6 @@ function DocumentMetadataDialogForm({
               type="datetime-local"
               value={expiresAtLocal}
               onChange={(e) => setExpiresAtLocal(e.target.value)}
-              className="h-9 rounded-xl text-xs"
             />
           </div>
         </div>
@@ -212,7 +216,6 @@ function DocumentMetadataDialogForm({
             value={allowedGroupsText}
             onChange={(e) => setAllowedGroupsText(e.target.value)}
             placeholder="e.g. legal, sec-admins, engineering"
-            className="h-9 rounded-xl text-xs"
           />
           <p className="text-[11px] text-muted-foreground">
             Restricts retrieval when callers supply <code className="font-mono">acl_groups</code>.
@@ -226,17 +229,17 @@ function DocumentMetadataDialogForm({
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="xs"
               onClick={() => setTagDrafts((prev) => [...prev, { key: "", value: "" }])}
-              className="h-7 px-2.5 text-xs rounded-lg cursor-pointer"
+              className="cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5 mr-1" aria-hidden="true" />
+              <Plus aria-hidden="true" />
               Add tag
             </Button>
           </div>
 
           {tagDrafts.length === 0 ? (
-            <p className="text-xs text-muted-foreground border border-dashed border-border rounded-xl px-3 py-2.5">
+            <p className="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
               No custom tags set. Changes apply immediately to document and chunk metadata without
               re-embedding vectors.
             </p>
@@ -253,7 +256,7 @@ function DocumentMetadataDialogForm({
                       )
                     }
                     placeholder="Key (e.g. department)"
-                    className="h-8 rounded-lg text-xs flex-1"
+                    className="flex-1"
                   />
                   <Input
                     aria-label={`Tag value ${idx + 1}`}
@@ -264,17 +267,17 @@ function DocumentMetadataDialogForm({
                       )
                     }
                     placeholder="Value (e.g. compliance)"
-                    className="h-8 rounded-lg text-xs flex-1"
+                    className="flex-1"
                   />
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="icon-sm"
                     onClick={() => setTagDrafts((prev) => prev.filter((_, i) => i !== idx))}
                     aria-label={`Remove tag row ${idx + 1}`}
-                    className="h-8 px-2 text-muted-foreground hover:text-destructive cursor-pointer"
+                    className="cursor-pointer text-muted-foreground hover:text-destructive"
                   >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Trash2 aria-hidden="true" />
                   </Button>
                 </div>
               ))}
@@ -283,7 +286,7 @@ function DocumentMetadataDialogForm({
         </div>
       </DialogBody>
 
-      <DialogFooter>
+      <DialogFooter className="mx-0 mb-0 px-5 py-3.5">
         <Button
           type="button"
           variant="outline"
@@ -296,7 +299,7 @@ function DocumentMetadataDialogForm({
         <Button type="submit" disabled={saving} className="cursor-pointer">
           {saving ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="animate-spin" aria-hidden="true" />
               Saving…
             </>
           ) : (
@@ -326,9 +329,9 @@ export function DocumentMetadataDialog({
 }: DocumentMetadataDialogProps) {
   return (
     <Dialog open={Boolean(doc)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Edit Metadata & Lifecycle</DialogTitle>
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+        <DialogHeader className="border-b border-border px-5 py-4">
+          <DialogTitle>Edit Metadata &amp; Lifecycle</DialogTitle>
           <DialogDescription className="truncate">
             {doc?.filename || "Selected document"}
           </DialogDescription>
