@@ -9,6 +9,11 @@ from services.ports.evaluation import (
     EvalMetricScore,
 )
 from services.ports.llm import BaseLLMProvider, LLMConnectionConfig, LLMProviderError
+from services.ports.model_discovery import (
+    BaseModelDiscoverer,
+    ModelDiscoveryConfig,
+    ModelDiscoveryRegistry,
+)
 from services.ports.ocr import (
     BaseOcrEngine,
     OcrEngineError,
@@ -58,4 +63,7 @@ __all__ = [
     "BaseLLMProvider",
     "LLMConnectionConfig",
     "LLMProviderError",
+    "BaseModelDiscoverer",
+    "ModelDiscoveryConfig",
+    "ModelDiscoveryRegistry",
 ]

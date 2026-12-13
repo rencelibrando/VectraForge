@@ -164,6 +164,26 @@ export interface LLMConnectionTestResult {
   connection?: LLMConnection;
 }
 
+export interface DiscoveredModelInfo {
+  id: string;
+  display_name: string | null;
+  context_window_tokens: number | null;
+  owned_by: string | null;
+  capabilities: string[];
+}
+
+export interface ModelDiscoveryResponse {
+  ok: boolean;
+  provider: LLMProviderType | string;
+  purpose: LLMConnectionPurpose;
+  discovery_supported: boolean;
+  latency_ms: number;
+  models: DiscoveredModelInfo[];
+  total_count: number;
+  error_code: string | null;
+  error: string | null;
+}
+
 export interface EmbeddingModelsRuntimeInfo {
   embedding_device: string;
   allow_remote_code: boolean;

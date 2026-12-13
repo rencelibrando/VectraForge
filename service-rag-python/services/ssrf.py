@@ -125,7 +125,7 @@ def _check_single_ip_allowed(
         addr.is_unspecified
         or addr.is_link_local
         or addr.is_multicast
-        or addr.is_reserved
+        or (addr.is_reserved and not addr.is_loopback)
     ):
         raise SSRFError(f"Blocked outbound IP address (restricted range): {addr}")
 

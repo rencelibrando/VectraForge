@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -18,7 +19,25 @@ import {
   getProviderPreset,
   getProvidersForPurpose,
 } from "@/lib/llm-provider-presets";
+import {
+  filterAndCapDiscoveredModels,
+  formatContextWindowShort,
+  pickAutoSelectedModel,
+  shouldAutoDiscoverModels,
+  supportsModelDiscovery,
+} from "@/lib/model-discovery";
 import { StatusBanner } from "@/components/layout/page-shell";
+import {
+  Autocomplete,
+  AutocompleteClear,
+  AutocompleteContent,
+  AutocompleteEmpty,
+  AutocompleteInput,
+  AutocompleteItem,
+  AutocompleteList,
+  AutocompleteStatus,
+  AutocompleteTrigger,
+} from "@/components/ui/autocomplete";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -37,10 +56,12 @@ import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type {
+  DiscoveredModelInfo,
   LLMConnection,
   LLMConnectionPurpose,
   LLMConnectionTestResult,
   LLMProviderType,
+  ModelDiscoveryResponse,
   SupportedEmbeddingDim,
 } from "@/types/rag-contracts";
 
@@ -66,6 +87,8 @@ function LLMConnectionForm({
   onSaved,
 }: Omit<LLMConnectionModalProps, "open">) {
   const isEditing = Boolean(editingConnection);
+  const editingConnectionId = editingConnection?.id || null;
+  const hasSavedKey = Boolean(editingConnection?.api_key_hint);
   const initialAdapter = editingConnection?.request_adapter || {};
   const initialParams = editingConnection?.default_params || {};
   const defaultPreset = getProviderPreset("openai");
@@ -159,17 +182,273 @@ function LLMConnectionForm({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [modelTouched, setModelTouched] = useState(isEditing);
+  const [contextWindowTouched, setContextWindowTouched] = useState(isEditing);
+  const [modelListOpen, setModelListOpen] = useState(false);
+  const [isFilteringModels, setIsFilteringModels] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModelInfo[]>([]);
+  const [discoveryTotalCount, setDiscoveryTotalCount] = useState(0);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [hasAttemptedDiscovery, setHasAttemptedDiscovery] = useState(false);
+
+  const discoveryAbortRef = useRef<AbortController | null>(null);
+  const lastDiscoverySigRef = useRef<string | null>(null);
+  const modelIdRef = useRef(modelId);
+  const modelTouchedRef = useRef(modelTouched);
+  const contextWindowTouchedRef = useRef(contextWindowTouched);
+
+  useEffect(() => {
+    modelIdRef.current = modelId;
+  }, [modelId]);
+
+  useEffect(() => {
+    modelTouchedRef.current = modelTouched;
+  }, [modelTouched]);
+
+  useEffect(() => {
+    contextWindowTouchedRef.current = contextWindowTouched;
+  }, [contextWindowTouched]);
+
   const availableProviders = useMemo(() => getProvidersForPurpose(purpose), [purpose]);
   const preset = useMemo(() => getProviderPreset(provider), [provider]);
+  const discoverySupported = supportsModelDiscovery(provider);
+
+  const currentExampleModel = useMemo(() => {
+    if (purpose === "embedding") {
+      return preset.exampleEmbeddingModel || preset.exampleChatModel;
+    }
+    if (purpose === "rerank") {
+      return preset.exampleRerankModel || preset.exampleChatModel;
+    }
+    return preset.exampleChatModel;
+  }, [purpose, preset]);
+
+  const runModelDiscovery = useCallback(
+    async (options?: { force?: boolean }) => {
+      if (!supportsModelDiscovery(provider)) {
+        setDiscoveredModels([]);
+        setDiscoveryTotalCount(0);
+        setDiscoveryError(null);
+        setHasAttemptedDiscovery(false);
+        return;
+      }
+
+      const headersObj: Record<string, string> = {};
+      for (const pair of customHeaders) {
+        const k = pair.key.trim();
+        if (k) headersObj[k] = pair.value.trim();
+      }
+
+      const trimmedKey = apiKey.trim();
+      const trimmedBase = baseUrl.trim();
+      const sig = JSON.stringify({
+        connectionId: editingConnectionId,
+        provider,
+        purpose,
+        baseUrl: trimmedBase,
+        hasKey: Boolean(trimmedKey),
+        key: trimmedKey,
+        authHeaderName: authHeaderName.trim(),
+        authHeaderPrefix,
+        headersObj,
+      });
+
+      if (!options?.force && lastDiscoverySigRef.current === sig) {
+        return;
+      }
+
+      discoveryAbortRef.current?.abort();
+      const controller = new AbortController();
+      discoveryAbortRef.current = controller;
+
+      setDiscovering(true);
+      setDiscoveryError(null);
+
+      try {
+        const discoverBody: Record<string, unknown> = {
+          purpose,
+          provider,
+          base_url: trimmedBase || null,
+          auth_header_name: authHeaderName.trim() || "Authorization",
+          auth_header_prefix: authHeaderPrefix,
+          custom_headers: headersObj,
+        };
+        if (editingConnectionId) {
+          discoverBody.connection_id = editingConnectionId;
+        }
+        if (trimmedKey) {
+          discoverBody.api_key = trimmedKey;
+        }
+
+        const res = await apiFetch<ModelDiscoveryResponse>(
+          "/api/llm-connections/discover-models",
+          {
+            method: "POST",
+            workspaceId,
+            json: discoverBody,
+            signal: controller.signal,
+          }
+        );
+
+        if (controller.signal.aborted) return;
+
+        lastDiscoverySigRef.current = sig;
+        setHasAttemptedDiscovery(true);
+
+        if (!res.discovery_supported) {
+          setDiscoveredModels([]);
+          setDiscoveryTotalCount(0);
+          setDiscoveryError(null);
+          return;
+        }
+
+        if (!res.ok) {
+          setDiscoveredModels([]);
+          setDiscoveryTotalCount(0);
+          setDiscoveryError(res.error || "Could not detect models for this provider.");
+          return;
+        }
+
+        const nextModels = Array.isArray(res.models) ? res.models : [];
+        setDiscoveredModels(nextModels);
+        setDiscoveryTotalCount(res.total_count || nextModels.length);
+        setDiscoveryError(null);
+
+        if (nextModels.length > 0 && trimmedKey.length >= 8) {
+          setIsFilteringModels(false);
+          setModelListOpen(true);
+        }
+
+        const autoPicked = pickAutoSelectedModel({
+          currentModelId: modelIdRef.current,
+          discoveredModels: nextModels,
+          presetExampleModel: currentExampleModel,
+          isEditing,
+          modelTouched: modelTouchedRef.current,
+        });
+        if (autoPicked) {
+          setModelId(autoPicked.id);
+          setIsFilteringModels(false);
+          if (
+            autoPicked.context_window_tokens &&
+            !contextWindowTouchedRef.current
+          ) {
+            setContextWindow(autoPicked.context_window_tokens);
+          }
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setHasAttemptedDiscovery(true);
+        setDiscoveredModels([]);
+        setDiscoveryTotalCount(0);
+        setDiscoveryError(
+          err instanceof Error ? err.message : "Failed to detect available models."
+        );
+      } finally {
+        if (discoveryAbortRef.current === controller) {
+          setDiscovering(false);
+        }
+      }
+    },
+    [
+      apiKey,
+      authHeaderName,
+      authHeaderPrefix,
+      baseUrl,
+      currentExampleModel,
+      customHeaders,
+      editingConnectionId,
+      isEditing,
+      provider,
+      purpose,
+      workspaceId,
+    ]
+  );
+
+  useEffect(() => {
+    const canAutoDiscover = shouldAutoDiscoverModels({
+      provider,
+      purpose,
+      requiresApiKey: preset.requiresApiKey,
+      isLocalProvider: preset.category === "local",
+      isEditing,
+      apiKey,
+      baseUrl,
+      hasSavedKey,
+      clearApiKey,
+    });
+
+    if (!canAutoDiscover) {
+      discoveryAbortRef.current?.abort();
+      return;
+    }
+
+    const delayMs =
+      isEditing && apiKey.trim().length === 0
+        ? 0
+        : preset.category === "local"
+          ? 300
+          : 450;
+    const timer = window.setTimeout(() => {
+      void runModelDiscovery();
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    apiKey,
+    baseUrl,
+    clearApiKey,
+    hasSavedKey,
+    isEditing,
+    preset.category,
+    preset.requiresApiKey,
+    provider,
+    purpose,
+    runModelDiscovery,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      discoveryAbortRef.current?.abort();
+    };
+  }, []);
+
+  const filteredModelResults = useMemo(
+    () =>
+      filterAndCapDiscoveredModels(
+        discoveredModels,
+        isFilteringModels ? modelId : "",
+        120
+      ),
+    [discoveredModels, isFilteringModels, modelId]
+  );
+
+  const resetDiscoveryState = () => {
+    discoveryAbortRef.current?.abort();
+    lastDiscoverySigRef.current = null;
+    setDiscovering(false);
+    setModelListOpen(false);
+    setDiscoveredModels([]);
+    setDiscoveryTotalCount(0);
+    setDiscoveryError(null);
+    setHasAttemptedDiscovery(false);
+    setIsFilteringModels(false);
+  };
 
   const handlePurposeChange = (nextPurpose: LLMConnectionPurpose) => {
     setPurpose(nextPurpose);
     setTestResult(null);
+    resetDiscoveryState();
     const matching = getProvidersForPurpose(nextPurpose);
     const nextProv = matching.some((p) => p.id === provider) ? provider : matching[0].id;
     const nextPreset = getProviderPreset(nextProv);
     setProvider(nextProv);
     if (!isEditing) {
+      setModelTouched(false);
+      setContextWindowTouched(false);
       if (nextPurpose === "embedding") {
         setModelId(nextPreset.exampleEmbeddingModel || nextPreset.exampleChatModel);
       } else if (nextPurpose === "rerank") {
@@ -177,7 +456,9 @@ function LLMConnectionForm({
       } else {
         setModelId(nextPreset.exampleChatModel);
       }
-      setBaseUrl(nextPreset.requiresBaseUrl ? nextPreset.defaultBaseUrl : "");
+      setBaseUrl(
+        nextPreset.category === "local" ? nextPreset.defaultBaseUrl : ""
+      );
       setContextWindow(nextPreset.defaultContextWindow);
     }
   };
@@ -185,8 +466,11 @@ function LLMConnectionForm({
   const handleProviderChange = (nextProvider: LLMProviderType) => {
     setProvider(nextProvider);
     setTestResult(null);
+    resetDiscoveryState();
     const nextPreset = getProviderPreset(nextProvider);
     if (!isEditing) {
+      setModelTouched(false);
+      setContextWindowTouched(false);
       if (purpose === "embedding") {
         setModelId(nextPreset.exampleEmbeddingModel || nextPreset.exampleChatModel);
       } else if (purpose === "rerank") {
@@ -195,9 +479,7 @@ function LLMConnectionForm({
         setModelId(nextPreset.exampleChatModel);
       }
       setBaseUrl(
-        nextPreset.requiresBaseUrl || nextPreset.category === "local"
-          ? nextPreset.defaultBaseUrl
-          : ""
+        nextPreset.category === "local" ? nextPreset.defaultBaseUrl : ""
       );
       setContextWindow(nextPreset.defaultContextWindow);
     }
@@ -428,21 +710,6 @@ function LLMConnectionForm({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="conn-model-id">Model / Deployment ID</Label>
-            <Input
-              id="conn-model-id"
-              value={modelId}
-              onChange={(e) => setModelId(e.target.value)}
-              placeholder={preset.exampleChatModel}
-              className="font-mono text-xs"
-              required
-            />
-            <p className="text-[11px] text-muted-foreground">Auth: {preset.authHint}</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
             <Label htmlFor="conn-base-url">
               Base URL {preset.requiresBaseUrl ? "(Required)" : "(Optional override)"}
             </Label>
@@ -455,8 +722,11 @@ function LLMConnectionForm({
               className="font-mono text-xs"
               required={preset.requiresBaseUrl}
             />
+            <p className="text-[11px] text-muted-foreground">Auth: {preset.authHint}</p>
           </div>
+        </div>
 
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="conn-api-key">
               API Key{" "}
@@ -513,6 +783,156 @@ function LLMConnectionForm({
               </div>
             )}
           </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="conn-model-id">Model / Deployment ID</Label>
+              {discoveredModels.length > 0 && (
+                <Badge variant="secondary" className="font-mono text-[10px] tabular-nums">
+                  {discoveryTotalCount} detected
+                </Badge>
+              )}
+            </div>
+
+            <Autocomplete
+              value={modelId}
+              open={modelListOpen}
+              filter={false}
+              modal={false}
+              openOnFocus={discoverySupported}
+              onOpenChange={(nextOpen, details) => {
+                setModelListOpen(nextOpen);
+                if (
+                  nextOpen &&
+                  (details.reason === "trigger-press" ||
+                    details.reason === "trigger-focus")
+                ) {
+                  setIsFilteringModels(false);
+                }
+              }}
+              onValueChange={(nextValue, details) => {
+                setModelId(nextValue);
+                setModelTouched(true);
+                if (details.reason === "input-change" || details.reason === "clear-press") {
+                  setIsFilteringModels(true);
+                } else if (details.reason === "item-press") {
+                  setIsFilteringModels(false);
+                  setModelListOpen(false);
+                  const chosen = discoveredModels.find((m) => m.id === nextValue);
+                  if (chosen?.context_window_tokens && !contextWindowTouched) {
+                    setContextWindow(chosen.context_window_tokens);
+                  }
+                }
+              }}
+            >
+              <div className="relative min-w-0">
+                <AutocompleteInput
+                  id="conn-model-id"
+                  placeholder={currentExampleModel}
+                  className={discovering ? "pr-16 font-mono text-xs" : "pr-12 font-mono text-xs"}
+                  required
+                />
+                <div className="absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5">
+                  {discovering && (
+                    <Loader2
+                      className="size-3.5 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <AutocompleteClear aria-label="Clear model ID" />
+                  <AutocompleteTrigger
+                    aria-label="Browse detected models"
+                    disabled={!discoverySupported}
+                  />
+                </div>
+              </div>
+
+              <AutocompleteContent>
+                <AutocompleteEmpty>
+                  {discovering
+                    ? "Detecting available models…"
+                    : discoveryError
+                      ? discoveryError
+                      : discoveredModels.length === 0
+                        ? "No detected models yet. Type any model ID directly."
+                        : "No detected models match your search. Press Enter to use typed ID."}
+                </AutocompleteEmpty>
+                <AutocompleteList>
+                  {filteredModelResults.visible.map((item) => {
+                    const ctxLabel = formatContextWindowShort(item.context_window_tokens);
+                    const subLabel =
+                      item.display_name && item.display_name !== item.id
+                        ? item.display_name
+                        : item.owned_by;
+                    const isSelected = item.id === modelId;
+                    return (
+                      <AutocompleteItem
+                        key={item.id}
+                        value={item.id}
+                        label={item.id}
+                        keywords={[
+                          item.id,
+                          ...(item.display_name ? [item.display_name] : []),
+                          ...(item.owned_by ? [item.owned_by] : []),
+                        ]}
+                      >
+                        <Check
+                          className={
+                            isSelected
+                              ? "size-3.5 shrink-0 text-primary opacity-100"
+                              : "size-3.5 shrink-0 opacity-0"
+                          }
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-mono text-xs text-foreground">
+                            {item.id}
+                          </div>
+                          {subLabel && (
+                            <div className="truncate text-[11px] text-muted-foreground">
+                              {subLabel}
+                            </div>
+                          )}
+                        </div>
+                        {ctxLabel && (
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                            {ctxLabel}
+                          </span>
+                        )}
+                      </AutocompleteItem>
+                    );
+                  })}
+                </AutocompleteList>
+                {filteredModelResults.truncated && (
+                  <AutocompleteStatus>
+                    Showing {filteredModelResults.visible.length} of{" "}
+                    {filteredModelResults.totalMatched} matching models — type to narrow
+                  </AutocompleteStatus>
+                )}
+              </AutocompleteContent>
+            </Autocomplete>
+
+            <p className="min-h-4 text-[11px] text-muted-foreground">
+              {discovering ? (
+                <span className="inline-flex items-center gap-1">
+                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                  Detecting available models…
+                </span>
+              ) : discoveryError ? (
+                <span className="text-destructive">{discoveryError}</span>
+              ) : !discoverySupported ? (
+                `Manual model or deployment ID entry required for ${preset.label}.`
+              ) : discoveredModels.length > 0 ? (
+                "Select from detected models or type a custom ID."
+              ) : hasAttemptedDiscovery ? (
+                "No models returned by provider endpoint. Enter a model ID manually."
+              ) : preset.requiresApiKey && !hasSavedKey ? (
+                "Enter an API key to auto-detect models, or type a model ID."
+              ) : (
+                "Auto-detecting available models, or type a custom ID."
+              )}
+            </p>
+          </div>
         </div>
 
         {purpose === "chat" && (
@@ -525,7 +945,10 @@ function LLMConnectionForm({
                 min={1024}
                 max={2000000}
                 value={contextWindow}
-                onChange={(e) => setContextWindow(Number(e.target.value) || 8192)}
+                onChange={(e) => {
+                  setContextWindow(Number(e.target.value) || 8192);
+                  setContextWindowTouched(true);
+                }}
                 className="tabular-nums"
               />
             </div>

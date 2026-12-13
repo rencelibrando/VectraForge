@@ -24,6 +24,11 @@ const connectionTestRateLimiter = createInternalRateLimiter({
   limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_TEST_RPM || '20', 10) || 20,
 });
 
+const modelDiscoveryRateLimiter = createInternalRateLimiter({
+  routeKey: 'llm-connection-discover-models',
+  limitRpm: Number.parseInt(process.env.API_RATE_LIMIT_DISCOVER_RPM || '45', 10) || 45,
+});
+
 export const ALLOWED_PURPOSES = new Set(['chat', 'embedding', 'rerank']);
 export const ALLOWED_PROVIDERS = new Set([
   'openai',
@@ -410,81 +415,105 @@ router.get(
   }
 );
 
+async function buildValidatedProbePayload(req, { includeTestFields = false } = {}) {
+  const workspaceId = req.workspaceId;
+  const body = isPlainObject(req.body) ? req.body : {};
+  const connectionId = req.params.id || body.connection_id || null;
+
+  if (connectionId) {
+    if (!isValidUuid(connectionId)) {
+      throw createHttpError(400, 'connection_id must be a valid UUID.', 'INVALID_ID');
+    }
+    const existing = await dbPool.query(
+      `SELECT id FROM public.llm_connections WHERE id = $1::uuid AND workspace_id = $2::uuid LIMIT 1`,
+      [connectionId, workspaceId]
+    );
+    if (existing.rowCount === 0) {
+      throw createHttpError(
+        404,
+        'Model connection not found in the active workspace.',
+        'CONNECTION_NOT_FOUND'
+      );
+    }
+  }
+
+  const forwardPayload = {
+    workspace_id: workspaceId,
+  };
+  if (includeTestFields) {
+    forwardPayload.persist_result = Boolean(connectionId && body.persist_result !== false);
+  }
+  if (connectionId) forwardPayload.connection_id = connectionId;
+  if (body.purpose !== undefined) {
+    const purpose = String(body.purpose).trim().toLowerCase();
+    if (!ALLOWED_PURPOSES.has(purpose)) {
+      throw createHttpError(400, 'purpose must be chat, embedding, or rerank.', 'VALIDATION_ERROR');
+    }
+    forwardPayload.purpose = purpose;
+  }
+  if (body.provider !== undefined) {
+    const provider = String(body.provider).trim().toLowerCase();
+    if (!ALLOWED_PROVIDERS.has(provider)) {
+      throw createHttpError(400, `Unsupported provider '${provider}'.`, 'VALIDATION_ERROR');
+    }
+    forwardPayload.provider = provider;
+  }
+  if (includeTestFields && body.model_id !== undefined) {
+    forwardPayload.model_id = normalizeText(body.model_id, 'model_id', {
+      required: true,
+      maxLen: 200,
+    });
+  }
+  if (body.base_url !== undefined) {
+    forwardPayload.base_url = validateBaseUrl(body.base_url, false);
+  }
+  if (typeof body.api_key === 'string' && body.api_key.trim()) {
+    forwardPayload.api_key = body.api_key.trim();
+  }
+  if (body.auth_header_name !== undefined || body.auth_header_prefix !== undefined) {
+    const { headerName, headerPrefix } = validateAuthHeaderFields(
+      body.auth_header_name,
+      body.auth_header_prefix
+    );
+    forwardPayload.auth_header_name = headerName;
+    forwardPayload.auth_header_prefix = headerPrefix;
+  }
+  if (body.custom_headers !== undefined) {
+    forwardPayload.custom_headers = validateCustomHeaders(body.custom_headers);
+  }
+  if (body.request_adapter !== undefined) {
+    forwardPayload.request_adapter = validateRequestAdapter(
+      body.request_adapter,
+      forwardPayload.provider || ''
+    );
+  }
+  if (includeTestFields && body.default_params !== undefined) {
+    forwardPayload.default_params = validateDefaultParams(body.default_params);
+  }
+  if (includeTestFields && body.context_window_tokens !== undefined) {
+    forwardPayload.context_window_tokens = validateContextWindow(body.context_window_tokens);
+  }
+
+  return { workspaceId, connectionId, forwardPayload };
+}
+
+function extractUpstreamError(upstreamData, fallbackMessage, fallbackCode) {
+  const detail = upstreamData?.detail;
+  const errMsg =
+    (isPlainObject(detail) ? detail.error : null) ||
+    upstreamData?.error ||
+    (typeof detail === 'string' ? detail : fallbackMessage);
+  const errCode =
+    (isPlainObject(detail) ? detail.code : null) || upstreamData?.code || fallbackCode;
+  return { errMsg, errCode };
+}
+
 // POST /api/llm-connections/test (test draft payload or saved connection_id)
 async function handleTestConnection(req, res, next) {
   try {
-    const workspaceId = req.workspaceId;
-    const body = isPlainObject(req.body) ? req.body : {};
-    const connectionId = req.params.id || body.connection_id || null;
-
-    if (connectionId) {
-      if (!isValidUuid(connectionId)) {
-        throw createHttpError(400, 'connection_id must be a valid UUID.', 'INVALID_ID');
-      }
-      const existing = await dbPool.query(
-        `SELECT id FROM public.llm_connections WHERE id = $1::uuid AND workspace_id = $2::uuid LIMIT 1`,
-        [connectionId, workspaceId]
-      );
-      if (existing.rowCount === 0) {
-        throw createHttpError(
-          404,
-          'Model connection not found in the active workspace.',
-          'CONNECTION_NOT_FOUND'
-        );
-      }
-    }
-
-    const forwardPayload = {
-      workspace_id: workspaceId,
-      persist_result: Boolean(connectionId && body.persist_result !== false),
-    };
-    if (connectionId) forwardPayload.connection_id = connectionId;
-    if (body.purpose !== undefined) {
-      const purpose = String(body.purpose).trim().toLowerCase();
-      if (!ALLOWED_PURPOSES.has(purpose)) {
-        throw createHttpError(400, 'purpose must be chat, embedding, or rerank.', 'VALIDATION_ERROR');
-      }
-      forwardPayload.purpose = purpose;
-    }
-    if (body.provider !== undefined) {
-      const provider = String(body.provider).trim().toLowerCase();
-      if (!ALLOWED_PROVIDERS.has(provider)) {
-        throw createHttpError(400, `Unsupported provider '${provider}'.`, 'VALIDATION_ERROR');
-      }
-      forwardPayload.provider = provider;
-    }
-    if (body.model_id !== undefined) {
-      forwardPayload.model_id = normalizeText(body.model_id, 'model_id', { required: true, maxLen: 200 });
-    }
-    if (body.base_url !== undefined) {
-      forwardPayload.base_url = validateBaseUrl(body.base_url, false);
-    }
-    if (typeof body.api_key === 'string' && body.api_key.trim()) {
-      forwardPayload.api_key = body.api_key.trim();
-    }
-    if (body.auth_header_name !== undefined || body.auth_header_prefix !== undefined) {
-      const { headerName, headerPrefix } = validateAuthHeaderFields(
-        body.auth_header_name,
-        body.auth_header_prefix
-      );
-      forwardPayload.auth_header_name = headerName;
-      forwardPayload.auth_header_prefix = headerPrefix;
-    }
-    if (body.custom_headers !== undefined) {
-      forwardPayload.custom_headers = validateCustomHeaders(body.custom_headers);
-    }
-    if (body.request_adapter !== undefined) {
-      forwardPayload.request_adapter = validateRequestAdapter(
-        body.request_adapter,
-        forwardPayload.provider || ''
-      );
-    }
-    if (body.default_params !== undefined) {
-      forwardPayload.default_params = validateDefaultParams(body.default_params);
-    }
-    if (body.context_window_tokens !== undefined) {
-      forwardPayload.context_window_tokens = validateContextWindow(body.context_window_tokens);
-    }
+    const { workspaceId, connectionId, forwardPayload } = await buildValidatedProbePayload(req, {
+      includeTestFields: true,
+    });
 
     let upstream;
     try {
@@ -498,7 +527,7 @@ async function handleTestConnection(req, res, next) {
         timeoutMs: 25000,
         requestId: req.requestId,
       });
-    } catch (fetchErr) {
+    } catch {
       return res.status(503).json({
         ok: false,
         latency_ms: 0,
@@ -511,23 +540,21 @@ async function handleTestConnection(req, res, next) {
 
     const upstreamData = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
-      const detail = upstreamData?.detail;
-      const errMsg =
-        (isPlainObject(detail) ? detail.error : null) ||
-        upstreamData?.error ||
-        (typeof detail === 'string' ? detail : 'Connection test failed.');
-      const errCode =
-        (isPlainObject(detail) ? detail.code : null) ||
-        upstreamData?.code ||
-        'CONNECTION_TEST_FAILED';
-      return res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
-        ok: false,
-        latency_ms: 0,
-        models: [],
-        discovered_dimensions: null,
-        error_code: errCode,
-        error: errMsg,
-      });
+      const { errMsg, errCode } = extractUpstreamError(
+        upstreamData,
+        'Connection test failed.',
+        'CONNECTION_TEST_FAILED'
+      );
+      return res
+        .status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502)
+        .json({
+          ok: false,
+          latency_ms: 0,
+          models: [],
+          discovered_dimensions: null,
+          error_code: errCode,
+          error: errMsg,
+        });
     }
 
     let refreshedConnection = null;
@@ -555,6 +582,88 @@ async function handleTestConnection(req, res, next) {
     return next(err);
   }
 }
+
+// POST /api/llm-connections/discover-models (discover available models for provider credentials)
+export async function handleDiscoverModels(req, res, next) {
+  try {
+    const { workspaceId, forwardPayload } = await buildValidatedProbePayload(req, {
+      includeTestFields: false,
+    });
+
+    const fallbackProvider = forwardPayload.provider || '';
+    const fallbackPurpose = forwardPayload.purpose || 'chat';
+
+    let upstream;
+    try {
+      upstream = await ragFetch('/models/discover', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-workspace-id': workspaceId,
+        },
+        body: JSON.stringify(forwardPayload),
+        timeoutMs: 15000,
+        requestId: req.requestId,
+      });
+    } catch {
+      return res.status(503).json({
+        ok: false,
+        provider: fallbackProvider,
+        purpose: fallbackPurpose,
+        discovery_supported: true,
+        latency_ms: 0,
+        models: [],
+        total_count: 0,
+        error_code: 'RAG_ENGINE_UNAVAILABLE',
+        error: 'The VectraForge RAG engine is currently offline or unreachable.',
+      });
+    }
+
+    const upstreamData = await upstream.json().catch(() => ({}));
+    if (!upstream.ok) {
+      const { errMsg, errCode } = extractUpstreamError(
+        upstreamData,
+        'Model discovery failed.',
+        'MODEL_DISCOVERY_FAILED'
+      );
+      return res
+        .status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502)
+        .json({
+          ok: false,
+          provider: fallbackProvider,
+          purpose: fallbackPurpose,
+          discovery_supported: true,
+          latency_ms: 0,
+          models: [],
+          total_count: 0,
+          error_code: errCode,
+          error: errMsg,
+        });
+    }
+
+    return res.json({
+      ok: Boolean(upstreamData.ok),
+      provider: upstreamData.provider || fallbackProvider,
+      purpose: upstreamData.purpose || fallbackPurpose,
+      discovery_supported: upstreamData.discovery_supported !== false,
+      latency_ms: Number(upstreamData.latency_ms || 0),
+      models: Array.isArray(upstreamData.models) ? upstreamData.models : [],
+      total_count: Number(upstreamData.total_count || 0),
+      error_code: upstreamData.error_code ?? null,
+      error: upstreamData.error ?? null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+router.post(
+  '/discover-models',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin']),
+  modelDiscoveryRateLimiter,
+  handleDiscoverModels
+);
 
 router.post(
   '/test',

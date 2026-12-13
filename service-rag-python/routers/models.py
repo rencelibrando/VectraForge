@@ -8,6 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from core.db import run_db
+from schemas.contracts import ModelDiscoveryRequest, ModelDiscoveryResponse
 from services.connection_tester import (
     ConnectionTestRequest,
     ConnectionTestResponse,
@@ -15,6 +16,7 @@ from services.connection_tester import (
     list_embedding_models_sync,
     run_connection_test,
 )
+from services.model_discovery import run_model_discovery
 from services.model_downloader import (
     DownloadProgressState,
     LocalModelDeleteResponse,
@@ -50,6 +52,27 @@ async def post_test_connection(
         return await run_connection_test(
             payload,
             header_workspace_id=x_workspace_id,
+        )
+    except LLMProviderError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "error": exc.message},
+        ) from exc
+
+
+@router.post("/discover", response_model=ModelDiscoveryResponse)
+async def post_discover_models(
+    request: Request,
+    payload: ModelDiscoveryRequest,
+    x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
+) -> ModelDiscoveryResponse:
+    """Discover available models from a provider endpoint using SSRF-safe transport."""
+    shared_client = getattr(getattr(request.app, "state", None), "shared_http_client", None)
+    try:
+        return await run_model_discovery(
+            payload,
+            header_workspace_id=x_workspace_id,
+            http_client=shared_client,
         )
     except LLMProviderError as exc:
         raise HTTPException(

@@ -31,6 +31,52 @@ ChunkingStrategy = Literal[
     "proposition",
 ]
 ChunkRole = Literal["standard", "parent", "child"]
+ConnectionPurpose = Literal["chat", "embedding", "rerank"]
+
+
+class DiscoveredModelInfo(BaseModel):
+    """Metadata for a single model returned by live provider model discovery."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=256)
+    display_name: Optional[str] = None
+    context_window_tokens: Optional[int] = Field(default=None, ge=1)
+    owned_by: Optional[str] = None
+    capabilities: List[str] = Field(default_factory=list)
+
+
+class ModelDiscoveryRequest(BaseModel):
+    """Validated payload for POST /models/discover."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    purpose: ConnectionPurpose = "chat"
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    auth_header_name: Optional[str] = None
+    auth_header_prefix: Optional[str] = None
+    custom_headers: Optional[Dict[str, str]] = None
+    request_adapter: Optional[Dict[str, Any]] = None
+
+
+class ModelDiscoveryResponse(BaseModel):
+    """Standardized response returned by POST /models/discover."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    provider: str
+    purpose: ConnectionPurpose
+    discovery_supported: bool = True
+    latency_ms: int = Field(ge=0)
+    models: List[DiscoveredModelInfo] = Field(default_factory=list)
+    total_count: int = Field(default=0, ge=0)
+    error_code: Optional[str] = None
+    error: Optional[str] = None
 
 
 class OcrLine(BaseModel):

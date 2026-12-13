@@ -25,7 +25,7 @@ default_pool_size = 20
 max_client_conn = 100
 
 [db.migrations]
-enabled = true
+enabled = false 
 schema_paths = []
 
 [db.seed]
@@ -58,7 +58,7 @@ file_size_limit = "50MiB"
 enabled = true
 
 [storage.analytics]
-enabled = false
+enabled = true  
 max_namespaces = 5
 max_tables = 10
 max_catalogs = 2
