@@ -1,4 +1,5 @@
 import { requireAuth } from '../middleware/auth.js';
+import { enforceUsageRestriction } from '../middleware/usageRestrictionGuard.js';
 import { requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { PresenceService } from '../services/presence.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
@@ -51,6 +52,7 @@ export const setupProxies = (app) => {
     '/api/retrieve',
     requireAuth,
     requireWorkspaceRole(null),
+    enforceUsageRestriction,
     retrieveRateLimiter,
     async (req, res, next) => {
       const controller = new AbortController();
@@ -132,6 +134,7 @@ export const setupProxies = (app) => {
     '/api/chat',
     requireAuth,
     requireWorkspaceRole(null),
+    enforceUsageRestriction,
     chatRateLimiter,
     async (req, res, next) => {
       const controller = new AbortController();

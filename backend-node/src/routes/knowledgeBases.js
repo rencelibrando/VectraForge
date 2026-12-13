@@ -1,5 +1,6 @@
 import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
+import { enforceUsageRestriction } from '../middleware/usageRestrictionGuard.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
@@ -2158,6 +2159,7 @@ router.post(
   '/:kbId/reindex',
   requireAuth,
   requireWorkspaceRole(['owner', 'admin', 'editor']),
+  enforceUsageRestriction,
   reindexRateLimiter,
   async (req, res, next) => {
     try {

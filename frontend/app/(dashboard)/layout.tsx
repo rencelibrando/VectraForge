@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { Header } from "@/components/layout/header";
+import { PlatformBanners } from "@/components/layout/platform-banners";
 import { Sidebar } from "@/components/layout/sidebar";
 import { ChatProvider } from "@/context/chat-context";
 import { WorkspaceProvider } from "@/context/workspace-context";
@@ -43,6 +44,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
               id="main-content"
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-0"
             >
+              <PlatformBanners />
               {children}
             </main>
           </div>

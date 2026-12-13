@@ -1,8 +1,9 @@
 import express from 'express';
 import os from 'os';
 import { verifyBearerTokenCached } from '../middleware/auth.js';
+import { listActiveRestrictionsForCaller } from '../middleware/usageRestrictionGuard.js';
 import { isValidUuid, resolveWorkspaceMembershipRole } from '../middleware/workspaceAuth.js';
-import { getPoolStats } from '../services/db.js';
+import { dbPool, getPoolStats } from '../services/db.js';
 import { PresenceService } from '../services/presence.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { getRuntimeMetrics } from '../services/runtimeMetrics.js';
@@ -179,6 +180,41 @@ router.get('/status', async (req, res) => {
     queue: ragQueue,
     onlineUsers,
   });
+});
+
+router.get('/announcements', async (_req, res) => {
+  try {
+    const { rows } = await dbPool.query(
+      `SELECT id, title, message, severity, starts_at, ends_at, created_at
+         FROM public.platform_announcements
+        WHERE is_active = TRUE
+          AND starts_at <= NOW()
+          AND (ends_at IS NULL OR ends_at > NOW())
+        ORDER BY created_at DESC
+        LIMIT 5`
+    );
+    return res.json({ announcements: rows });
+  } catch (err) {
+    return res.json({ announcements: [] });
+  }
+});
+
+router.get('/my-restrictions', async (req, res) => {
+  try {
+    const user = await extractAuthUser(req);
+    if (!user) {
+      return res.json({ restrictions: [] });
+    }
+    const rawWs = req.headers['x-workspace-id'];
+    const workspaceId = Array.isArray(rawWs) ? rawWs[0] : rawWs;
+    const restrictions = await listActiveRestrictionsForCaller({
+      workspaceId: workspaceId || null,
+      userId: user.id,
+    });
+    return res.json({ restrictions });
+  } catch {
+    return res.json({ restrictions: [] });
+  }
 });
 
 export default router;

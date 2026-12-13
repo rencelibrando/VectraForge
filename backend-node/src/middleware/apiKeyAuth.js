@@ -13,7 +13,7 @@
 
 import crypto from 'crypto';
 import { dbPool } from '../services/db.js';
-import { rateLimitStore } from '../services/rateLimitStore.js';
+import { rateLimitStore, recordRateLimitEvent } from '../services/rateLimitStore.js';
 import { isValidUuid } from './workspaceAuth.js';
 
 export const API_KEY_PREFIX = 'rag_sk_live_';
@@ -303,6 +303,14 @@ export function createApiKeyAuthMiddleware(options = {}) {
 
       if (!rateState.allowed) {
         res.setHeader('Retry-After', String(rateState.retryAfterSec));
+        recordRateLimitEvent({
+          workspaceId: keyRow.workspace_id,
+          apiKeyId: keyRow.id,
+          routeKey: `v1:${req.path || '/'}`,
+          limitRpm: rateState.limit,
+          observedRpm: rateState.limit,
+          ipAddress: req.ip || null,
+        });
         console.warn(
           `[API Key Rate Limit] workspace=${keyRow.workspace_id} key_prefix=${keyRow.key_prefix} limit_rpm=${rateState.limit}`
         );

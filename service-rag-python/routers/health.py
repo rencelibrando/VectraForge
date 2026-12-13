@@ -11,9 +11,10 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from core.config import PLATFORM_LOCAL_LLM_URL, resolve_embedding_device
-from core.db import get_db_pool_stats
+from core.db import get_db_connection, get_db_pool_stats, run_db
 from core.queue_manager import queue_manager
 from schemas.contracts import (
     EmbeddingComputeProbeRequest,
@@ -234,3 +235,105 @@ async def test_embedding_compute_target(
     """Run an SSRF-safe live probe against a saved or draft embedding compute target."""
     compute_mgr = _get_embedding_compute_manager(request)
     return await compute_mgr.probe_target(payload)
+
+
+class WorkerDrainRequest(BaseModel):
+    paused: bool = True
+
+
+class CachePurgeRequest(BaseModel):
+    workspace_id: Optional[str] = None
+
+
+def _query_pgvector_health_sync() -> Dict[str, Any]:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT embedding_dim, COUNT(*)::bigint AS chunk_count
+                FROM public.document_chunks
+                GROUP BY embedding_dim
+                ORDER BY embedding_dim ASC
+                """
+            )
+            dims = [
+                {"embedding_dim": int(row[0]), "chunk_count": int(row[1])}
+                for row in cur.fetchall()
+            ]
+            cur.execute("SELECT COUNT(*)::bigint FROM public.semantic_cache_entries")
+            cache_entries = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                """
+                SELECT indexrelname, pg_relation_size(indexrelid)::bigint
+                FROM pg_stat_user_indexes
+                WHERE schemaname = 'public' AND indexrelname LIKE 'idx_chunks_hnsw_%'
+                ORDER BY indexrelname ASC
+                """
+            )
+            hnsw_indexes = [
+                {"index_name": str(row[0]), "size_bytes": int(row[1] or 0)}
+                for row in cur.fetchall()
+            ]
+    return {
+        "dimension_buckets": dims,
+        "total_chunks": sum(item["chunk_count"] for item in dims),
+        "semantic_cache_entries": cache_entries,
+        "hnsw_indexes": hnsw_indexes,
+    }
+
+
+def _purge_semantic_cache_sync(workspace_id: Optional[str]) -> int:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            if workspace_id:
+                cur.execute(
+                    "DELETE FROM public.semantic_cache_entries WHERE workspace_id = %s::uuid",
+                    (workspace_id,),
+                )
+            else:
+                cur.execute("DELETE FROM public.semantic_cache_entries")
+            deleted = cur.rowcount or 0
+        conn.commit()
+    return int(deleted)
+
+
+@router.get("/system/pgvector/health")
+async def get_pgvector_health() -> Dict[str, Any]:
+    """Return pgvector dimension distribution, HNSW index sizes, and semantic cache count."""
+    return await run_db(_query_pgvector_health_sync)
+
+
+@router.post("/system/ingestion-worker/drain")
+async def drain_or_resume_ingestion_worker(
+    payload: WorkerDrainRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Pause (drain) or resume the bounded in-process ingestion worker without restart."""
+    worker = getattr(request.app.state, "ingestion_worker", None)
+    if worker is None:
+        return {"running": False, "paused": True, "active_jobs": 0}
+    if payload.paused:
+        await worker.stop(drain_timeout=15.0)
+    else:
+        await worker.start()
+    return {
+        "running": bool(worker.is_running),
+        "paused": not bool(worker.is_running),
+        "active_jobs": int(worker.active_job_count),
+    }
+
+
+@router.post("/system/cache/purge")
+async def purge_semantic_cache(
+    payload: CachePurgeRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Purge persisted semantic cache entries and in-memory query embedding cache."""
+    deleted = await run_db(_purge_semantic_cache_sync, payload.workspace_id)
+    embedder = getattr(request.app.state, "embedder", None)
+    if embedder is not None and hasattr(embedder, "clear_query_cache"):
+        embedder.clear_query_cache()
+    return {
+        "deleted_entries": deleted,
+        "workspace_id": payload.workspace_id,
+    }

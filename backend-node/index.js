@@ -28,6 +28,10 @@ import tracesRoutes from './src/routes/traces.js';
 import v1Routes from './src/routes/v1.js';
 import webhookRoutes from './src/routes/webhooks.js';
 import workspaceRoutes from './src/routes/workspaces.js';
+import {
+  startUsageRestrictionListener,
+  stopUsageRestrictionListener,
+} from './src/middleware/usageRestrictionGuard.js';
 import { startBackupScheduler, stopBackupScheduler } from './src/services/backups/backupRunner.js';
 import { closeDbPool } from './src/services/db.js';
 import path from 'path';
@@ -280,6 +284,7 @@ export { app };
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isDirectRun) {
   startBackupScheduler();
+  void startUsageRestrictionListener();
   const server = app.listen(port, () => {
     console.log(
       `${getLocalTimestamp()} [SYSTEM] Backend Node Gateway running on port ${port} (${process.env.TZ})`
@@ -296,6 +301,7 @@ if (isDirectRun) {
     if (shuttingDown) return;
     shuttingDown = true;
     stopBackupScheduler();
+    void stopUsageRestrictionListener();
     console.log(`[SYSTEM] Received ${signal}; draining connections and closing DB pool...`);
     const forceTimer = setTimeout(() => {
       console.error('[SYSTEM] Forced shutdown after drain timeout.');

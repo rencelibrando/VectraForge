@@ -5,6 +5,9 @@ import { dbPool } from './db.js';
 const inMemoryHeartbeats = new Map();
 const MAX_HEARTBEAT_ENTRIES = 5000;
 const HEARTBEAT_TTL_MS = 90_000;
+const DB_PRESENCE_THROTTLE_MS = 25_000;
+const lastDbPresenceWrite = new Map();
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Short cache for background database sessions to prevent thousands of simultaneous JOINs under stress load
 let cachedDbSessions = [];
@@ -111,6 +114,35 @@ export class PresenceService {
       workspaceId,
       currentView: safeView,
     });
+
+    if (UUID_RE.test(String(userId))) {
+      const lastWritten = lastDbPresenceWrite.get(userId) || 0;
+      const viewChanged = prev && prev.currentView !== safeView;
+      if (viewChanged || now - lastWritten >= DB_PRESENCE_THROTTLE_MS) {
+        if (lastDbPresenceWrite.size > MAX_HEARTBEAT_ENTRIES) {
+          lastDbPresenceWrite.clear();
+        }
+        lastDbPresenceWrite.set(userId, now);
+        const safeWsId = workspaceId && UUID_RE.test(String(workspaceId)) ? workspaceId : null;
+        dbPool
+          .query(
+            `INSERT INTO public.user_presence (
+               user_id, email, full_name, ip_address, client_device, current_view, workspace_id, last_active_at
+             )
+             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, NOW())
+             ON CONFLICT (user_id) DO UPDATE SET
+               email = EXCLUDED.email,
+               full_name = EXCLUDED.full_name,
+               ip_address = EXCLUDED.ip_address,
+               client_device = EXCLUDED.client_device,
+               current_view = EXCLUDED.current_view,
+               workspace_id = COALESCE(EXCLUDED.workspace_id, public.user_presence.workspace_id),
+               last_active_at = NOW()`,
+            [userId, email, fullName, ip, client, safeView, safeWsId]
+          )
+          .catch(() => {});
+      }
+    }
   }
 
   /**
@@ -188,6 +220,12 @@ export class PresenceService {
   static setOffline(userId) {
     if (userId) {
       inMemoryHeartbeats.delete(userId);
+      lastDbPresenceWrite.delete(userId);
+      if (UUID_RE.test(String(userId))) {
+        dbPool
+          .query(`DELETE FROM public.user_presence WHERE user_id = $1::uuid`, [userId])
+          .catch(() => {});
+      }
     }
   }
 

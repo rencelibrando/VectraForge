@@ -9,6 +9,51 @@
 
 const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_KEYS = 10_000;
+const EVENT_LOG_THROTTLE_MS = 10_000;
+const lastRateLimitLogByKey = new Map();
+
+/**
+ * Record a sampled/throttled 429 rate-limit breach into public.api_rate_limit_events
+ * so the Platform Control Plane can detect over-limit users over configurable windows.
+ */
+export function recordRateLimitEvent({
+  workspaceId = null,
+  userId = null,
+  apiKeyId = null,
+  routeKey = 'unknown',
+  limitRpm = 0,
+  observedRpm = 0,
+  ipAddress = null,
+} = {}) {
+  const dedupeKey = `${routeKey}:${apiKeyId || workspaceId || userId || ipAddress || 'anon'}`;
+  const now = Date.now();
+  const lastAt = lastRateLimitLogByKey.get(dedupeKey) || 0;
+  if (now - lastAt < EVENT_LOG_THROTTLE_MS) return;
+  if (lastRateLimitLogByKey.size > 2000) {
+    lastRateLimitLogByKey.clear();
+  }
+  lastRateLimitLogByKey.set(dedupeKey, now);
+
+  import('./db.js')
+    .then(({ dbPool }) =>
+      dbPool.query(
+        `INSERT INTO public.api_rate_limit_events (
+           workspace_id, user_id, api_key_id, route_key, limit_rpm, observed_rpm, ip_address
+         )
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`,
+        [
+          workspaceId || null,
+          userId || null,
+          apiKeyId || null,
+          String(routeKey || 'unknown').slice(0, 80),
+          Math.max(0, Number(limitRpm) || 0),
+          Math.max(0, Number(observedRpm) || 0),
+          ipAddress ? String(ipAddress).slice(0, 80) : null,
+        ]
+      )
+    )
+    .catch(() => {});
+}
 
 /**
  * Abstract port for per-key request rate limiting.
@@ -213,6 +258,14 @@ export function createInternalRateLimiter({
       res.setHeader('X-RateLimit-Reset', String(Math.ceil(state.resetAtMs / 1000)));
       if (!state.allowed) {
         res.setHeader('Retry-After', String(state.retryAfterSec));
+        recordRateLimitEvent({
+          workspaceId: req.workspaceId || null,
+          userId: req.user?.id || null,
+          routeKey,
+          limitRpm: state.limit,
+          observedRpm: state.limit,
+          ipAddress: req.ip || null,
+        });
         return res.status(429).json({
           error: 'Too many requests for this endpoint. Please retry shortly.',
           code: 'RATE_LIMIT_EXCEEDED',

@@ -16,6 +16,7 @@ import {
   requireApiKeyKbAccess,
   requireApiKeyScope,
 } from '../middleware/apiKeyAuth.js';
+import { enforceUsageRestriction } from '../middleware/usageRestrictionGuard.js';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
 import { buildWorkspaceAnalyticsOverview, parseDays, parseSource } from './analytics.js';
 import {
@@ -84,6 +85,7 @@ const router = express.Router();
 
 // Deny by default across every /v1 endpoint
 router.use(authenticateApiKey);
+router.use(enforceUsageRestriction);
 
 function createHttpError(status, message, code) {
   const err = new Error(message);

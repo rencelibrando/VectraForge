@@ -8,6 +8,7 @@ import path from 'path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { requireAuth, verifyBearerTokenCached } from '../middleware/auth.js';
+import { enforceUsageRestriction } from '../middleware/usageRestrictionGuard.js';
 import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
@@ -307,6 +308,7 @@ router.post(
   ['/', '/upload'],
   requireAuth,
   requireWorkspaceRole(['owner', 'admin', 'editor']),
+  enforceUsageRestriction,
   uploadRateLimiter,
   documentUploadMiddleware,
   async (req, res, next) => {
