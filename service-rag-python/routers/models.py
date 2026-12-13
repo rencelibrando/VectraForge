@@ -34,12 +34,14 @@ router = APIRouter(prefix="/models", tags=["models"])
 
 @router.get("/embeddings")
 async def get_embedding_models(
+    request: Request,
     x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
 ) -> Dict[str, Any]:
     """Return enabled catalog embedding models plus optional workspace custom endpoints."""
     if x_workspace_id is not None and x_workspace_id.strip() and not is_valid_uuid(x_workspace_id):
         raise HTTPException(status_code=400, detail="x-workspace-id must be a valid UUID.")
-    return await run_db(list_embedding_models_sync, x_workspace_id)
+    compute_mgr = getattr(getattr(request.app, "state", None), "embedding_compute_manager", None)
+    return await run_db(list_embedding_models_sync, x_workspace_id, compute_manager=compute_mgr)
 
 
 @router.post("/test-connection", response_model=ConnectionTestResponse)

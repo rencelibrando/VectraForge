@@ -1,0 +1,31 @@
+services:
+  embedding-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        TORCH_VARIANT: ${TORCH_VARIANT:-cuda}
+    image: vectraforge-embedding-worker:latest
+    restart: unless-stopped
+    ports:
+      - "${WORKER_PORT:-8080}:8080"
+    environment:
+      EMBEDDING_WORKER_API_KEY: ${EMBEDDING_WORKER_API_KEY:?EMBEDDING_WORKER_API_KEY is required}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-auto}
+      ALLOWED_EMBEDDING_MODELS: ${ALLOWED_EMBEDDING_MODELS:-BAAI/bge-m3,intfloat/multilingual-e5-large-instruct,intfloat/multilingual-e5-base,BAAI/bge-large-en-v1.5,BAAI/bge-base-en-v1.5,BAAI/bge-small-en-v1.5,sentence-transformers/all-MiniLM-L6-v2}
+      MAX_LOADED_MODELS: ${MAX_LOADED_MODELS:-2}
+      EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-64}
+      ALLOW_TRUST_REMOTE_CODE_MODELS: ${ALLOW_TRUST_REMOTE_CODE_MODELS:-false}
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf_model_cache:/data/hf_cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  hf_model_cache:

@@ -125,7 +125,10 @@ async function fetchLiveRuntimeOverrides() {
       `SELECT embedding_device,
               allow_trust_remote_code_models,
               hf_hub_offline,
-              transformers_offline
+              transformers_offline,
+              embedding_compute_mode,
+              default_embedding_compute_target_id,
+              embedding_compute_fallback_policy
          FROM public.platform_runtime_settings
         WHERE id = 'default'
         LIMIT 1`
@@ -133,6 +136,27 @@ async function fetchLiveRuntimeOverrides() {
     return res.rows?.[0] || null;
   } catch {
     return null;
+  }
+}
+
+async function fetchComputeRoutingSnapshot() {
+  try {
+    const [targetsRes, routesRes] = await Promise.all([
+      dbPool.query(
+        `SELECT id, name, is_enabled, last_test_status
+           FROM public.embedding_compute_targets`
+      ),
+      dbPool.query(
+        `SELECT model_id, target_id
+           FROM public.embedding_compute_routes`
+      ),
+    ]);
+    return {
+      targets: targetsRes.rows || [],
+      routes: routesRes.rows || [],
+    };
+  } catch {
+    return { targets: [], routes: [] };
   }
 }
 
@@ -218,7 +242,7 @@ function hasPlatformApiKey(provider) {
  * @returns {Promise<{ models: Array<Record<string, unknown>>, runtime: Record<string, unknown> }>}
  */
 export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
-  const [catalogRows, connRes, runtimeRow, pySnapshot] = await Promise.all([
+  const [catalogRows, connRes, runtimeRow, computeSnapshot, pySnapshot] = await Promise.all([
     loadEnabledCatalogRows(),
     dbPool.query(
       `SELECT
@@ -238,10 +262,31 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       [workspaceId]
     ),
     fetchLiveRuntimeOverrides(),
+    fetchComputeRoutingSnapshot(),
     options.skipPythonProbe
       ? Promise.resolve(null)
       : fetchPythonLocalCacheStatus(workspaceId, options.requestId),
   ]);
+
+  const computeMode =
+    pySnapshot?.runtime?.embedding_compute_mode ||
+    runtimeRow?.embedding_compute_mode ||
+    'local_only';
+  const defaultComputeTargetId =
+    pySnapshot?.runtime?.default_embedding_compute_target_id ??
+    runtimeRow?.default_embedding_compute_target_id ??
+    null;
+  const computeFallbackPolicy =
+    pySnapshot?.runtime?.embedding_compute_fallback_policy ||
+    runtimeRow?.embedding_compute_fallback_policy ||
+    'fail_closed';
+
+  const computeTargetMap = new Map(
+    (computeSnapshot?.targets || []).map((t) => [String(t.id), t])
+  );
+  const computeRouteMap = new Map(
+    (computeSnapshot?.routes || []).map((r) => [String(r.model_id), String(r.target_id)])
+  );
 
   const embeddingDevice = (
     pySnapshot?.runtime?.embedding_device ||
@@ -298,17 +343,49 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
     let readinessReason = null;
     let connectedKeyHint = null;
     let connectionId = null;
+    let executionMode = 'local';
+    let computeTargetId = null;
+    let computeTargetName = null;
 
     if (deploymentType === 'local') {
       isDownloaded = Boolean(localCachedMap.get(row.model_name));
-      if (row.requires_remote_code && !allowRemoteCode) {
-        isReady = false;
-        readinessReason =
-          'Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine.';
-      } else if (offlineMode && !isDownloaded) {
-        isReady = false;
-        readinessReason =
-          'Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally.';
+      const explicitTargetId = computeRouteMap.get(row.id) || null;
+      const shouldOffload =
+        computeMode === 'offload_all_local' ||
+        (computeMode === 'offload_selected' && Boolean(explicitTargetId));
+
+      if (shouldOffload) {
+        executionMode = 'remote_compute';
+        const resolvedTargetId =
+          explicitTargetId || (computeMode === 'offload_all_local' ? defaultComputeTargetId : null);
+        const target = resolvedTargetId ? computeTargetMap.get(String(resolvedTargetId)) : null;
+        computeTargetId = resolvedTargetId ? String(resolvedTargetId) : null;
+        computeTargetName = target?.name || null;
+
+        if (!resolvedTargetId || !target) {
+          isReady = false;
+          readinessReason =
+            'Offload mode is active, but no valid remote compute target is assigned.';
+        } else if (!target.is_enabled) {
+          isReady = false;
+          readinessReason = `Assigned remote compute target '${target.name}' is disabled.`;
+        } else if (target.last_test_status === 'error') {
+          isReady = false;
+          readinessReason = `Assigned remote compute target '${target.name}' failed its last health probe.`;
+        } else {
+          isReady = true;
+          readinessReason = null;
+        }
+      } else {
+        if (row.requires_remote_code && !allowRemoteCode) {
+          isReady = false;
+          readinessReason =
+            'Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine.';
+        } else if (offlineMode && !isDownloaded) {
+          isReady = false;
+          readinessReason =
+            'Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally.';
+        }
       }
     } else if (deploymentType === 'cloud_api') {
       const wsConn = providerKeyMap.get(row.provider);
@@ -356,6 +433,9 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       readiness_reason: readinessReason,
       connected_key_hint: connectedKeyHint,
       connection_id: connectionId,
+      execution_mode: executionMode,
+      compute_target_id: computeTargetId,
+      compute_target_name: computeTargetName,
       metadata: row.metadata || {},
     };
   });
@@ -402,6 +482,9 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       embedding_device: embeddingDevice,
       allow_remote_code: allowRemoteCode,
       hf_hub_offline: offlineMode,
+      embedding_compute_mode: computeMode,
+      embedding_compute_fallback_policy: computeFallbackPolicy,
+      default_embedding_compute_target_id: defaultComputeTargetId,
     },
   };
 }

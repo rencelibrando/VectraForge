@@ -1664,8 +1664,9 @@ class IngestionWorker:
         spec: EmbeddingModelSpec = embed_ctx["spec"]
         target_dim: int = embed_ctx["target_dim"]
         total = len(chunks)
+        policy = self._embedder.resolve_execution_policy(spec)
 
-        if spec.deployment_type == "local":
+        if not policy.is_remote:
             batch_size = LOCAL_EMBED_BATCH_SIZE
             embedded: List[DocumentChunk] = []
             for start in range(0, total, batch_size):
@@ -1688,9 +1689,15 @@ class IngestionWorker:
                     await on_progress(len(embedded), total)
             return embedded
 
-        batch_size = PROVIDER_MAX_BATCH.get(spec.provider, EMBED_BATCH_SIZE)
+        if spec.deployment_type == "local":
+            batch_size = max(1, policy.max_batch_size)
+            max_concurrent = max(1, min(16, policy.max_concurrent_requests))
+        else:
+            batch_size = PROVIDER_MAX_BATCH.get(spec.provider, EMBED_BATCH_SIZE)
+            max_concurrent = self._embed_cloud_max_concurrent
+
         batches = [chunks[start : start + batch_size] for start in range(0, total, batch_size)]
-        sem = asyncio.Semaphore(self._embed_cloud_max_concurrent)
+        sem = asyncio.Semaphore(max_concurrent)
         completed_count = 0
 
         async def run_cloud_batch(batch: List[DocumentChunk]) -> List[DocumentChunk]:

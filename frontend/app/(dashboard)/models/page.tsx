@@ -171,7 +171,7 @@ function ModelsPageContent() {
           workspaceId: activeWorkspaceId,
         }),
         apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
-          skipWorkspace: true,
+          workspaceId: activeWorkspaceId,
         }).catch(() => ({ is_platform_owner: false })),
       ]);
       setConnections(Array.isArray(connRes?.connections) ? connRes.connections : []);

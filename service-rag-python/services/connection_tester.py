@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.config import EMBEDDING_CATALOG_TTL_SECONDS, resolve_embedding_device
 from core.db import get_db_connection, run_db
-from schemas.contracts import SUPPORTED_EMBEDDING_DIMS
+from schemas.contracts import SUPPORTED_EMBEDDING_DIMS, EmbeddingModelSpec
 from services.adapters.embeddings.registry import (
     is_hf_model_cached,
     is_hf_offline_mode,
@@ -24,6 +24,7 @@ from services.adapters.embeddings.registry import (
     resolve_platform_api_key,
 )
 from services.adapters.embeddings.router import DEFAULT_OPENAI_COMPAT_BASES
+from services.embedding_compute_manager import EmbeddingComputeManager
 from services.adapters.llm_providers import (
     create_llm_provider,
     extract_by_path,
@@ -42,7 +43,6 @@ from services.ssrf import (
     SSRFError,
     create_ssrf_safe_async_client,
     resolve_and_validate_url_async,
-    validate_outbound_url,
 )
 
 PROBE_TEXT = "dimension probe"
@@ -108,10 +108,14 @@ def list_embedding_models_sync(
     workspace_id: Optional[str] = None,
     *,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
+    compute_manager: Optional[EmbeddingComputeManager] = None,
 ) -> Dict[str, Any]:
     """Load enabled catalog embedding models merged with workspace custom embedding connections."""
     allow_remote = is_remote_code_allowed()
     offline_mode = is_hf_offline_mode()
+    if compute_manager is None:
+        compute_manager = EmbeddingComputeManager(connection_pool=connection_pool)
+        compute_manager.load_from_db_sync()
 
     catalog_sql = """
         SELECT
@@ -204,19 +208,56 @@ def list_embedding_models_sync(
         readiness_reason: Optional[str] = None
         connected_key_hint: Optional[str] = None
         connection_id: Optional[str] = None
+        execution_mode = "local"
+        compute_target_id: Optional[str] = None
+        compute_target_name: Optional[str] = None
 
         if deployment_type == "local":
             is_downloaded = is_hf_model_cached(str(row["model_name"]))
-            if row.get("requires_remote_code") and not allow_remote:
-                is_ready = False
-                readiness_reason = (
-                    "Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine."
-                )
-            elif offline_mode and not is_downloaded:
-                is_ready = False
-                readiness_reason = (
-                    "Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally."
-                )
+            spec = EmbeddingModelSpec(
+                id=str(row["id"]),
+                provider=str(row["provider"]),
+                model_name=str(row["model_name"]),
+                dimensions=int(row["dimensions"]),
+                deployment_type="local",
+                max_tokens=int(row["max_tokens"]),
+                query_prefix=str(row.get("query_prefix") or ""),
+                passage_prefix=str(row.get("passage_prefix") or ""),
+                supports_matryoshka=bool(row.get("supports_matryoshka", False)),
+                matryoshka_dims=[int(d) for d in (row.get("matryoshka_dims") or [])],
+                requires_remote_code=bool(row.get("requires_remote_code", False)),
+            )
+            offload_plan = compute_manager.resolve_offload_plan(spec)
+            if offload_plan.should_offload:
+                execution_mode = "remote_compute"
+                if offload_plan.target is not None:
+                    compute_target_id = offload_plan.target.id
+                    compute_target_name = offload_plan.target.name
+                    if offload_plan.target.last_test_status == "error":
+                        is_ready = False
+                        readiness_reason = (
+                            f"Assigned remote compute target '{offload_plan.target.name}' failed its last health probe."
+                        )
+                    else:
+                        is_ready = True
+                else:
+                    is_ready = False
+                    compute_target_id = offload_plan.target_id_hint
+                    readiness_reason = (
+                        offload_plan.unavailable_reason
+                        or "Assigned remote compute target is unavailable."
+                    )
+            else:
+                if row.get("requires_remote_code") and not allow_remote:
+                    is_ready = False
+                    readiness_reason = (
+                        "Requires ALLOW_TRUST_REMOTE_CODE_MODELS=true on the RAG engine."
+                    )
+                elif offline_mode and not is_downloaded:
+                    is_ready = False
+                    readiness_reason = (
+                        "Offline mode enabled (HF_HUB_OFFLINE=1) and model is not pre-cached locally."
+                    )
         elif deployment_type == "cloud_api":
             ws_conn = provider_key_map.get(str(row["provider"]))
             if ws_conn:
@@ -263,6 +304,9 @@ def list_embedding_models_sync(
                 "readiness_reason": readiness_reason,
                 "connected_key_hint": connected_key_hint,
                 "connection_id": connection_id,
+                "execution_mode": execution_mode,
+                "compute_target_id": compute_target_id,
+                "compute_target_name": compute_target_name,
                 "metadata": dict(row.get("metadata") or {}),
             }
         )
@@ -307,12 +351,16 @@ def list_embedding_models_sync(
             }
         )
 
+    compute_status = compute_manager.get_status_snapshot()
     return {
         "models": models,
         "runtime": {
             "embedding_device": resolve_embedding_device(),
             "allow_remote_code": allow_remote,
             "hf_hub_offline": offline_mode,
+            "embedding_compute_mode": compute_status.mode,
+            "embedding_compute_fallback_policy": compute_status.fallback_policy,
+            "default_embedding_compute_target_id": compute_status.default_target_id,
         },
     }
 

@@ -188,7 +188,10 @@ class RuntimeConfigManager:
         eff = self._effective_values()
         cuda_ok = bool(self._cuda_available_fn())
         resolved_device = self._resolve_device(str(eff["embedding_device"]), cuda_ok)
-        worker = getattr(getattr(app, "state", None), "ingestion_worker", None) if app else None
+        state_obj = getattr(app, "state", None) if app else None
+        worker = getattr(state_obj, "ingestion_worker", None)
+        compute_mgr = getattr(state_obj, "embedding_compute_manager", None)
+        compute_status = compute_mgr.get_status_snapshot() if compute_mgr is not None else None
 
         return RuntimeConfigState(
             embedding_device=eff["embedding_device"],
@@ -208,6 +211,19 @@ class RuntimeConfigManager:
             max_local_gpu_concurrent=int(eff["max_local_gpu_concurrent"]),
             max_queue_size=int(eff["max_queue_size"]),
             queue_timeout_seconds=int(eff["queue_timeout_seconds"]),
+            embedding_compute_mode=compute_status.mode if compute_status else "local_only",
+            default_embedding_compute_target_id=(
+                compute_status.default_target_id if compute_status else None
+            ),
+            embedding_compute_fallback_policy=(
+                compute_status.fallback_policy if compute_status else "fail_closed"
+            ),
+            embedding_compute_active_targets=(
+                compute_status.enabled_targets_count if compute_status else 0
+            ),
+            embedding_compute_routes_count=(
+                compute_status.routes_count if compute_status else 0
+            ),
             env_defaults=dict(self._env_defaults),
             applied_overrides=dict(self._overrides),
         )
@@ -369,6 +385,10 @@ class RuntimeConfigManager:
 
     async def load_and_apply_startup(self, app: Any) -> RuntimeConfigState:
         """Load persisted DB overrides during FastAPI lifespan startup and apply them."""
+        compute_mgr = getattr(getattr(app, "state", None), "embedding_compute_manager", None)
+        if compute_mgr is not None:
+            await compute_mgr.reload()
+
         db_overrides = await run_db(self.load_overrides_from_db_sync)
         # If DB specifies cuda on a CPU host, gracefully fall back to auto instead of crashing boot.
         if db_overrides.get("embedding_device") == "cuda" and not self._cuda_available_fn():

@@ -82,7 +82,20 @@ function formatElapsed(ms: number): string {
 }
 
 function LocalCacheBadge({ model }: { model: EmbeddingModel }) {
-  if (model.deployment_type !== "local" || typeof model.is_downloaded !== "boolean") {
+  if (model.deployment_type !== "local") {
+    return null;
+  }
+  if (model.execution_mode === "remote_compute") {
+    return (
+      <Badge variant="secondary" className="text-[10px]">
+        <Cloud className="size-3" aria-hidden="true" />
+        {model.compute_target_name
+          ? `Offloaded · ${model.compute_target_name}`
+          : "Offloaded"}
+      </Badge>
+    );
+  }
+  if (typeof model.is_downloaded !== "boolean") {
     return null;
   }
   if (model.is_downloaded) {
@@ -161,8 +174,7 @@ export function EmbeddingCatalogTab({
   const pollDownloadStatus = useCallback(async () => {
     try {
       const res = await apiFetch<{ downloads: EmbeddingModelDownloadProgress[] }>(
-        "/api/models/embeddings/download/status",
-        { skipWorkspace: true }
+        "/api/models/embeddings/download/status"
       );
       const list = Array.isArray(res?.downloads) ? res.downloads : [];
       await applyDownloadsPayload(list);
@@ -176,8 +188,7 @@ export function EmbeddingCatalogTab({
     async function initStatus() {
       try {
         const res = await apiFetch<{ downloads: EmbeddingModelDownloadProgress[] }>(
-          "/api/models/embeddings/download/status",
-          { skipWorkspace: true }
+          "/api/models/embeddings/download/status"
         );
         if (cancelled) return;
         const list = Array.isArray(res?.downloads) ? res.downloads : [];
@@ -214,7 +225,9 @@ export function EmbeddingCatalogTab({
   }, [downloads]);
 
   const localStats = useMemo(() => {
-    const localModels = models.filter((m) => m.deployment_type === "local");
+    const localModels = models.filter(
+      (m) => m.deployment_type === "local" && m.execution_mode !== "remote_compute"
+    );
     const downloadedCount = localModels.filter((m) => m.is_downloaded === true).length;
     return {
       total: localModels.length,
@@ -272,7 +285,6 @@ export function EmbeddingCatalogTab({
         "/api/models/embeddings/download",
         {
           method: "POST",
-          skipWorkspace: true,
           json: { model_id: model.id, background: true },
         }
       );
@@ -323,7 +335,6 @@ export function EmbeddingCatalogTab({
         `/api/models/embeddings/cache?model_id=${encodeURIComponent(deleteTarget.id)}`,
         {
           method: "DELETE",
-          skipWorkspace: true,
         }
       );
       setDeleteTarget(null);
@@ -343,7 +354,11 @@ export function EmbeddingCatalogTab({
   };
 
   const renderDownloadButton = (model: EmbeddingModel) => {
-    if (!isPlatformOwner || model.deployment_type !== "local") {
+    if (
+      !isPlatformOwner ||
+      model.deployment_type !== "local" ||
+      model.execution_mode === "remote_compute"
+    ) {
       return null;
     }
 
@@ -392,10 +407,10 @@ export function EmbeddingCatalogTab({
       title = `${byteInfo}${fileInfo}${timeInfo}`;
     } else if (offlineBlocked) {
       title =
-        "Disable Hugging Face Offline Mode in Settings -> Runtime & Queue to download models.";
+        "Disable Hugging Face Offline Mode in Runtime & Backups -> Runtime & Queue to download models.";
     } else if (remoteCodeBlocked) {
       title =
-        "Enable ALLOW_TRUST_REMOTE_CODE_MODELS in Settings -> Runtime & Queue before downloading.";
+        "Enable ALLOW_TRUST_REMOTE_CODE_MODELS in Runtime & Backups -> Runtime & Queue before downloading.";
     }
 
     return (
@@ -442,6 +457,13 @@ export function EmbeddingCatalogTab({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">Embedding Engine Runtime</span>
+            <Badge variant="outline" className="font-mono text-[11px]">
+              compute=
+              {runtime.embedding_compute_mode &&
+              runtime.embedding_compute_mode !== "local_only"
+                ? runtime.embedding_compute_mode
+                : `local(${runtime.embedding_device})`}
+            </Badge>
             <Badge variant="outline" className="font-mono text-[11px]">
               device={runtime.embedding_device}
             </Badge>

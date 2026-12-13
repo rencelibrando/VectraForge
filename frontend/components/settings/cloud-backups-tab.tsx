@@ -70,15 +70,9 @@ export function CloudBackupsTab() {
     if (!silent) setLoading(true);
     try {
       const [provRes, tgtRes, runRes] = await Promise.all([
-        apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers", {
-          skipWorkspace: true,
-        }),
-        apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets", {
-          skipWorkspace: true,
-        }),
-        apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25", {
-          skipWorkspace: true,
-        }),
+        apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers"),
+        apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets"),
+        apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25"),
       ]);
       setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
       setTargets(Array.isArray(tgtRes?.targets) ? tgtRes.targets : []);
@@ -100,15 +94,9 @@ export function CloudBackupsTab() {
     async function init() {
       try {
         const [provRes, tgtRes, runRes] = await Promise.all([
-          apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers", {
-            skipWorkspace: true,
-          }),
-          apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets", {
-            skipWorkspace: true,
-          }),
-          apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25", {
-            skipWorkspace: true,
-          }),
+          apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers"),
+          apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets"),
+          apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25"),
         ]);
         if (cancelled) return;
         setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
@@ -218,14 +206,12 @@ export function CloudBackupsTab() {
       if (form.id) {
         await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(form.id)}`, {
           method: "PATCH",
-          skipWorkspace: true,
           json: payload,
         });
         setFeedback({ type: "success", message: `Updated backup target "${form.name}".` });
       } else {
         await apiFetch("/api/admin/backups/targets", {
           method: "POST",
-          skipWorkspace: true,
           json: payload,
         });
         setFeedback({
@@ -254,7 +240,6 @@ export function CloudBackupsTab() {
         error?: string;
       }>(`/api/admin/backups/targets/${encodeURIComponent(target.id)}/test`, {
         method: "POST",
-        skipWorkspace: true,
       });
       setFeedback({
         type: res.ok ? "success" : "error",
@@ -279,7 +264,6 @@ export function CloudBackupsTab() {
     try {
       await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(target.id)}/run`, {
         method: "POST",
-        skipWorkspace: true,
       });
       setFeedback({
         type: "success",
@@ -303,7 +287,6 @@ export function CloudBackupsTab() {
     try {
       await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(confirmDeleteTarget.id)}`, {
         method: "DELETE",
-        skipWorkspace: true,
       });
       if (snapshotsTarget?.id === confirmDeleteTarget.id) {
         snapshotsAbortRef.current?.abort();
@@ -336,7 +319,7 @@ export function CloudBackupsTab() {
     try {
       const res = await apiFetch<{ snapshots: BackupSnapshot[] }>(
         `/api/admin/backups/targets/${encodeURIComponent(target.id)}/snapshots`,
-        { skipWorkspace: true, signal: controller.signal }
+        { signal: controller.signal }
       );
       if (controller.signal.aborted) return;
       setSnapshots(Array.isArray(res?.snapshots) ? res.snapshots : []);
@@ -359,7 +342,7 @@ export function CloudBackupsTab() {
     try {
       await apiFetch(
         `/api/admin/backups/targets/${encodeURIComponent(snapshotsTarget.id)}/snapshots/${encodeURIComponent(snapshotId)}`,
-        { method: "DELETE", skipWorkspace: true }
+        { method: "DELETE" }
       );
       setSnapshots((prev) => prev.filter((s) => s.snapshot_id !== snapshotId));
       setFeedback({ type: "success", message: `Deleted remote snapshot "${snapshotId}".` });

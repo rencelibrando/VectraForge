@@ -47,6 +47,7 @@ export interface WorkspaceMember {
 
 export type SupportedEmbeddingDim = 384 | 512 | 768 | 1024 | 1536 | 3072;
 export type EmbeddingDeploymentType = "local" | "cloud_api" | "custom_api";
+export type EmbeddingExecutionMode = "local" | "remote_compute";
 
 export interface EmbeddingModel {
   id: string;
@@ -72,6 +73,9 @@ export interface EmbeddingModel {
   connected_key_hint?: string | null;
   connection_id?: string | null;
   catalog_model_id?: string;
+  execution_mode?: EmbeddingExecutionMode;
+  compute_target_id?: string | null;
+  compute_target_name?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -188,6 +192,9 @@ export interface EmbeddingModelsRuntimeInfo {
   embedding_device: string;
   allow_remote_code: boolean;
   hf_hub_offline: boolean;
+  embedding_compute_mode?: EmbeddingComputeMode;
+  embedding_compute_fallback_policy?: EmbeddingComputeFallbackPolicy;
+  default_embedding_compute_target_id?: string | null;
 }
 
 export interface EmbeddingModelsCatalogResponse {
@@ -785,6 +792,11 @@ export interface PlatformRuntimeSettings {
   max_local_gpu_concurrent: number;
   max_queue_size: number;
   queue_timeout_seconds: number;
+  embedding_compute_mode?: EmbeddingComputeMode;
+  default_embedding_compute_target_id?: string | null;
+  embedding_compute_fallback_policy?: EmbeddingComputeFallbackPolicy;
+  embedding_compute_active_targets?: number;
+  embedding_compute_routes_count?: number;
   env_defaults: Record<string, unknown>;
   applied_overrides: Record<string, unknown>;
 }
@@ -1487,4 +1499,145 @@ export interface WorkspaceAlertRule {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// Phase 15: Remote Cloud Embedding Compute Offload
+
+export type EmbeddingComputeProviderType =
+  | "huggingface_tei"
+  | "runpod_serverless"
+  | "modal_endpoint"
+  | "cloudflare_workers_ai"
+  | "openai_compatible"
+  | "vectraforge_worker"
+  | "custom_http";
+
+export type EmbeddingComputeMode = "local_only" | "offload_all_local" | "offload_selected";
+export type EmbeddingComputeFallbackPolicy = "fail_closed" | "fallback_to_local";
+
+export interface EmbeddingComputeProviderField {
+  key: string;
+  label: string;
+  type: "text" | "password" | "number" | "boolean" | "select" | "json";
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+  default_value?: unknown;
+  options?: Array<{ value: string; label: string }>;
+}
+
+export interface EmbeddingComputeProviderCatalogItem {
+  id: EmbeddingComputeProviderType;
+  name: string;
+  description: string;
+  endpoint_placeholder: string;
+  endpoint_required: boolean;
+  default_endpoint_url?: string | null;
+  default_auth_header_name: string;
+  default_auth_header_prefix: string;
+  requires_api_key: boolean;
+  default_max_batch_size: number;
+  default_max_concurrent_requests: number;
+  default_read_timeout_seconds: number;
+  config_fields: EmbeddingComputeProviderField[];
+  supports_worker_quickstart: boolean;
+}
+
+export interface EmbeddingComputeTarget {
+  id: string;
+  name: string;
+  provider: EmbeddingComputeProviderType;
+  endpoint_url: string;
+  credentials_hint: string | null;
+  auth_header_name: string;
+  auth_header_prefix: string;
+  custom_headers: Record<string, string>;
+  provider_config: Record<string, unknown>;
+  model_overrides: Record<string, string>;
+  max_batch_size: number;
+  max_concurrent_requests: number;
+  connect_timeout_seconds: number;
+  read_timeout_seconds: number;
+  is_enabled: boolean;
+  last_tested_at: string | null;
+  last_test_status: "untested" | "ok" | "error";
+  last_test_error: string | null;
+  last_probe_latency_ms: number | null;
+  verified_models: Record<string, { dimensions?: number; latency_ms?: number; tested_at?: string }>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmbeddingComputeRoute {
+  model_id: string;
+  target_id: string;
+  remote_model_id: string | null;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export interface EmbeddingComputeCircuitStatus {
+  target_id: string;
+  state: "closed" | "open" | "half_open";
+  consecutive_failures: number;
+  cooldown_remaining_seconds: number;
+  last_error: string | null;
+  total_requests: number;
+  total_failures: number;
+}
+
+export interface EmbeddingComputeTelemetry {
+  mode: EmbeddingComputeMode;
+  default_target_id: string | null;
+  fallback_policy: EmbeddingComputeFallbackPolicy;
+  targets_count: number;
+  enabled_targets_count: number;
+  routes_count: number;
+  fallback_activations: number;
+  circuits: EmbeddingComputeCircuitStatus[];
+}
+
+export interface EmbeddingComputeStateResponse {
+  embedding_compute_mode: EmbeddingComputeMode;
+  default_embedding_compute_target_id: string | null;
+  embedding_compute_fallback_policy: EmbeddingComputeFallbackPolicy;
+  targets: EmbeddingComputeTarget[];
+  routes: EmbeddingComputeRoute[];
+  local_catalog_models: EmbeddingModel[];
+  live_telemetry: EmbeddingComputeTelemetry | null;
+  python_reachable: boolean;
+}
+
+export interface EmbeddingComputeProbeResult {
+  ok: boolean;
+  provider: EmbeddingComputeProviderType;
+  catalog_model_id: string;
+  remote_model_id: string;
+  latency_ms: number;
+  discovered_dimensions: number | null;
+  expected_dimensions: number | null;
+  dimension_match: boolean;
+  worker_device: string | null;
+  worker_gpu_name: string | null;
+  error_code: string | null;
+  error: string | null;
+  target?: EmbeddingComputeTarget;
+}
+
+export interface EmbeddingComputeTargetInput {
+  name: string;
+  provider: EmbeddingComputeProviderType;
+  endpoint_url: string;
+  api_key?: string;
+  auth_header_name?: string;
+  auth_header_prefix?: string;
+  custom_headers?: Record<string, string>;
+  provider_config?: Record<string, unknown>;
+  model_overrides?: Record<string, string>;
+  max_batch_size?: number;
+  max_concurrent_requests?: number;
+  connect_timeout_seconds?: number;
+  read_timeout_seconds?: number;
+  is_enabled?: boolean;
 }

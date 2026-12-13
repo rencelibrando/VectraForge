@@ -2,6 +2,14 @@
 
 from services.ports.chunker import BaseChunker, ChunkerRegistry
 from services.ports.embedder import BaseEmbedder
+from services.ports.embedding_compute import (
+    BaseEmbeddingComputeProvider,
+    EmbeddingComputeCircuitBreaker,
+    EmbeddingComputeError,
+    EmbeddingComputeRegistry,
+    EmbeddingComputeUnavailableError,
+    EmbeddingDimensionMismatchError,
+)
 from services.ports.evaluation import (
     BaseEvalMetric,
     EvalEvaluationInput,
@@ -38,6 +46,12 @@ from services.ports.vector_store import BaseVectorStore
 __all__ = [
     "BaseVectorStore",
     "BaseEmbedder",
+    "BaseEmbeddingComputeProvider",
+    "EmbeddingComputeRegistry",
+    "EmbeddingComputeCircuitBreaker",
+    "EmbeddingComputeError",
+    "EmbeddingComputeUnavailableError",
+    "EmbeddingDimensionMismatchError",
     "BaseEvalMetric",
     "EvalEvaluationInput",
     "EvalMetricRegistry",

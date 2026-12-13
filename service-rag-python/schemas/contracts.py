@@ -32,6 +32,18 @@ ChunkingStrategy = Literal[
 ]
 ChunkRole = Literal["standard", "parent", "child"]
 ConnectionPurpose = Literal["chat", "embedding", "rerank"]
+EmbeddingComputeProviderType = Literal[
+    "huggingface_tei",
+    "runpod_serverless",
+    "modal_endpoint",
+    "cloudflare_workers_ai",
+    "openai_compatible",
+    "vectraforge_worker",
+    "custom_http",
+]
+EmbeddingComputeMode = Literal["local_only", "offload_all_local", "offload_selected"]
+EmbeddingComputeFallbackPolicy = Literal["fail_closed", "fallback_to_local"]
+EmbeddingExecutionMode = Literal["local", "remote_compute"]
 
 
 class DiscoveredModelInfo(BaseModel):
@@ -658,8 +670,132 @@ class RuntimeConfigState(BaseModel):
     max_local_gpu_concurrent: int = Field(ge=1)
     max_queue_size: int = Field(ge=1)
     queue_timeout_seconds: int = Field(ge=10)
+    embedding_compute_mode: EmbeddingComputeMode = "local_only"
+    default_embedding_compute_target_id: Optional[str] = None
+    embedding_compute_fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
+    embedding_compute_active_targets: int = Field(default=0, ge=0)
+    embedding_compute_routes_count: int = Field(default=0, ge=0)
     env_defaults: Dict[str, Any] = Field(default_factory=dict)
     applied_overrides: Dict[str, Any] = Field(default_factory=dict)
+
+
+class EmbeddingComputeTargetConfig(BaseModel):
+    """Typed runtime representation of a Platform Owner remote embedding compute target."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=2, max_length=100)
+    provider: EmbeddingComputeProviderType
+    endpoint_url: str = Field(min_length=8, max_length=512)
+    api_key: Optional[str] = None
+    credentials_hint: Optional[str] = None
+    auth_header_name: str = "Authorization"
+    auth_header_prefix: str = "Bearer "
+    custom_headers: Dict[str, str] = Field(default_factory=dict)
+    provider_config: Dict[str, Any] = Field(default_factory=dict)
+    model_overrides: Dict[str, str] = Field(default_factory=dict)
+    max_batch_size: int = Field(default=64, ge=1, le=512)
+    max_concurrent_requests: int = Field(default=4, ge=1, le=16)
+    connect_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    read_timeout_seconds: float = Field(default=120.0, ge=5.0, le=300.0)
+    is_enabled: bool = True
+    last_test_status: Literal["untested", "ok", "error"] = "untested"
+
+
+class EmbeddingComputeRouteConfig(BaseModel):
+    """Per-catalog-model mapping to a remote compute target and optional remote model ID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: str = Field(min_length=1)
+    target_id: str = Field(min_length=1)
+    remote_model_id: Optional[str] = None
+
+
+class EmbeddingExecutionPolicy(BaseModel):
+    """Execution policy resolved by ``BaseEmbedder`` for batching and CPU-gate bypass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_remote: bool = False
+    execution_mode: EmbeddingExecutionMode = "local"
+    target_id: Optional[str] = None
+    target_name: Optional[str] = None
+    max_batch_size: int = Field(default=16, ge=1, le=512)
+    max_concurrent_requests: int = Field(default=1, ge=1, le=16)
+
+
+class EmbeddingComputeProbeRequest(BaseModel):
+    """Validated request payload for ``POST /system/embedding-compute/test``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: Optional[str] = None
+    name: Optional[str] = None
+    provider: EmbeddingComputeProviderType
+    endpoint_url: str = Field(min_length=8, max_length=512)
+    api_key: Optional[str] = None
+    auth_header_name: str = "Authorization"
+    auth_header_prefix: str = "Bearer "
+    custom_headers: Dict[str, str] = Field(default_factory=dict)
+    provider_config: Dict[str, Any] = Field(default_factory=dict)
+    model_overrides: Dict[str, str] = Field(default_factory=dict)
+    max_batch_size: int = Field(default=64, ge=1, le=512)
+    max_concurrent_requests: int = Field(default=4, ge=1, le=16)
+    connect_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    read_timeout_seconds: float = Field(default=120.0, ge=5.0, le=300.0)
+    catalog_model_id: str = Field(default="BAAI/bge-m3", min_length=1)
+    remote_model_id: Optional[str] = None
+    expected_dim: Optional[int] = Field(default=None, ge=1)
+
+
+class EmbeddingComputeProbeResponse(BaseModel):
+    """Standardized probe response returned by ``BaseEmbeddingComputeProvider.probe``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    provider: EmbeddingComputeProviderType
+    catalog_model_id: str
+    remote_model_id: str
+    latency_ms: int = Field(default=0, ge=0)
+    discovered_dimensions: Optional[int] = Field(default=None, ge=1)
+    expected_dimensions: Optional[int] = Field(default=None, ge=1)
+    dimension_match: bool = False
+    worker_device: Optional[str] = None
+    worker_gpu_name: Optional[str] = None
+    error_code: Optional[str] = None
+    error: Optional[str] = None
+
+
+class EmbeddingComputeCircuitStatus(BaseModel):
+    """Live circuit-breaker state for a single remote compute target."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    state: Literal["closed", "open", "half_open"] = "closed"
+    consecutive_failures: int = Field(default=0, ge=0)
+    cooldown_remaining_seconds: float = Field(default=0.0, ge=0.0)
+    last_error: Optional[str] = None
+    total_requests: int = Field(default=0, ge=0)
+    total_failures: int = Field(default=0, ge=0)
+
+
+class EmbeddingComputeStatusResponse(BaseModel):
+    """Internal snapshot returned by ``GET /system/embedding-compute/status``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: EmbeddingComputeMode = "local_only"
+    default_target_id: Optional[str] = None
+    fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
+    targets_count: int = Field(default=0, ge=0)
+    enabled_targets_count: int = Field(default=0, ge=0)
+    routes_count: int = Field(default=0, ge=0)
+    fallback_activations: int = Field(default=0, ge=0)
+    circuits: List[EmbeddingComputeCircuitStatus] = Field(default_factory=list)
 
 
 EvalRunMode = Literal["retrieval_only", "full_rag"]

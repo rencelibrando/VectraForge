@@ -107,10 +107,12 @@ class SemanticChunker(BaseChunker):
 
         all_vectors: List[List[float]] = []
         target_dim = context.target_dim or embedding_dim
+        policy = embedder.resolve_execution_policy(spec)
+        batch_size = max(1, policy.max_batch_size) if policy.is_remote else _EMBED_WINDOW_BATCH
 
-        for start in range(0, len(windows), _EMBED_WINDOW_BATCH):
-            batch = windows[start : start + _EMBED_WINDOW_BATCH]
-            if spec.deployment_type == "local" and context.cpu_gate is not None:
+        for start in range(0, len(windows), batch_size):
+            batch = windows[start : start + batch_size]
+            if not policy.is_remote and context.cpu_gate is not None:
                 async with context.cpu_gate.acquire(priority="low"):
                     vecs = await embedder.embed(
                         batch,

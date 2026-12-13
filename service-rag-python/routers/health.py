@@ -15,8 +15,17 @@ from fastapi import APIRouter, HTTPException, Request
 from core.config import PLATFORM_LOCAL_LLM_URL, resolve_embedding_device
 from core.db import get_db_pool_stats
 from core.queue_manager import queue_manager
-from schemas.contracts import RuntimeConfigPatch, RuntimeConfigState
+from schemas.contracts import (
+    EmbeddingComputeProbeRequest,
+    EmbeddingComputeProbeResponse,
+    EmbeddingComputeStatusResponse,
+    RuntimeConfigPatch,
+    RuntimeConfigState,
+)
+from services.adapters.embeddings.registry import default_embedding_catalog_registry
 from services.adapters.ocr import get_ocr_runtime_status
+from services.connection_tester import invalidate_embedding_catalog_rows_cache
+from services.embedding_compute_manager import EmbeddingComputeManager
 from services.runtime_config import RuntimeConfigManager
 from services.stream_jobs import stream_jobs
 
@@ -151,6 +160,9 @@ async def get_system_status(request: Request) -> Dict[str, Any]:
     status_data["stream_jobs"] = stream_jobs.stats()
     status_data["process_max_rss_mb"] = _process_rss_mb()
     status_data["platform_local_llm"] = await _probe_platform_local_llm()
+    compute_mgr = getattr(request.app.state, "embedding_compute_manager", None)
+    if compute_mgr is not None:
+        status_data["embedding_compute"] = compute_mgr.get_status_snapshot().model_dump()
     return status_data
 
 
@@ -159,6 +171,18 @@ def _get_runtime_config_manager(request: Request) -> RuntimeConfigManager:
     if manager is None:
         manager = RuntimeConfigManager()
         request.app.state.runtime_config_manager = manager
+    return manager
+
+
+def _get_embedding_compute_manager(request: Request) -> EmbeddingComputeManager:
+    manager = getattr(request.app.state, "embedding_compute_manager", None)
+    if manager is None:
+        shared_client = getattr(request.app.state, "shared_http_client", None)
+        manager = EmbeddingComputeManager(
+            http_client=shared_client,
+            catalog_lookup_fn=default_embedding_catalog_registry.get_spec_sync,
+        )
+        request.app.state.embedding_compute_manager = manager
     return manager
 
 
@@ -180,3 +204,33 @@ async def apply_runtime_config(
         return await manager.apply_patch(payload, app=request.app, validate_cuda=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/system/embedding-compute/status", response_model=EmbeddingComputeStatusResponse)
+async def get_embedding_compute_status(request: Request) -> EmbeddingComputeStatusResponse:
+    """Return live Platform Owner embedding compute offload mode and circuit states."""
+    compute_mgr = _get_embedding_compute_manager(request)
+    return compute_mgr.get_status_snapshot()
+
+
+@router.post("/system/embedding-compute/reload", response_model=EmbeddingComputeStatusResponse)
+async def reload_embedding_compute(request: Request) -> EmbeddingComputeStatusResponse:
+    """Reload embedding compute targets, routes, and offload policy from PostgreSQL."""
+    compute_mgr = _get_embedding_compute_manager(request)
+    snapshot = await compute_mgr.reload()
+    embedder = getattr(request.app.state, "embedder", None)
+    if embedder is not None and hasattr(embedder, "clear_query_cache"):
+        embedder.clear_query_cache()
+    invalidate_embedding_catalog_rows_cache()
+    default_embedding_catalog_registry.invalidate_cache()
+    return snapshot
+
+
+@router.post("/system/embedding-compute/test", response_model=EmbeddingComputeProbeResponse)
+async def test_embedding_compute_target(
+    payload: EmbeddingComputeProbeRequest,
+    request: Request,
+) -> EmbeddingComputeProbeResponse:
+    """Run an SSRF-safe live probe against a saved or draft embedding compute target."""
+    compute_mgr = _get_embedding_compute_manager(request)
+    return await compute_mgr.probe_target(payload)

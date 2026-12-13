@@ -12,6 +12,7 @@ import {
   evaluatePlatformOwner,
   recordPlatformAuditLog,
   requirePlatformOwner,
+  resolveOptionalWorkspaceId,
 } from '../middleware/platformOwnerAuth.js';
 import { dbPool } from '../services/db.js';
 import { invalidateEmbeddingCatalogCache } from '../services/embeddingCatalog.js';
@@ -143,15 +144,19 @@ function buildFallbackEffectiveSettings(dbRow) {
     max_local_gpu_concurrent: row.max_local_gpu_concurrent ?? envDefaults.max_local_gpu_concurrent,
     max_queue_size: row.max_queue_size ?? envDefaults.max_queue_size,
     queue_timeout_seconds: row.queue_timeout_seconds ?? envDefaults.queue_timeout_seconds,
+    embedding_compute_mode: row.embedding_compute_mode || 'local_only',
+    default_embedding_compute_target_id: row.default_embedding_compute_target_id || null,
+    embedding_compute_fallback_policy: row.embedding_compute_fallback_policy || 'fail_closed',
     env_defaults: envDefaults,
     applied_overrides: {},
   };
 }
 
-// GET /api/admin/me: Safe capability check so the frontend only mounts admin tabs for Platform Owners.
+// GET /api/admin/me: Safe capability check so the frontend only mounts owner control tabs.
 router.get('/me', requireAuth, async (req, res, next) => {
   try {
-    const evaluation = await evaluatePlatformOwner(req.user);
+    const workspaceId = resolveOptionalWorkspaceId(req);
+    const evaluation = await evaluatePlatformOwner(req.user, { workspaceId });
     return res.json({
       is_platform_owner: evaluation.isPlatformOwner,
       reason: evaluation.reason,

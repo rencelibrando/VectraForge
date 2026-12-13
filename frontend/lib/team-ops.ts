@@ -17,6 +17,7 @@ const VIEW_PREFIX_LABELS: Array<[string, string]> = [
   ["/models", "Models & APIs"],
   ["/api-keys", "API Keys"],
   ["/workspace", "Workspace"],
+  ["/runtime", "Runtime & Backups"],
   ["/settings", "Settings"],
 ];
 

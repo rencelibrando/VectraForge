@@ -10,6 +10,7 @@
  */
 
 import { dbPool } from '../services/db.js';
+import { isValidUuid } from './workspaceAuth.js';
 
 function parseCsvSet(raw, { lowercase = false } = {}) {
   if (!raw || typeof raw !== 'string') return new Set();
@@ -22,12 +23,34 @@ function parseCsvSet(raw, { lowercase = false } = {}) {
 }
 
 /**
- * Evaluate whether an authenticated Supabase user has Platform Owner privileges.
+ * Extract optional x-workspace-id header from an Express request, validating UUID format if supplied.
+ *
+ * @param {import('express').Request} req
+ * @returns {string | null}
+ */
+export function resolveOptionalWorkspaceId(req) {
+  const raw = req?.headers?.['x-workspace-id'];
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (!isValidUuid(trimmed)) {
+    const err = new Error('x-workspace-id must be a valid UUID.');
+    err.status = 400;
+    err.code = 'INVALID_WORKSPACE_ID';
+    throw err;
+  }
+  return trimmed;
+}
+
+/**
+ * Evaluate whether an authenticated Supabase user has Platform / Workspace Owner privileges
+ * for Cloud Backups, Runtime & Queue, and Embedding Compute controls.
  *
  * @param {{ id?: string, email?: string } | null | undefined} user
+ * @param {{ workspaceId?: string | null }} [options]
  * @returns {Promise<{ isPlatformOwner: boolean, reason: string }>}
  */
-export async function evaluatePlatformOwner(user) {
+export async function evaluatePlatformOwner(user, options = {}) {
   if (!user || !user.id) {
     return { isPlatformOwner: false, reason: 'unauthenticated' };
   }
@@ -43,11 +66,51 @@ export async function evaluatePlatformOwner(user) {
     if (allowedIds.has(userId) || (userEmail && allowedEmails.has(userEmail))) {
       return { isPlatformOwner: true, reason: 'configured_allowlist' };
     }
-    return { isPlatformOwner: false, reason: 'not_in_allowlist' };
+  }
+
+  const workspaceId =
+    typeof options.workspaceId === 'string' && isValidUuid(options.workspaceId.trim())
+      ? options.workspaceId.trim()
+      : null;
+
+  try {
+    if (workspaceId) {
+      const { rows } = await dbPool.query(
+        `SELECT 1
+           FROM public.workspace_members
+          WHERE workspace_id = $1::uuid
+            AND user_id = $2::uuid
+            AND role = 'owner'
+          LIMIT 1`,
+        [workspaceId, user.id]
+      );
+      if (rows.length > 0) {
+        return { isPlatformOwner: true, reason: 'workspace_owner' };
+      }
+      return { isPlatformOwner: false, reason: 'workspace_owner_required' };
+    }
+
+    if (allowedIds.size > 0 || allowedEmails.size > 0) {
+      return { isPlatformOwner: false, reason: 'not_in_allowlist' };
+    }
+
+    const { rows: anyOwnerRows } = await dbPool.query(
+      `SELECT 1
+         FROM public.workspace_members
+        WHERE user_id = $1::uuid
+          AND role = 'owner'
+        LIMIT 1`,
+      [user.id]
+    );
+    if (anyOwnerRows.length > 0) {
+      return { isPlatformOwner: true, reason: 'workspace_owner' };
+    }
+  } catch (err) {
+    console.warn('[PlatformOwnerAuth] Failed workspace owner lookup:', err?.message || err);
   }
 
   if (process.env.NODE_ENV === 'production') {
-    return { isPlatformOwner: false, reason: 'platform_owner_unconfigured' };
+    return { isPlatformOwner: false, reason: 'workspace_owner_required' };
   }
 
   // Local single-owner fallback: permit only when there is a single user in this local DB.
@@ -67,21 +130,22 @@ export async function evaluatePlatformOwner(user) {
     console.warn('[PlatformOwnerAuth] Failed local single-owner lookup:', err?.message || err);
   }
 
-  return { isPlatformOwner: false, reason: 'multi_user_requires_allowlist' };
+  return { isPlatformOwner: false, reason: 'workspace_owner_required' };
 }
 
 /**
- * Express middleware requiring Platform Owner authorization (must run after requireAuth).
+ * Express middleware requiring Workspace Owner or Platform Owner authorization (must run after requireAuth).
  */
 export async function requirePlatformOwner(req, res, next) {
   try {
-    const evaluation = await evaluatePlatformOwner(req.user);
+    const workspaceId = resolveOptionalWorkspaceId(req);
+    const evaluation = await evaluatePlatformOwner(req.user, { workspaceId });
     if (!evaluation.isPlatformOwner) {
       console.warn(
         `[PlatformOwnerAuth] Denied [reqId=${req.requestId || 'unknown'}] user=${req.user?.id || 'anon'} reason=${evaluation.reason}`
       );
       return res.status(403).json({
-        error: 'Platform Owner privileges are required to access this control plane resource.',
+        error: 'Workspace Owner privileges are required to access this control plane resource.',
         code: 'PLATFORM_OWNER_REQUIRED',
       });
     }

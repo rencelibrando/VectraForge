@@ -37,12 +37,22 @@ from core.runtime_executors import (
     local_cpu_inference_gate,
     run_cpu,
 )
-from schemas.contracts import SUPPORTED_EMBEDDING_DIMS, EmbeddingModelSpec
+from schemas.contracts import (
+    SUPPORTED_EMBEDDING_DIMS,
+    EmbeddingExecutionPolicy,
+    EmbeddingModelSpec,
+)
 from services.adapters.embeddings.registry import (
     is_remote_code_allowed,
     resolve_platform_api_key,
 )
+from services.embedding_compute_manager import EmbeddingComputeManager
 from services.ports.embedder import BaseEmbedder
+from services.ports.embedding_compute import (
+    EmbeddingComputeError,
+    EmbeddingComputeUnavailableError,
+    EmbeddingDimensionMismatchError,
+)
 from services.ssrf import (
     SSRFSafeTransport,
     create_ssrf_safe_async_client,
@@ -182,11 +192,11 @@ def _encode_local_sync(model: Any, prepared: List[str], batch_size: int = 16) ->
 
 
 ProviderBatchHandler = Callable[..., Awaitable[List[List[float]]]]
-QueryCacheKey = Tuple[str, str, int, str]
+QueryCacheKey = Tuple[str, str, int, str, str]
 
 
 class EmbeddingRouter(BaseEmbedder):
-    """Concrete ``BaseEmbedder`` routing local, cloud API, and custom BYOM embeddings."""
+    """Concrete ``BaseEmbedder`` routing local, offloaded, cloud API, and custom BYOM embeddings."""
 
     def __init__(
         self,
@@ -201,6 +211,7 @@ class EmbeddingRouter(BaseEmbedder):
         query_cache_maxsize: Optional[int] = None,
         query_cache_ttl_seconds: Optional[float] = None,
         cpu_gate: Optional[LocalCpuInferenceGate] = None,
+        compute_manager: Optional[EmbeddingComputeManager] = None,
     ) -> None:
         self.max_local_models = max(
             1,
@@ -214,6 +225,7 @@ class EmbeddingRouter(BaseEmbedder):
         self._sleep_fn = sleep_fn or asyncio.sleep
         self._max_retries = max(1, int(max_retries))
         self._cpu_gate = cpu_gate or local_cpu_inference_gate
+        self._compute_manager = compute_manager
 
         self._cache: OrderedDict[str, Any] = OrderedDict()
         self._cache_lock = asyncio.Lock()
@@ -282,6 +294,21 @@ class EmbeddingRouter(BaseEmbedder):
     def clear_query_cache(self) -> None:
         """Clear all tenant-scoped query embeddings from memory."""
         self._query_cache.clear()
+
+    @property
+    def compute_manager(self) -> Optional[EmbeddingComputeManager]:
+        return self._compute_manager
+
+    def set_compute_manager(self, manager: Optional[EmbeddingComputeManager]) -> None:
+        """Attach or replace the Platform Owner compute offload manager and clear query cache."""
+        self._compute_manager = manager
+        self._query_cache.clear()
+
+    def resolve_execution_policy(self, spec: EmbeddingModelSpec) -> EmbeddingExecutionPolicy:
+        """Resolve whether ``spec`` executes locally or via a remote compute offload target."""
+        if self._compute_manager is not None:
+            return self._compute_manager.resolve_execution_policy(spec)
+        return super().resolve_execution_policy(spec)
 
     async def update_runtime_settings(
         self,
@@ -480,8 +507,10 @@ class EmbeddingRouter(BaseEmbedder):
         dim = int(target_dim or spec.dimensions)
         ws = (workspace_id or "").strip()
         normalized_text = (text or "").strip()
+        policy = self.resolve_execution_policy(spec)
+        target_scope = policy.target_id or "local"
         cache_key: Optional[QueryCacheKey] = (
-            (ws, spec.id, dim, normalized_text) if ws and normalized_text else None
+            (ws, spec.id, dim, target_scope, normalized_text) if ws and normalized_text else None
         )
         if cache_key is not None:
             cached = self._query_cache_get(cache_key)
@@ -540,6 +569,50 @@ class EmbeddingRouter(BaseEmbedder):
                     f"Requested Matryoshka dim {target_dim} not in supported dims "
                     f"{spec.matryoshka_dims} for model '{spec.id}'."
                 )
+
+        if spec.deployment_type == "local" and self._compute_manager is not None:
+            plan = self._compute_manager.resolve_offload_plan(spec)
+            if plan.should_offload:
+                if plan.target is not None and plan.remote_model_id is not None:
+                    try:
+                        return await self._compute_manager.embed_with_target(
+                            texts,
+                            spec,
+                            mode=mode,
+                            dim=dim,
+                            target=plan.target,
+                            remote_model_id=plan.remote_model_id,
+                        )
+                    except EmbeddingComputeError as exc:
+                        if (
+                            self._compute_manager.fallback_policy == "fallback_to_local"
+                            and not isinstance(exc, EmbeddingDimensionMismatchError)
+                        ):
+                            logger.warning(
+                                "Remote embedding compute failed for model '%s' on target '%s' (%s); "
+                                "falling back to local execution.",
+                                spec.id,
+                                plan.target.name,
+                                exc.code,
+                            )
+                            self._compute_manager.record_fallback_activation()
+                        else:
+                            raise
+                else:
+                    if self._compute_manager.fallback_policy == "fallback_to_local":
+                        logger.warning(
+                            "Remote embedding compute unavailable for model '%s' (%s); "
+                            "falling back to local execution.",
+                            spec.id,
+                            plan.unavailable_reason,
+                        )
+                        self._compute_manager.record_fallback_activation()
+                    else:
+                        raise EmbeddingComputeUnavailableError(
+                            plan.unavailable_reason
+                            or f"Remote embedding compute target for '{spec.id}' is unavailable.",
+                            target_id=plan.target_id_hint,
+                        )
 
         prefix = spec.query_prefix if mode == "query" else spec.passage_prefix
         prepared = [f"{prefix}{t}" if prefix else t for t in texts]

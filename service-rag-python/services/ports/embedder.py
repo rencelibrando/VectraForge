@@ -5,11 +5,21 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Dict, List, Literal, Optional
 
-from schemas.contracts import EmbeddingModelSpec
+from schemas.contracts import EmbeddingExecutionPolicy, EmbeddingModelSpec
 
 
 class BaseEmbedder(ABC):
     """Hexagonal port decoupling ingestion and retrieval from embedding providers."""
+
+    def resolve_execution_policy(self, spec: EmbeddingModelSpec) -> EmbeddingExecutionPolicy:
+        """Describe whether ``spec`` runs locally or remotely and its batching concurrency."""
+        is_remote = spec.deployment_type != "local"
+        return EmbeddingExecutionPolicy(
+            is_remote=is_remote,
+            execution_mode="local",
+            max_batch_size=64 if is_remote else 16,
+            max_concurrent_requests=3 if is_remote else 1,
+        )
 
     @abstractmethod
     async def embed(

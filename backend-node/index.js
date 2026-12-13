@@ -5,6 +5,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { setupProxies } from './src/routes/proxy.js';
 import adminBackupRoutes from './src/routes/adminBackups.js';
+import adminEmbeddingComputeRoutes from './src/routes/adminEmbeddingCompute.js';
 import adminRuntimeRoutes from './src/routes/adminRuntime.js';
 import alertRoutes from './src/routes/alerts.js';
 import analyticsRoutes from './src/routes/analytics.js';
@@ -195,6 +196,7 @@ app.use('/api/sessions', sessionRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/api/admin', adminRuntimeRoutes);
 app.use('/api/admin/backups', adminBackupRoutes);
+app.use('/api/admin/embedding-compute', adminEmbeddingComputeRoutes);
 app.use('/v1', v1Routes);
 
 app.get('/', (_req, res) => {

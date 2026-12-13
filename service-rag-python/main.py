@@ -39,6 +39,7 @@ from services.adapters.llm_providers.factory import default_llm_provider_factory
 from services.adapters.pgvector_store import PgVectorStore
 from services.adapters.rerankers import build_default_reranker_registry
 from services.adapters.semantic_cache import PgSemanticCache
+from services.embedding_compute_manager import EmbeddingComputeManager
 from services.pipeline import build_chat_pipeline, build_retrieval_pipeline
 from services.runtime_config import RuntimeConfigManager
 from services.ssrf import DEFAULT_HTTP_LIMITS, create_ssrf_safe_async_client
@@ -71,11 +72,19 @@ async def lifespan(app: FastAPI):
 
     vector_store = PgVectorStore()
     semantic_cache = PgSemanticCache()
-    embedder = EmbeddingRouter(http_client=shared_http_client)
+    embedding_compute_manager = EmbeddingComputeManager(
+        http_client=shared_http_client,
+        catalog_lookup_fn=default_embedding_catalog_registry.get_spec_sync,
+    )
+    embedder = EmbeddingRouter(
+        http_client=shared_http_client,
+        compute_manager=embedding_compute_manager,
+    )
     reranker_registry = build_default_reranker_registry(http_client=shared_http_client)
 
     app.state.shared_http_client = shared_http_client
     app.state.embedding_catalog = default_embedding_catalog_registry
+    app.state.embedding_compute_manager = embedding_compute_manager
     app.state.llm_factory = default_llm_provider_factory
     app.state.vector_store = vector_store
     app.state.semantic_cache = semantic_cache

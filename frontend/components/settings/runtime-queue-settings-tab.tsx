@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Cpu,
   Gauge,
   Loader2,
@@ -37,6 +39,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api-client";
+import { formatComputeModeLabel } from "@/lib/embedding-compute";
 import type {
   EmbeddingDeviceOption,
   PlatformAuditLogRecord,
@@ -110,9 +113,7 @@ export function RuntimeQueueSettingsTab() {
     setLoading(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings", {
-        skipWorkspace: true,
-      });
+      const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings");
       setSettings(res.settings);
       setDraft(toDraft(res.settings));
       setPythonReachable(Boolean(res.python_reachable));
@@ -132,9 +133,7 @@ export function RuntimeQueueSettingsTab() {
     let cancelled = false;
     async function init() {
       try {
-        const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings", {
-          skipWorkspace: true,
-        });
+        const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings");
         if (cancelled) return;
         setSettings(res.settings);
         setDraft(toDraft(res.settings));
@@ -190,7 +189,6 @@ export function RuntimeQueueSettingsTab() {
         live_applied: boolean;
       }>("/api/admin/runtime-settings", {
         method: "PATCH",
-        skipWorkspace: true,
         json: {
           ...normalized,
           ...(confirmTrustRemoteCode ? { confirm_trust_remote_code: true } : {}),
@@ -233,7 +231,6 @@ export function RuntimeQueueSettingsTab() {
         live_applied: boolean;
       }>("/api/admin/runtime-settings/reset", {
         method: "POST",
-        skipWorkspace: true,
       });
       setSettings(res.settings);
       setDraft(toDraft(res.settings));
@@ -431,6 +428,26 @@ export function RuntimeQueueSettingsTab() {
                     setDraft({ ...draft, transformers_offline: Boolean(checked) })
                   }
                 />
+              }
+            />
+            <PropertyRow
+              label={
+                <span className="text-[13px] font-medium text-foreground">
+                  Remote Embedding Compute Offload
+                </span>
+              }
+              description="Route local catalog embedding execution to external cloud GPU workers."
+              control={
+                <Link
+                  href="/runtime?tab=embedding-compute"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+                >
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {formatComputeModeLabel(settings.embedding_compute_mode)}
+                  </Badge>
+                  Configure
+                  <ArrowRight className="size-3" aria-hidden="true" />
+                </Link>
               }
             />
           </PropertyList>

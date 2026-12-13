@@ -1,168 +1,77 @@
 "use client";
 
 import React, { Suspense, useEffect, useState } from "react";
-import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Cloud, Cpu, Loader2, User } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { apiFetch } from "@/lib/api-client";
 import { PageHeader, PageShell, SectionGroup } from "@/components/layout/page-shell";
 import { ProfileInfoCard } from "@/components/settings/profile-info-card";
 import { SecurityPasswordCard } from "@/components/settings/security-password-card";
 import { AccountDangerCard } from "@/components/settings/account-danger-card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-
-const RuntimeQueueSettingsTab = dynamic(
-  () =>
-    import("@/components/settings/runtime-queue-settings-tab").then(
-      (mod) => mod.RuntimeQueueSettingsTab
-    ),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-        Loading platform runtime settings…
-      </div>
-    ),
-  }
-);
-
-const CloudBackupsTab = dynamic(
-  () =>
-    import("@/components/settings/cloud-backups-tab").then((mod) => mod.CloudBackupsTab),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-        Loading cloud backup settings…
-      </div>
-    ),
-  }
-);
-
-type SettingsTabId = "profile" | "runtime" | "backups";
 
 const WORKSPACE_REDIRECT_TABS = new Set(["workspace", "ai-defaults", "team"]);
+const RUNTIME_REDIRECT_TABS = new Set(["runtime", "embedding-compute", "backups"]);
 
 function SettingsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
   const [email, setEmail] = useState("");
-  const [isPlatformOwner, setIsPlatformOwner] = useState(false);
-  const [ownerChecked, setOwnerChecked] = useState(false);
 
   const requestedTab = searchParams.get("tab") || "profile";
   const isWorkspaceRedirect = WORKSPACE_REDIRECT_TABS.has(requestedTab);
+  const isRuntimeRedirect = RUNTIME_REDIRECT_TABS.has(requestedTab);
 
   useEffect(() => {
     if (isWorkspaceRedirect) {
       router.replace(`/workspace?tab=${encodeURIComponent(requestedTab)}`);
+    } else if (isRuntimeRedirect) {
+      router.replace(`/runtime?tab=${encodeURIComponent(requestedTab)}`);
     }
-  }, [isWorkspaceRedirect, requestedTab, router]);
+  }, [isRuntimeRedirect, isWorkspaceRedirect, requestedTab, router]);
 
   useEffect(() => {
     let cancelled = false;
-    async function checkOwner() {
-      try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
-        if (!session || cancelled) return;
-
-        setEmail(session.user.email || "");
-
-        const res = await apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
-          token: session.access_token,
-          skipWorkspace: true,
-        }).catch(() => ({ is_platform_owner: false }));
-
-        if (!cancelled) {
-          setIsPlatformOwner(Boolean(res?.is_platform_owner));
-        }
-      } finally {
-        if (!cancelled) setOwnerChecked(true);
-      }
+    async function loadSessionEmail() {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session || cancelled) return;
+      setEmail(session.user.email || "");
     }
-    void checkOwner();
+    void loadSessionEmail();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (isWorkspaceRedirect) {
+  if (isWorkspaceRedirect || isRuntimeRedirect) {
     return (
       <PageShell width="standard">
         <div className="flex items-center justify-center gap-2 py-16 text-xs text-muted-foreground">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          Redirecting to Workspace settings…
+          {isRuntimeRedirect
+            ? "Redirecting to Runtime & Backups…"
+            : "Redirecting to Workspace settings…"}
         </div>
       </PageShell>
     );
   }
 
-  const activeTab: SettingsTabId = (() => {
-    if (requestedTab === "profile") return "profile";
-    if (requestedTab === "runtime" || requestedTab === "backups") {
-      if (!ownerChecked || isPlatformOwner) return requestedTab;
-      return "profile";
-    }
-    return "profile";
-  })();
-
-  const handleTabChange = (nextTab: string) => {
-    router.replace(`/settings?tab=${encodeURIComponent(nextTab)}`, { scroll: false });
-  };
-
   return (
     <PageShell width="standard">
-      <PageHeader
-        title="Settings"
-        description="Manage personal account security and platform operations."
-      />
+      <div className="space-y-6">
+        <PageHeader
+          title="Settings"
+          description="Manage your personal account profile, password, and security."
+        />
 
-      <Tabs value={activeTab} onValueChange={handleTabChange}>
-        <TabsList aria-label="Settings sections">
-          <TabsTrigger value="profile">
-            <User aria-hidden="true" />
-            Profile &amp; Security
-          </TabsTrigger>
-          {isPlatformOwner && (
-            <TabsTrigger value="runtime">
-              <Cpu aria-hidden="true" />
-              Runtime &amp; Queue
-            </TabsTrigger>
-          )}
-          {isPlatformOwner && (
-            <TabsTrigger value="backups">
-              <Cloud aria-hidden="true" />
-              Cloud Backups
-            </TabsTrigger>
-          )}
-        </TabsList>
-
-        <TabsContent value="profile">
-          <SectionGroup>
-            <ProfileInfoCard onEmailResolved={setEmail} />
-            <SecurityPasswordCard email={email} />
-            <AccountDangerCard />
-          </SectionGroup>
-        </TabsContent>
-
-        {isPlatformOwner && (
-          <TabsContent value="runtime">
-            <RuntimeQueueSettingsTab />
-          </TabsContent>
-        )}
-
-        {isPlatformOwner && (
-          <TabsContent value="backups">
-            <CloudBackupsTab />
-          </TabsContent>
-        )}
-      </Tabs>
+        <SectionGroup>
+          <ProfileInfoCard onEmailResolved={setEmail} />
+          <SecurityPasswordCard email={email} />
+          <AccountDangerCard />
+        </SectionGroup>
+      </div>
     </PageShell>
   );
 }
