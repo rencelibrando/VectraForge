@@ -11,6 +11,9 @@ export type QuickstartEndpoint =
   | "chat_json"
   | "retrieve"
   | "upload_document"
+  | "list_kbs"
+  | "metrics_overview"
+  | "list_traces"
   | "list_models";
 
 export interface QuickstartSnippetOptions {
@@ -31,7 +34,7 @@ export interface QuickstartEndpointMeta {
 export const QUICKSTART_ENDPOINTS: ReadonlyArray<QuickstartEndpointMeta> = [
   {
     id: "chat_sse",
-    label: "RAG Chat (SSE Stream)",
+    label: "RAG Chat (SSE)",
     method: "POST",
     pathTemplate: "/v1/kbs/:kbId/chat",
     scope: "chat",
@@ -47,7 +50,7 @@ export const QUICKSTART_ENDPOINTS: ReadonlyArray<QuickstartEndpointMeta> = [
   },
   {
     id: "retrieve",
-    label: "Retrieval-Only",
+    label: "Retrieve",
     method: "POST",
     pathTemplate: "/v1/kbs/:kbId/retrieve",
     scope: "retrieve",
@@ -55,15 +58,39 @@ export const QUICKSTART_ENDPOINTS: ReadonlyArray<QuickstartEndpointMeta> = [
   },
   {
     id: "upload_document",
-    label: "Upload Document",
+    label: "Upload Doc",
     method: "POST",
     pathTemplate: "/v1/kbs/:kbId/documents",
     scope: "documents:write",
     description: "Upload a file into private storage and enqueue durable asynchronous indexing.",
   },
   {
+    id: "list_kbs",
+    label: "List KBs",
+    method: "GET",
+    pathTemplate: "/v1/kbs",
+    scope: "kbs:read",
+    description: "List Knowledge Bases authorized for this API key along with document and chunk counts.",
+  },
+  {
+    id: "metrics_overview",
+    label: "Metrics",
+    method: "GET",
+    pathTemplate: "/v1/analytics/overview",
+    scope: "analytics:read",
+    description: "Fetch workspace and KB metrics: p50/p95 latency, tokens, cache hits, and ingestion health.",
+  },
+  {
+    id: "list_traces",
+    label: "Query Traces",
+    method: "GET",
+    pathTemplate: "/v1/traces",
+    scope: "ops:read",
+    description: "Inspect recent query execution traces, stage latencies, and abstention/guardrail outcomes.",
+  },
+  {
     id: "list_models",
-    label: "Embedding Models",
+    label: "Embeddings",
     method: "GET",
     pathTemplate: "/v1/models/embeddings",
     scope: "any active key",
@@ -153,6 +180,24 @@ function buildCurlSnippet(endpoint: QuickstartEndpoint, opts: QuickstartSnippetO
         `  -H 'Authorization: Bearer ${safeKey}' \\`,
         `  -F 'file=@./employee_handbook.pdf' \\`,
         `  -F 'metadata={"department":"HR","version":"2026"}'`,
+      ].join("\n");
+
+    case "list_kbs":
+      return [
+        `curl -X GET '${safeBase}/v1/kbs' \\`,
+        `  -H 'Authorization: Bearer ${safeKey}'`,
+      ].join("\n");
+
+    case "metrics_overview":
+      return [
+        `curl -X GET '${safeBase}/v1/analytics/overview?days=30&source=api' \\`,
+        `  -H 'Authorization: Bearer ${safeKey}'`,
+      ].join("\n");
+
+    case "list_traces":
+      return [
+        `curl -X GET '${safeBase}/v1/traces?source=api&limit=25' \\`,
+        `  -H 'Authorization: Bearer ${safeKey}'`,
       ].join("\n");
 
     case "list_models":
@@ -257,6 +302,36 @@ function buildTypeScriptSnippet(
         `console.log(result.document_id, result.status);`,
       ].join("\n");
 
+    case "list_kbs":
+      return [
+        `const response = await fetch("${safeBase}/v1/kbs", {`,
+        `  headers: { Authorization: "Bearer ${safeKey}" },`,
+        `});`,
+        ``,
+        `const { knowledge_bases } = await response.json();`,
+        `console.log(knowledge_bases.map((kb: { id: string; name: string }) => kb.name));`,
+      ].join("\n");
+
+    case "metrics_overview":
+      return [
+        `const response = await fetch("${safeBase}/v1/analytics/overview?days=30&source=api", {`,
+        `  headers: { Authorization: "Bearer ${safeKey}" },`,
+        `});`,
+        ``,
+        `const metrics = await response.json();`,
+        `console.log(metrics.summary.total_queries, metrics.summary.p95_latency_ms);`,
+      ].join("\n");
+
+    case "list_traces":
+      return [
+        `const response = await fetch("${safeBase}/v1/traces?source=api&limit=25", {`,
+        `  headers: { Authorization: "Bearer ${safeKey}" },`,
+        `});`,
+        ``,
+        `const { traces, summary } = await response.json();`,
+        `console.log(summary.p95_latency_ms, traces.length);`,
+      ].join("\n");
+
     case "list_models":
       return [
         `const response = await fetch("${safeBase}/v1/models/embeddings", {`,
@@ -347,6 +422,47 @@ function buildPythonSnippet(endpoint: QuickstartEndpoint, opts: QuickstartSnippe
         `    )`,
         `resp.raise_for_status()`,
         `print(resp.json())`,
+      ].join("\n");
+
+    case "list_kbs":
+      return [
+        `import httpx`,
+        ``,
+        `resp = httpx.get(`,
+        `    "${safeBase}/v1/kbs",`,
+        `    headers={"Authorization": "Bearer ${safeKey}"},`,
+        `    timeout=15.0,`,
+        `)`,
+        `resp.raise_for_status()`,
+        `print([kb["name"] for kb in resp.json()["knowledge_bases"]])`,
+      ].join("\n");
+
+    case "metrics_overview":
+      return [
+        `import httpx`,
+        ``,
+        `resp = httpx.get(`,
+        `    "${safeBase}/v1/analytics/overview",`,
+        `    params={"days": "30", "source": "api"},`,
+        `    headers={"Authorization": "Bearer ${safeKey}"},`,
+        `    timeout=15.0,`,
+        `)`,
+        `resp.raise_for_status()`,
+        `print(resp.json()["summary"])`,
+      ].join("\n");
+
+    case "list_traces":
+      return [
+        `import httpx`,
+        ``,
+        `resp = httpx.get(`,
+        `    "${safeBase}/v1/traces",`,
+        `    params={"source": "api", "limit": 25},`,
+        `    headers={"Authorization": "Bearer ${safeKey}"},`,
+        `    timeout=15.0,`,
+        `)`,
+        `resp.raise_for_status()`,
+        `print(resp.json()["summary"])`,
       ].join("\n");
 
     case "list_models":

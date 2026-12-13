@@ -17,6 +17,15 @@ import {
   requireApiKeyScope,
 } from '../middleware/apiKeyAuth.js';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
+import { buildWorkspaceAnalyticsOverview, parseDays, parseSource } from './analytics.js';
+import {
+  createWorkspaceKb,
+  deleteWorkspaceKb,
+  getWorkspaceKb,
+  listWorkspaceKbs,
+  triggerWorkspaceKbReindex,
+  updateWorkspaceKb,
+} from './knowledgeBases.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { dbPool } from '../services/db.js';
 import {
@@ -28,10 +37,35 @@ import {
   documentUploadMiddleware,
   getKbDocument,
   ingestUploadedDocuments,
+  listDocumentChunks,
   listKbDocuments,
   unlinkTempFiles,
 } from '../services/documentService.js';
 import { listWorkspaceEmbeddingModels } from '../services/embeddingCatalog.js';
+import {
+  cancelWorkspaceJob,
+  flushWorkspaceSemanticCache,
+  getWorkspaceCacheSummary,
+  getWorkspaceJob,
+  getWorkspaceJobsSummary,
+  listWorkspaceJobs,
+  retryWorkspaceJob,
+} from '../services/jobsService.js';
+import { getWorkspaceTraceDetail, listWorkspaceTraces } from '../services/tracesService.js';
+import {
+  createWorkspaceAlertRule,
+  createWorkspaceWebhook,
+  deleteWorkspaceAlertRule,
+  deleteWorkspaceWebhook,
+  listWebhookDeliveries,
+  listWorkspaceAlertRules,
+  listWorkspaceWebhooks,
+  retryWebhookDelivery,
+  testWorkspaceAlertRule,
+  testWorkspaceWebhook,
+  updateWorkspaceAlertRule,
+  updateWorkspaceWebhook,
+} from '../services/webhooksService.js';
 import {
   resolveTargetKbIds,
   validateAclGroups,
@@ -122,6 +156,212 @@ router.get('/models/embeddings', async (req, res, next) => {
     return next(err);
   }
 });
+
+// GET /v1/usage — Self-introspection and 30d usage summary for the calling API key
+router.get('/usage', async (req, res, next) => {
+  try {
+    const [usageRes, breakdownRes] = await Promise.all([
+      dbPool.query(
+        `SELECT
+           COUNT(*)::int AS requests_30d,
+           COUNT(*) FILTER (WHERE error_code IS NOT NULL)::int AS errors_30d,
+           COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens_30d,
+           COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens_30d,
+           ROUND(AVG(latency_ms) FILTER (WHERE latency_ms > 0))::int AS avg_latency_ms_30d
+         FROM public.usage_events
+         WHERE workspace_id = $1::uuid
+           AND api_key_id = $2::uuid
+           AND created_at >= NOW() - INTERVAL '30 days'`,
+        [req.workspaceId, req.apiKey.id]
+      ),
+      dbPool.query(
+        `SELECT
+           event_type,
+           COUNT(*)::int AS requests,
+           COUNT(*) FILTER (WHERE error_code IS NOT NULL)::int AS errors,
+           COALESCE(SUM(input_tokens + output_tokens), 0)::bigint AS tokens,
+           ROUND(AVG(latency_ms) FILTER (WHERE latency_ms > 0))::int AS avg_latency_ms
+         FROM public.usage_events
+         WHERE workspace_id = $1::uuid
+           AND api_key_id = $2::uuid
+           AND created_at >= NOW() - INTERVAL '30 days'
+         GROUP BY event_type
+         ORDER BY requests DESC`,
+        [req.workspaceId, req.apiKey.id]
+      ),
+    ]);
+
+    const row = usageRes.rows[0] || {};
+    const inputTokens = Number(row.input_tokens_30d || 0);
+    const outputTokens = Number(row.output_tokens_30d || 0);
+    return res.json({
+      api_key: req.apiKey,
+      usage_30d: {
+        requests: Number(row.requests_30d || 0),
+        errors: Number(row.errors_30d || 0),
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        total_tokens: inputTokens + outputTokens,
+        avg_latency_ms:
+          row.avg_latency_ms_30d !== null && row.avg_latency_ms_30d !== undefined
+            ? Number(row.avg_latency_ms_30d)
+            : null,
+      },
+      breakdown_by_event: (breakdownRes.rows || []).map((r) => ({
+        event_type: r.event_type,
+        requests: Number(r.requests || 0),
+        errors: Number(r.errors || 0),
+        tokens: Number(r.tokens || 0),
+        avg_latency_ms:
+          r.avg_latency_ms !== null && r.avg_latency_ms !== undefined
+            ? Number(r.avg_latency_ms)
+            : null,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /v1/analytics/overview (and /v1/metrics alias) — Workspace/KB telemetry scoped to key allowlist
+async function handleV1AnalyticsOverview(req, res, next) {
+  try {
+    const { daysKey, daysInt } = parseDays(req.query.days);
+    const source = parseSource(req.query.source);
+    let kbId = null;
+
+    if (req.query.kb_id && String(req.query.kb_id).trim() !== '' && req.query.kb_id !== 'all') {
+      const candidate = String(req.query.kb_id).trim();
+      if (!isValidUuid(candidate)) {
+        return res.status(400).json({ error: 'kb_id must be a valid UUID.', code: 'INVALID_KB_ID' });
+      }
+      assertApiKeyAllowsEveryKb(req.apiKey, [candidate]);
+      kbId = candidate;
+    }
+
+    const payload = await buildWorkspaceAnalyticsOverview({
+      workspaceId: req.workspaceId,
+      daysKey,
+      daysInt,
+      kbId,
+      source,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+router.get('/analytics/overview', requireApiKeyScope('analytics:read'), handleV1AnalyticsOverview);
+router.get('/metrics', requireApiKeyScope('analytics:read'), handleV1AnalyticsOverview);
+
+// Knowledge Base management (/v1/kbs)
+router.get('/kbs', requireApiKeyScope('kbs:read'), async (req, res, next) => {
+  try {
+    const payload = await listWorkspaceKbs(req.workspaceId, {
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/kbs', requireApiKeyScope('kbs:write'), async (req, res, next) => {
+  try {
+    if (Array.isArray(req.apiKey.allowed_kb_ids)) {
+      return res.status(403).json({
+        error: 'KB-restricted API keys cannot create new workspace Knowledge Bases.',
+        code: 'KB_ACCESS_DENIED',
+      });
+    }
+    const payload = await createWorkspaceKb({
+      workspaceId: req.workspaceId,
+      body: req.body,
+      workspaceRole: 'admin',
+      userId: null,
+      actor: extractAuditActor(req),
+    });
+    return res.status(201).json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get(
+  '/kbs/:kbId',
+  requireApiKeyScope('kbs:read'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const payload = await getWorkspaceKb(req.workspaceId, req.params.kbId);
+      return res.json(payload);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.patch(
+  '/kbs/:kbId',
+  requireApiKeyScope('kbs:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const payload = await updateWorkspaceKb({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        body: req.body,
+        workspaceRole: 'admin',
+        userId: null,
+        actor: extractAuditActor(req),
+      });
+      return res.json(payload);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.post(
+  '/kbs/:kbId/reindex',
+  requireApiKeyScope('kbs:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const payload = await triggerWorkspaceKbReindex({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        body: req.body,
+        requestId: req.requestId,
+        actor: extractAuditActor(req),
+      });
+      return res.status(202).json(payload);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.delete(
+  '/kbs/:kbId',
+  requireApiKeyScope('kbs:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const payload = await deleteWorkspaceKb({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        requestId: req.requestId,
+        actor: extractAuditActor(req),
+      });
+      return res.json(payload);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
 
 // GET /v1/kbs/:kbId/documents — List documents in an authorized Knowledge Base
 router.get(
@@ -242,6 +482,29 @@ router.get(
         updated_at: doc.updated_at,
         document: doc,
       });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+// GET /v1/kbs/:kbId/documents/:documentId/chunks — Paginated chunk inspection
+router.get(
+  '/kbs/:kbId/documents/:documentId/chunks',
+  requireApiKeyScope('documents:read'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const payload = await listDocumentChunks({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        docId: req.params.documentId,
+        page: req.query.page,
+        limit: req.query.limit,
+        search: req.query.search,
+        chunkRole: req.query.chunk_role,
+      });
+      return res.json(payload);
     } catch (err) {
       return next(err);
     }
@@ -717,6 +980,318 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
     if (!res.writableEnded) res.end();
   } finally {
     res.off('close', onClose);
+  }
+});
+
+// Pipeline Jobs & Semantic Cache (/v1/jobs, /v1/cache)
+router.get('/jobs/summary', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await getWorkspaceJobsSummary({
+      workspaceId: req.workspaceId,
+      requestId: req.requestId,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/jobs', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await listWorkspaceJobs({
+      workspaceId: req.workspaceId,
+      status: req.query.status,
+      jobType: req.query.job_type,
+      kbId: req.query.kb_id,
+      search: req.query.search,
+      limit: req.query.limit,
+      offset: req.query.offset,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/jobs/:jobId', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const job = await getWorkspaceJob({
+      workspaceId: req.workspaceId,
+      jobId: req.params.jobId,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json({ job });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/jobs/:jobId/cancel', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    await getWorkspaceJob({
+      workspaceId: req.workspaceId,
+      jobId: req.params.jobId,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    const payload = await cancelWorkspaceJob({
+      workspaceId: req.workspaceId,
+      jobId: req.params.jobId,
+      requestId: req.requestId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/jobs/:jobId/retry', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    await getWorkspaceJob({
+      workspaceId: req.workspaceId,
+      jobId: req.params.jobId,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    const payload = await retryWorkspaceJob({
+      workspaceId: req.workspaceId,
+      jobId: req.params.jobId,
+      requestId: req.requestId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/cache/summary', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await getWorkspaceCacheSummary(req.workspaceId, {
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/cache/flush', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const kbId = req.body?.kb_id ? String(req.body.kb_id).trim() : null;
+    if (Array.isArray(req.apiKey.allowed_kb_ids)) {
+      if (!kbId) {
+        return res.status(403).json({
+          error: 'KB-restricted API keys must specify an authorized kb_id when flushing cache.',
+          code: 'KB_ACCESS_DENIED',
+        });
+      }
+      assertApiKeyAllowsEveryKb(req.apiKey, [kbId]);
+    }
+    const payload = await flushWorkspaceSemanticCache({
+      workspaceId: req.workspaceId,
+      kbId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Query Traces (/v1/traces)
+router.get('/traces', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await listWorkspaceTraces({
+      workspaceId: req.workspaceId,
+      filters: req.query,
+      limit: req.query.limit,
+      offset: req.query.offset,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/traces/:traceId', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await getWorkspaceTraceDetail({
+      workspaceId: req.workspaceId,
+      traceId: req.params.traceId,
+      currentUserId: null,
+      allowedKbIds: req.apiKey.allowed_kb_ids,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Webhooks (/v1/webhooks)
+router.get('/webhooks', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const webhooks = await listWorkspaceWebhooks(req.workspaceId);
+    return res.json({ webhooks });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/webhooks/deliveries', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const payload = await listWebhookDeliveries({
+      workspaceId: req.workspaceId,
+      webhookId: req.query.webhook_id,
+      status: req.query.status,
+      limit: req.query.limit,
+      offset: req.query.offset,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/webhooks', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await createWorkspaceWebhook({
+      workspaceId: req.workspaceId,
+      userId: null,
+      name: req.body?.name,
+      targetUrl: req.body?.target_url,
+      subscribedEvents: req.body?.subscribed_events,
+      isEnabled: req.body?.is_enabled !== false,
+      actor: extractAuditActor(req),
+    });
+    return res.status(201).json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/webhooks/:webhookId', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await updateWorkspaceWebhook({
+      workspaceId: req.workspaceId,
+      webhookId: req.params.webhookId,
+      patch: req.body || {},
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/webhooks/:webhookId', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await deleteWorkspaceWebhook({
+      workspaceId: req.workspaceId,
+      webhookId: req.params.webhookId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/webhooks/:webhookId/test', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await testWorkspaceWebhook({
+      workspaceId: req.workspaceId,
+      webhookId: req.params.webhookId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/webhooks/deliveries/:deliveryId/retry', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await retryWebhookDelivery({
+      workspaceId: req.workspaceId,
+      deliveryId: req.params.deliveryId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Alert Rules (/v1/alerts)
+router.get('/alerts', requireApiKeyScope('ops:read'), async (req, res, next) => {
+  try {
+    const rules = await listWorkspaceAlertRules(req.workspaceId);
+    return res.json({ rules });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/alerts', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const rule = await createWorkspaceAlertRule({
+      workspaceId: req.workspaceId,
+      userId: null,
+      name: req.body?.name,
+      ruleType: req.body?.rule_type,
+      channelType: req.body?.channel_type,
+      webhookId: req.body?.webhook_id || null,
+      channelTarget: req.body?.channel_target || '',
+      thresholdConfig: req.body?.threshold_config || {},
+      isEnabled: req.body?.is_enabled !== false,
+      actor: extractAuditActor(req),
+    });
+    return res.status(201).json({ rule });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/alerts/:ruleId', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const rule = await updateWorkspaceAlertRule({
+      workspaceId: req.workspaceId,
+      ruleId: req.params.ruleId,
+      patch: req.body || {},
+      actor: extractAuditActor(req),
+    });
+    return res.json({ rule });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/alerts/:ruleId', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await deleteWorkspaceAlertRule({
+      workspaceId: req.workspaceId,
+      ruleId: req.params.ruleId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/alerts/:ruleId/test', requireApiKeyScope('ops:write'), async (req, res, next) => {
+  try {
+    const payload = await testWorkspaceAlertRule({
+      workspaceId: req.workspaceId,
+      ruleId: req.params.ruleId,
+      actor: extractAuditActor(req),
+    });
+    return res.json(payload);
+  } catch (err) {
+    return next(err);
   }
 });
 

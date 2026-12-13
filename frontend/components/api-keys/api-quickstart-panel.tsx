@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Check, Code2, Copy, Terminal } from "lucide-react";
 import { DataTableShell } from "@/components/layout/page-shell";
+import { formatApiKeySnippetPlaceholder } from "@/lib/api-key-scopes";
 import {
   QUICKSTART_ENDPOINTS,
   buildQuickstartSnippet,
@@ -45,9 +46,7 @@ export function ApiQuickstartPanel({
     [endpoint]
   );
 
-  const apiKeyPlaceholder = selectedKeyPrefix
-    ? `${selectedKeyPrefix}_YOUR_SECRET`
-    : "rag_sk_live_YOUR_API_KEY";
+  const apiKeyPlaceholder = formatApiKeySnippetPlaceholder(selectedKeyPrefix);
 
   const snippet = useMemo(
     () =>
@@ -90,8 +89,8 @@ export function ApiQuickstartPanel({
                 Developer Quickstart ({externalApiBase}/v1)
               </h2>
               <p className="text-[11px] text-muted-foreground">
-                Pre-filled examples for calling the external Managed RAG API from backend services,
-                agents, or CI pipelines.
+                Pre-filled examples for calling the external Managed RAG, Knowledge Base, Metrics,
+                and Operations endpoints.
               </p>
             </div>
           </div>
@@ -122,7 +121,7 @@ export function ApiQuickstartPanel({
     >
       <div className="divide-y divide-border">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
-          <div className="overflow-x-auto">
+          <div className="max-w-full overflow-x-auto">
             <SegmentedControlField
               ariaLabel="Quickstart API endpoint"
               size="sm"

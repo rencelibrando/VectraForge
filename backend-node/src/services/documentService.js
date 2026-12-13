@@ -535,6 +535,102 @@ export async function getKbDocument({
   return formatDocumentRow(rows[0], { includeInternalFileUrl });
 }
 
+export async function listDocumentChunks({
+  workspaceId,
+  kbId,
+  docId,
+  page = 1,
+  limit = 25,
+  search = '',
+  chunkRole = '',
+}) {
+  const kb = await loadScopedKb(workspaceId, kbId);
+  const cleanDocId = String(docId || '').trim();
+  if (!isValidUuid(cleanDocId)) {
+    const err = new Error('Invalid document ID.');
+    err.status = 400;
+    err.code = 'INVALID_DOC_ID';
+    throw err;
+  }
+
+  const docCheck = await dbPool.query(
+    `SELECT id, filename, status, chunk_count, token_count
+       FROM public.kb_documents
+      WHERE id = $1::uuid AND kb_id = $2::uuid AND workspace_id = $3::uuid
+      LIMIT 1`,
+    [cleanDocId, kb.id, workspaceId]
+  );
+  if (docCheck.rows.length === 0) {
+    const err = new Error('Document not found.');
+    err.status = 404;
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+
+  const safePage = Math.max(1, Number.parseInt(String(page || '1'), 10) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit || '25'), 10) || 25));
+  const offset = (safePage - 1) * safeLimit;
+  const cleanSearch = typeof search === 'string' ? search.trim() : '';
+  const cleanRole = typeof chunkRole === 'string' ? chunkRole.trim().toLowerCase() : '';
+  if (cleanRole && !['standard', 'parent', 'child'].includes(cleanRole)) {
+    const err = new Error("Invalid chunk_role filter. Expected 'standard', 'parent', or 'child'.");
+    err.status = 400;
+    err.code = 'INVALID_CHUNK_ROLE';
+    throw err;
+  }
+
+  const params = [workspaceId, kb.id, cleanDocId, kb.active_index_version];
+  let where =
+    'workspace_id = $1::uuid AND kb_id = $2::uuid AND document_id = $3::uuid AND index_version = $4::int';
+  if (cleanRole) {
+    params.push(cleanRole);
+    where += ` AND chunk_role = $${params.length}`;
+  }
+  if (cleanSearch) {
+    params.push(`%${cleanSearch}%`);
+    where += ` AND (content ILIKE $${params.length} OR COALESCE(embed_content, '') ILIKE $${params.length})`;
+  }
+
+  const [countRes, chunksRes] = await Promise.all([
+    dbPool.query(`SELECT COUNT(*)::int AS total FROM public.document_chunks WHERE ${where}`, params),
+    dbPool.query(
+      `SELECT
+         chunk_id,
+         workspace_id,
+         kb_id,
+         document_id,
+         index_version,
+         chunk_index,
+         chunk_role,
+         parent_chunk_id,
+         content,
+         embed_content,
+         content_hash,
+         token_count,
+         metadata,
+         is_disabled,
+         override_note,
+         embedding_model_id,
+         embedding_dim,
+         created_at
+       FROM public.document_chunks
+       WHERE ${where}
+       ORDER BY chunk_index ASC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, safeLimit, offset]
+    ),
+  ]);
+
+  return {
+    document: docCheck.rows[0],
+    active_index_version: kb.active_index_version,
+    page: safePage,
+    limit: safeLimit,
+    total: Number(countRes.rows[0]?.total || 0),
+    chunks: chunksRes.rows,
+  };
+}
+
 export async function ingestUploadedDocuments({
   workspaceId,
   kbId,

@@ -76,17 +76,27 @@ function formatTraceRow(row) {
   };
 }
 
-function buildTraceFilters(workspaceId, filters = {}) {
+function buildTraceFilters(workspaceId, filters = {}, allowedKbIds = null) {
+  const scopedIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
   const conditions = [
     'u.workspace_id = $1::uuid',
     "u.event_type IN ('retrieve', 'chat_completion')",
   ];
   const params = [workspaceId];
 
+  if (scopedIds) {
+    params.push(scopedIds);
+    const p = `$${params.length}::uuid[]`;
+    conditions.push(`(u.kb_id = ANY(${p}) OR (u.queried_kb_ids IS NOT NULL AND u.queried_kb_ids && ${p}))`);
+  }
+
   const kbId = String(filters.kb_id || '').trim();
   if (kbId && kbId !== 'all') {
     if (!isValidUuid(kbId)) {
       throw httpError(400, 'kb_id must be a valid UUID.', 'INVALID_KB_ID');
+    }
+    if (scopedIds && !scopedIds.includes(kbId)) {
+      throw httpError(403, 'This API key is not authorized to access the requested Knowledge Base.', 'KB_ACCESS_DENIED');
     }
     params.push(kbId);
     const p = `$${params.length}::uuid`;
@@ -186,10 +196,16 @@ function buildTraceFilters(workspaceId, filters = {}) {
   return { whereSql: conditions.join(' AND '), params };
 }
 
-export async function listWorkspaceTraces({ workspaceId, filters = {}, limit = 25, offset = 0 }) {
+export async function listWorkspaceTraces({
+  workspaceId,
+  filters = {},
+  limit = 25,
+  offset = 0,
+  allowedKbIds = null,
+}) {
   const safeLimit = clampLimit(limit, 25, 100);
   const safeOffset = clampOffset(offset);
-  const { whereSql, params } = buildTraceFilters(workspaceId, filters);
+  const { whereSql, params } = buildTraceFilters(workspaceId, filters, allowedKbIds);
 
   const summarySql = `
     SELECT
@@ -273,7 +289,12 @@ export async function listWorkspaceTraces({ workspaceId, filters = {}, limit = 2
   };
 }
 
-export async function getWorkspaceTraceDetail({ workspaceId, traceId, currentUserId }) {
+export async function getWorkspaceTraceDetail({
+  workspaceId,
+  traceId,
+  currentUserId,
+  allowedKbIds = null,
+}) {
   if (!isValidUuid(traceId)) {
     throw httpError(400, 'Invalid trace ID.', 'INVALID_TRACE_ID');
   }
@@ -338,6 +359,17 @@ export async function getWorkspaceTraceDetail({ workspaceId, traceId, currentUse
       ...(row.kb_id ? [row.kb_id] : []),
     ])
   );
+  if (Array.isArray(allowedKbIds)) {
+    const allowedSet = new Set(allowedKbIds);
+    const permitted = kbIdList.length > 0 && kbIdList.every((id) => allowedSet.has(String(id)));
+    if (!permitted) {
+      throw httpError(
+        403,
+        'This API key is not authorized to access one or more Knowledge Bases in this trace.',
+        'KB_ACCESS_DENIED'
+      );
+    }
+  }
 
   let queriedKbs = [];
   if (kbIdList.length > 0) {

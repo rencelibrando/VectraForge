@@ -651,7 +651,36 @@ export type RagStreamEvent =
 
 // 5. Developer API Keys & Playground Sessions
 
-export type ApiKeyScope = "retrieve" | "chat" | "documents:read" | "documents:write";
+export type ApiKeyScope =
+  | "retrieve"
+  | "chat"
+  | "documents:read"
+  | "documents:write"
+  | "kbs:read"
+  | "kbs:write"
+  | "analytics:read"
+  | "ops:read"
+  | "ops:write";
+
+export interface ApiKeyUsage30d {
+  requests: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  avg_latency_ms: number | null;
+}
+
+export interface ApiKeyWorkspaceSummary {
+  total_keys: number;
+  active_keys: number;
+  revoked_or_expired_keys: number;
+  requests_30d: number;
+  errors_30d: number;
+  total_tokens_30d: number;
+  p50_latency_ms: number | null;
+  p95_latency_ms: number | null;
+}
 
 export interface ApiKeyRecord {
   id: string;
@@ -666,13 +695,37 @@ export interface ApiKeyRecord {
   expires_at: string | null;
   revoked_at: string | null;
   created_at: string;
+  usage_30d?: ApiKeyUsage30d;
 }
 
 export interface ApiKeyListResponse {
   api_keys: ApiKeyRecord[];
+  summary?: ApiKeyWorkspaceSummary;
+}
+
+export interface ApiKeyEventBreakdownItem {
+  event_type: string;
+  requests: number;
+  errors: number;
+  tokens: number;
+  avg_latency_ms: number | null;
+}
+
+export interface ApiKeyDetailResponse {
+  api_key: ApiKeyRecord;
+  breakdown_by_event: ApiKeyEventBreakdownItem[];
 }
 
 export interface ApiKeyCreateResponse {
+  api_key: ApiKeyRecord;
+  secret_key: string;
+}
+
+export interface ApiKeyUpdateResponse {
+  api_key: ApiKeyRecord;
+}
+
+export interface ApiKeyRotateResponse {
   api_key: ApiKeyRecord;
   secret_key: string;
 }

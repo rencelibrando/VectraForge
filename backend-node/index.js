@@ -145,7 +145,13 @@ app.use(
       return callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
-    exposedHeaders: ['X-Request-Id'],
+    exposedHeaders: [
+      'X-Request-Id',
+      'X-RateLimit-Limit',
+      'X-RateLimit-Remaining',
+      'X-RateLimit-Reset',
+      'Retry-After',
+    ],
   })
 );
 

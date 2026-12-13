@@ -17,11 +17,22 @@ import { rateLimitStore } from '../services/rateLimitStore.js';
 import { isValidUuid } from './workspaceAuth.js';
 
 export const API_KEY_PREFIX = 'rag_sk_live_';
+export const CORE_API_KEY_SCOPES = Object.freeze([
+  'retrieve',
+  'chat',
+  'documents:read',
+  'documents:write',
+]);
 export const VALID_API_KEY_SCOPES = Object.freeze([
   'retrieve',
   'chat',
   'documents:read',
   'documents:write',
+  'kbs:read',
+  'kbs:write',
+  'analytics:read',
+  'ops:read',
+  'ops:write',
 ]);
 const VALID_SCOPE_SET = new Set(VALID_API_KEY_SCOPES);
 const MIN_RAW_KEY_LENGTH = API_KEY_PREFIX.length + 16;

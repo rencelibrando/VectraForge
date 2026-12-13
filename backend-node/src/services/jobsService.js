@@ -142,7 +142,12 @@ function formatJobRow(row) {
   };
 }
 
-export async function getWorkspaceJobsSummary({ workspaceId, requestId = null }) {
+export async function getWorkspaceJobsSummary({
+  workspaceId,
+  requestId = null,
+  allowedKbIds = null,
+}) {
+  const scopedIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
   const defaultGpuQueue = {
     active_queries: 0,
     queued_queries: 0,
@@ -173,8 +178,9 @@ export async function getWorkspaceJobsSummary({ workspaceId, requestId = null })
          ON kb.id = j.kb_id AND kb.workspace_id = j.workspace_id
        LEFT JOIN public.kb_documents d
          ON d.id = j.document_id AND d.workspace_id = j.workspace_id
-       WHERE j.workspace_id = $1::uuid`,
-      [workspaceId]
+       WHERE j.workspace_id = $1::uuid
+         AND ($2::uuid[] IS NULL OR j.kb_id = ANY($2::uuid[]))`,
+      [workspaceId, scopedIds]
     ),
     ragFetch('/system/queue-status', { timeoutMs: 1500, requestId })
       .then(async (resp) => {
@@ -215,11 +221,18 @@ export async function listWorkspaceJobs({
   search = '',
   limit = 25,
   offset = 0,
+  allowedKbIds = null,
 }) {
   const safeLimit = clampLimit(limit, 25, 100);
   const safeOffset = clampOffset(offset);
+  const scopedIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
   const conditions = ['j.workspace_id = $1::uuid'];
   const params = [workspaceId];
+
+  if (scopedIds) {
+    params.push(scopedIds);
+    conditions.push(`j.kb_id = ANY($${params.length}::uuid[])`);
+  }
 
   const cleanStatus = String(status || '').trim().toLowerCase();
   if (cleanStatus && cleanStatus !== 'all') {
@@ -243,6 +256,9 @@ export async function listWorkspaceJobs({
   if (cleanKbId && cleanKbId !== 'all') {
     if (!isValidUuid(cleanKbId)) {
       throw httpError(400, 'kb_id filter must be a valid UUID.', 'INVALID_KB_ID');
+    }
+    if (scopedIds && !scopedIds.includes(cleanKbId)) {
+      throw httpError(403, 'This API key is not authorized to access the requested Knowledge Base.', 'KB_ACCESS_DENIED');
     }
     params.push(cleanKbId);
     conditions.push(`j.kb_id = $${params.length}::uuid`);
@@ -366,6 +382,20 @@ async function fetchJoinedJobRow(client, { workspaceId, jobId }) {
     [jobId, workspaceId]
   );
   return res.rows[0] || null;
+}
+
+export async function getWorkspaceJob({ workspaceId, jobId, allowedKbIds = null }) {
+  if (!isValidUuid(jobId)) {
+    throw httpError(400, 'Invalid job ID.', 'INVALID_JOB_ID');
+  }
+  const row = await fetchJoinedJobRow(dbPool, { workspaceId, jobId });
+  if (!row) {
+    throw httpError(404, 'Pipeline job not found.', 'JOB_NOT_FOUND');
+  }
+  if (Array.isArray(allowedKbIds) && (!row.kb_id || !allowedKbIds.includes(String(row.kb_id)))) {
+    throw httpError(403, 'This API key is not authorized to access the Knowledge Base for this job.', 'KB_ACCESS_DENIED');
+  }
+  return formatJobRow(row);
 }
 
 export async function cancelWorkspaceJob({ workspaceId, jobId, requestId = null, actor = {} }) {
@@ -691,7 +721,8 @@ export async function retryWorkspaceJob({ workspaceId, jobId, requestId = null, 
   };
 }
 
-export async function getWorkspaceCacheSummary(workspaceId) {
+export async function getWorkspaceCacheSummary(workspaceId, { allowedKbIds = null } = {}) {
+  const scopedIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
   const { rows } = await dbPool.query(
     `SELECT
        kb.id AS kb_id,
@@ -704,9 +735,10 @@ export async function getWorkspaceCacheSummary(workspaceId) {
      LEFT JOIN public.semantic_cache_entries c
        ON c.kb_id = kb.id AND c.workspace_id = kb.workspace_id
      WHERE kb.workspace_id = $1::uuid
+       AND ($2::uuid[] IS NULL OR kb.id = ANY($2::uuid[]))
      GROUP BY kb.id, kb.name
      ORDER BY active_entries DESC, total_hits DESC, kb.name ASC`,
-    [workspaceId]
+    [workspaceId, scopedIds]
   );
 
   let totalActive = 0;

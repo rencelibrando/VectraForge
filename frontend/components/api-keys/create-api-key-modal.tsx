@@ -13,6 +13,10 @@ import {
 } from "lucide-react";
 import { MetricStrip, MetricStripItem } from "@/components/layout/page-shell";
 import { apiFetch } from "@/lib/api-client";
+import {
+  API_KEY_SCOPE_DEFINITIONS,
+  DEFAULT_CREATE_KEY_SCOPES,
+} from "@/lib/api-key-scopes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -35,33 +39,6 @@ import type {
   ApiKeyScope,
   KnowledgeBase,
 } from "@/types/rag-contracts";
-
-const SCOPE_OPTIONS: ReadonlyArray<{
-  id: ApiKeyScope;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: "retrieve",
-    label: "retrieve",
-    description: "Run hybrid vector + keyword retrieval via POST /v1/kbs/:kbId/retrieve.",
-  },
-  {
-    id: "chat",
-    label: "chat",
-    description: "Stream or request grounded RAG answers via POST /v1/kbs/:kbId/chat.",
-  },
-  {
-    id: "documents:read",
-    label: "documents:read",
-    description: "List documents and poll ingestion status via GET /v1/kbs/:kbId/documents.",
-  },
-  {
-    id: "documents:write",
-    label: "documents:write",
-    description: "Upload, replace, and delete KB documents via POST/DELETE /v1/kbs/:kbId/documents.",
-  },
-];
 
 const EXPIRY_PRESETS = [
   { value: "never", label: "Never expires" },
@@ -95,12 +72,7 @@ export function CreateApiKeyModal({
   const [name, setName] = useState("");
   const [kbScopeMode, setKbScopeMode] = useState<"all" | "selected">("all");
   const [selectedKbIds, setSelectedKbIds] = useState<string[]>([]);
-  const [scopes, setScopes] = useState<ApiKeyScope[]>([
-    "retrieve",
-    "chat",
-    "documents:read",
-    "documents:write",
-  ]);
+  const [scopes, setScopes] = useState<ApiKeyScope[]>([...DEFAULT_CREATE_KEY_SCOPES]);
   const [rateLimitRpm, setRateLimitRpm] = useState("60");
   const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>("never");
 
@@ -115,7 +87,7 @@ export function CreateApiKeyModal({
     setName("");
     setKbScopeMode("all");
     setSelectedKbIds([]);
-    setScopes(["retrieve", "chat", "documents:read", "documents:write"]);
+    setScopes([...DEFAULT_CREATE_KEY_SCOPES]);
     setRateLimitRpm("60");
     setExpiryPreset("never");
     setError(null);
@@ -232,7 +204,7 @@ export function CreateApiKeyModal({
                     <code className="font-mono text-foreground">
                       {revealedKey.api_key.key_prefix}…
                     </code>
-                    . If lost, revoke the key and generate a replacement.
+                    . If lost, rotate or revoke the key to issue a replacement.
                   </p>
                 </div>
               </div>
@@ -411,9 +383,31 @@ export function CreateApiKeyModal({
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-xs font-medium">Permission Scopes</Label>
-                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-                  {SCOPE_OPTIONS.map((item) => {
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label className="text-xs font-medium">Permission Scopes</Label>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setScopes([...DEFAULT_CREATE_KEY_SCOPES])}
+                    >
+                      Core RAG
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() =>
+                        setScopes(API_KEY_SCOPE_DEFINITIONS.map((item) => item.id))
+                      }
+                    >
+                      Select All
+                    </Button>
+                  </div>
+                </div>
+                <div className="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
+                  {API_KEY_SCOPE_DEFINITIONS.map((item) => {
                     const checked = scopes.includes(item.id);
                     return (
                       <div

@@ -1294,16 +1294,807 @@ const KB_SELECT_SQL = `
   ) doc_stats ON TRUE
 `;
 
+export async function listWorkspaceKbs(workspaceId, { allowedKbIds = null } = {}) {
+  const scopedIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
+  const { rows } = await dbPool.query(
+    `${KB_SELECT_SQL}
+     WHERE kb.workspace_id = $1::uuid
+       AND ($2::uuid[] IS NULL OR kb.id = ANY($2::uuid[]))
+     ORDER BY kb.created_at DESC`,
+    [workspaceId, scopedIds]
+  );
+  return { knowledge_bases: rows };
+}
+
+export async function createWorkspaceKb({
+  workspaceId,
+  body,
+  workspaceRole = 'admin',
+  userId = null,
+  actor = {},
+}) {
+  const payload = isPlainObject(body) ? body : {};
+  const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+  if (name.length < 2 || name.length > 100) {
+    throw badRequest('Knowledge Base name must be between 2 and 100 characters.', 'INVALID_KB_NAME');
+  }
+  const description =
+    typeof payload.description === 'string' ? payload.description.trim().slice(0, 1000) : '';
+
+  const wsRes = await dbPool.query(
+    `SELECT name, settings FROM public.workspaces WHERE id = $1::uuid LIMIT 1`,
+    [workspaceId]
+  );
+  const wsSettings = wsRes.rows[0]?.settings || {};
+
+  const defaultModelId =
+    payload.embedding_model_id ||
+    wsSettings.default_embedding_model_id ||
+    process.env.DEFAULT_EMBEDDING_MODEL ||
+    'intfloat/multilingual-e5-base';
+
+  const embeddingSel = await resolveEmbeddingSelection(workspaceId, {
+    embeddingModelId: defaultModelId,
+    embeddingDim: payload.embedding_dim,
+    embeddingConnectionId: payload.embedding_connection_id,
+  });
+
+  const defaultLlmId =
+    payload.default_llm_connection_id !== undefined
+      ? payload.default_llm_connection_id
+      : wsSettings.default_llm_connection_id || null;
+  const defaultLlmConn = await verifyWorkspaceConnection(
+    workspaceId,
+    defaultLlmId,
+    'chat',
+    'default_llm_connection_id'
+  );
+
+  const fallbackLlmConn = await verifyWorkspaceConnection(
+    workspaceId,
+    payload.fallback_llm_connection_id,
+    'chat',
+    'fallback_llm_connection_id'
+  );
+
+  const rawChunkSize = payload.chunk_size !== undefined ? payload.chunk_size : 512;
+  const rawChunkOverlap = payload.chunk_overlap !== undefined ? payload.chunk_overlap : 64;
+  const rawStrategy = payload.chunking_strategy || 'recursive';
+  const chunkCfg = validateChunkConfig(rawChunkSize, rawChunkOverlap, rawStrategy);
+  const chunkingConfig = mergeAndValidateChunkingConfig(
+    DEFAULT_CHUNKING_CONFIG,
+    payload.chunking_config
+  );
+  if (chunkingConfig.proposition_llm_connection_id) {
+    await verifyWorkspaceConnection(
+      workspaceId,
+      chunkingConfig.proposition_llm_connection_id,
+      'chat',
+      'chunking_config.proposition_llm_connection_id'
+    );
+  }
+  if (chunkingConfig.contextual_enrichment.llm_connection_id) {
+    await verifyWorkspaceConnection(
+      workspaceId,
+      chunkingConfig.contextual_enrichment.llm_connection_id,
+      'chat',
+      'chunking_config.contextual_enrichment.llm_connection_id'
+    );
+  }
+
+  const warnings = computeChunkSizeWarnings(
+    chunkCfg.chunk_size,
+    Number(embeddingSel.model.max_tokens),
+    chunkCfg.chunking_strategy,
+    chunkingConfig
+  );
+
+  const systemPrompt =
+    payload.system_prompt !== undefined
+      ? validateSystemPrompt(payload.system_prompt)
+      : validateSystemPrompt(wsSettings.default_system_prompt || DEFAULT_SYSTEM_PROMPT);
+
+  const basePromptConfig = {
+    ...DEFAULT_PROMPT_CONFIG,
+    company_name:
+      typeof wsSettings.company_name === 'string' && wsSettings.company_name.trim()
+        ? wsSettings.company_name.trim()
+        : wsRes.rows[0]?.name || '',
+  };
+  const promptConfig = mergeAndValidatePromptConfig(basePromptConfig, payload.prompt_config);
+
+  const retrievalConfig = mergeAndValidateRetrievalConfig(
+    DEFAULT_RETRIEVAL_CONFIG,
+    payload.retrieval_config
+  );
+  if (
+    wsSettings.default_guardrail_preset === 'compliance' &&
+    payload.retrieval_config?.nli_grounding_enabled === undefined
+  ) {
+    retrievalConfig.nli_grounding_enabled = true;
+  }
+
+  const generationConfig = mergeAndValidateGenerationConfig(
+    DEFAULT_GENERATION_CONFIG,
+    payload.generation_config
+  );
+
+  const presetGuardrails = buildGuardrailPresetDefaults(wsSettings.default_guardrail_preset);
+  const guardrailConfig = mergeAndValidateGuardrailConfig(
+    presetGuardrails,
+    payload.guardrail_config
+  );
+
+  const processingConfig = mergeAndValidateProcessingConfig(
+    DEFAULT_PROCESSING_CONFIG,
+    payload.processing_config
+  );
+
+  let ingestionConfig = {};
+  if (payload.ingestion_config !== undefined) {
+    if (!['owner', 'admin'].includes(workspaceRole)) {
+      const err = new Error(
+        'Only workspace owners and admins can customize per-KB ingestion guardrails.'
+      );
+      err.status = 403;
+      err.code = 'INGESTION_CONFIG_ADMIN_ONLY';
+      throw err;
+    }
+    const platformLimits = await loadPlatformGuardrailLimits();
+    const validatedIngestion = mergeAndValidateIngestionConfig(
+      {},
+      payload.ingestion_config,
+      platformLimits
+    );
+    ingestionConfig = validatedIngestion.config;
+    warnings.push(...validatedIngestion.warnings);
+  }
+
+  const inserted = await dbPool.query(
+    `INSERT INTO public.knowledge_bases (
+       workspace_id,
+       name,
+       description,
+       embedding_model_id,
+       embedding_dim,
+       embedding_connection_id,
+       default_llm_connection_id,
+       fallback_llm_connection_id,
+       chunk_size,
+       chunk_overlap,
+       chunking_strategy,
+       chunking_config,
+       retrieval_config,
+       system_prompt,
+       prompt_config,
+       generation_config,
+       guardrail_config,
+       ingestion_config,
+       processing_config
+     )
+     VALUES (
+       $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid,
+       $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb
+     )
+     RETURNING id`,
+    [
+      workspaceId,
+      name,
+      description,
+      embeddingSel.embedding_model_id,
+      embeddingSel.embedding_dim,
+      embeddingSel.embedding_connection_id,
+      defaultLlmConn ? defaultLlmConn.id : null,
+      fallbackLlmConn ? fallbackLlmConn.id : null,
+      chunkCfg.chunk_size,
+      chunkCfg.chunk_overlap,
+      chunkCfg.chunking_strategy,
+      JSON.stringify(chunkingConfig),
+      JSON.stringify(retrievalConfig),
+      systemPrompt,
+      JSON.stringify(promptConfig),
+      JSON.stringify(generationConfig),
+      JSON.stringify(guardrailConfig),
+      JSON.stringify(ingestionConfig),
+      JSON.stringify(processingConfig),
+    ]
+  );
+
+  const fullRes = await dbPool.query(
+    `${KB_SELECT_SQL}
+     WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
+     LIMIT 1`,
+    [inserted.rows[0].id, workspaceId]
+  );
+
+  if (fullRes.rows[0]) {
+    await recordKbConfigVersionSnapshot({
+      workspaceId,
+      kbId: inserted.rows[0].id,
+      kbRow: fullRes.rows[0],
+      changeSummary: 'Initial Knowledge Base configuration',
+      userId,
+    }).catch((snapErr) => {
+      console.warn('[KB Versions] Failed to snapshot initial KB config:', snapErr?.message || snapErr);
+    });
+  }
+
+  await recordWorkspaceAuditEvent({
+    workspaceId,
+    ...actor,
+    action: 'kb.created',
+    resourceType: 'knowledge_base',
+    resourceId: inserted.rows[0].id,
+    summary: `Created Knowledge Base ${name}`,
+    diffMetadata: {
+      name,
+      embedding_model_id: embeddingSel.embedding_model_id,
+      embedding_dim: embeddingSel.embedding_dim,
+    },
+  });
+
+  return {
+    knowledge_base: fullRes.rows[0],
+    warnings,
+  };
+}
+
+export async function getWorkspaceKb(workspaceId, rawKbId) {
+  const kbId = String(rawKbId || '').trim();
+  if (!isValidUuid(kbId)) {
+    throw badRequest('Invalid knowledge base ID.', 'INVALID_KB_ID');
+  }
+
+  const { rows } = await dbPool.query(
+    `${KB_SELECT_SQL}
+     WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
+     LIMIT 1`,
+    [kbId, workspaceId]
+  );
+
+  if (rows.length === 0) {
+    const err = new Error('Knowledge Base not found.');
+    err.status = 404;
+    err.code = 'KB_NOT_FOUND';
+    throw err;
+  }
+
+  const kb = rows[0];
+  const warnings = computeChunkSizeWarnings(
+    Number(kb.chunk_size),
+    Number(kb.embedding_model_max_tokens),
+    kb.chunking_strategy,
+    kb.chunking_config
+  );
+  const platformGuardrailLimits = await loadPlatformGuardrailLimits();
+
+  return {
+    knowledge_base: kb,
+    warnings,
+    platform_guardrail_limits: platformGuardrailLimits,
+  };
+}
+
+export async function updateWorkspaceKb({
+  workspaceId,
+  kbId: rawKbId,
+  body: rawBody,
+  workspaceRole = 'admin',
+  userId = null,
+  actor = {},
+}) {
+  const kbId = String(rawKbId || '').trim();
+  if (!isValidUuid(kbId)) {
+    throw badRequest('Invalid knowledge base ID.', 'INVALID_KB_ID');
+  }
+
+  const body = isPlainObject(rawBody) ? rawBody : {};
+  if (
+    'embedding_model_id' in body ||
+    'embedding_dim' in body ||
+    'embedding_connection_id' in body
+  ) {
+    throw badRequest(
+      'Embedding model and dimensions are immutable on an active KB. Use the reindex endpoint for zero-downtime model switching.',
+      'USE_REINDEX_ENDPOINT'
+    );
+  }
+
+  const existingRes = await dbPool.query(
+    `SELECT kb.*, em.max_tokens AS embedding_model_max_tokens
+       FROM public.knowledge_bases kb
+       JOIN public.embedding_models em ON em.id = kb.embedding_model_id
+      WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
+      LIMIT 1`,
+    [kbId, workspaceId]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Knowledge Base not found.');
+    err.status = 404;
+    err.code = 'KB_NOT_FOUND';
+    throw err;
+  }
+  const existing = existingRes.rows[0];
+
+  const updates = [];
+  const values = [];
+  let idx = 1;
+
+  if ('name' in body) {
+    const trimmed = typeof body.name === 'string' ? body.name.trim() : '';
+    if (trimmed.length < 2 || trimmed.length > 100) {
+      throw badRequest('Knowledge Base name must be between 2 and 100 characters.', 'INVALID_KB_NAME');
+    }
+    updates.push(`name = $${idx++}`);
+    values.push(trimmed);
+  }
+
+  if ('description' in body) {
+    if (typeof body.description !== 'string') {
+      throw badRequest('description must be a string.');
+    }
+    updates.push(`description = $${idx++}`);
+    values.push(body.description.trim().slice(0, 1000));
+  }
+
+  let effectiveChunkSize = Number(existing.chunk_size);
+  let effectiveStrategy = existing.chunking_strategy;
+  let effectiveChunkingConfig = existing.chunking_config;
+  if ('chunk_size' in body || 'chunk_overlap' in body || 'chunking_strategy' in body) {
+    if (existing.status === 'reindexing') {
+      const err = new Error('Cannot edit chunking settings while the Knowledge Base is re-indexing.');
+      err.status = 409;
+      err.code = 'KB_REINDEXING';
+      throw err;
+    }
+    const chunkCfg = validateChunkConfig(
+      'chunk_size' in body ? body.chunk_size : existing.chunk_size,
+      'chunk_overlap' in body ? body.chunk_overlap : existing.chunk_overlap,
+      'chunking_strategy' in body ? body.chunking_strategy : existing.chunking_strategy
+    );
+    effectiveChunkSize = chunkCfg.chunk_size;
+    effectiveStrategy = chunkCfg.chunking_strategy;
+    updates.push(`chunk_size = $${idx++}`);
+    values.push(chunkCfg.chunk_size);
+    updates.push(`chunk_overlap = $${idx++}`);
+    values.push(chunkCfg.chunk_overlap);
+    updates.push(`chunking_strategy = $${idx++}`);
+    values.push(chunkCfg.chunking_strategy);
+  }
+
+  if ('chunking_config' in body) {
+    if (existing.status === 'reindexing') {
+      const err = new Error('Cannot edit chunking configuration while the Knowledge Base is re-indexing.');
+      err.status = 409;
+      err.code = 'KB_REINDEXING';
+      throw err;
+    }
+    const merged = mergeAndValidateChunkingConfig(existing.chunking_config, body.chunking_config);
+    if (merged.proposition_llm_connection_id) {
+      await verifyWorkspaceConnection(
+        workspaceId,
+        merged.proposition_llm_connection_id,
+        'chat',
+        'chunking_config.proposition_llm_connection_id'
+      );
+    }
+    if (merged.contextual_enrichment.llm_connection_id) {
+      await verifyWorkspaceConnection(
+        workspaceId,
+        merged.contextual_enrichment.llm_connection_id,
+        'chat',
+        'chunking_config.contextual_enrichment.llm_connection_id'
+      );
+    }
+    effectiveChunkingConfig = merged;
+    updates.push(`chunking_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  if ('default_llm_connection_id' in body) {
+    const conn = await verifyWorkspaceConnection(
+      workspaceId,
+      body.default_llm_connection_id,
+      'chat',
+      'default_llm_connection_id'
+    );
+    updates.push(`default_llm_connection_id = $${idx++}::uuid`);
+    values.push(conn ? conn.id : null);
+  }
+
+  if ('fallback_llm_connection_id' in body) {
+    const conn = await verifyWorkspaceConnection(
+      workspaceId,
+      body.fallback_llm_connection_id,
+      'chat',
+      'fallback_llm_connection_id'
+    );
+    updates.push(`fallback_llm_connection_id = $${idx++}::uuid`);
+    values.push(conn ? conn.id : null);
+  }
+
+  if ('system_prompt' in body) {
+    const prompt = validateSystemPrompt(body.system_prompt);
+    updates.push(`system_prompt = $${idx++}`);
+    values.push(prompt);
+  }
+
+  if ('retrieval_config' in body) {
+    const merged = mergeAndValidateRetrievalConfig(existing.retrieval_config, body.retrieval_config);
+    updates.push(`retrieval_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  if ('prompt_config' in body) {
+    const merged = mergeAndValidatePromptConfig(existing.prompt_config, body.prompt_config);
+    updates.push(`prompt_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  if ('generation_config' in body) {
+    const merged = mergeAndValidateGenerationConfig(existing.generation_config, body.generation_config);
+    updates.push(`generation_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  if ('guardrail_config' in body) {
+    const merged = mergeAndValidateGuardrailConfig(existing.guardrail_config, body.guardrail_config);
+    updates.push(`guardrail_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  if ('processing_config' in body) {
+    if (existing.status === 'reindexing') {
+      const err = new Error('Cannot edit data processing settings while the Knowledge Base is re-indexing.');
+      err.status = 409;
+      err.code = 'KB_REINDEXING';
+      throw err;
+    }
+    const merged = mergeAndValidateProcessingConfig(existing.processing_config, body.processing_config);
+    updates.push(`processing_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(merged));
+  }
+
+  const extraWarnings = [];
+  let platformGuardrailLimits = null;
+  if ('ingestion_config' in body) {
+    if (!['owner', 'admin'].includes(workspaceRole)) {
+      const err = new Error('Only workspace owners and admins can customize per-KB ingestion guardrails.');
+      err.status = 403;
+      err.code = 'INGESTION_CONFIG_ADMIN_ONLY';
+      throw err;
+    }
+    platformGuardrailLimits = await loadPlatformGuardrailLimits();
+    const validatedIngestion = mergeAndValidateIngestionConfig(
+      existing.ingestion_config,
+      body.ingestion_config,
+      platformGuardrailLimits
+    );
+    updates.push(`ingestion_config = $${idx++}::jsonb`);
+    values.push(JSON.stringify(validatedIngestion.config));
+    extraWarnings.push(...validatedIngestion.warnings);
+  }
+
+  if (updates.length === 0) {
+    throw badRequest('No valid updatable fields were supplied.', 'EMPTY_UPDATE');
+  }
+
+  values.push(kbId, workspaceId);
+
+  const txClient = await dbPool.connect();
+  let updatedRawRow = null;
+  try {
+    await txClient.query('BEGIN');
+    const lockedRes = await txClient.query(
+      'SELECT * FROM public.knowledge_bases WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE',
+      [kbId, workspaceId]
+    );
+    if (lockedRes.rows.length > 0) {
+      await ensureBaselineKbSnapshot({
+        workspaceId,
+        kbId,
+        kbRow: lockedRes.rows[0],
+        userId,
+        client: txClient,
+      });
+    }
+
+    const updRes = await txClient.query(
+      `UPDATE public.knowledge_bases
+          SET ${updates.join(', ')},
+              updated_at = NOW()
+        WHERE id = $${idx++}::uuid
+          AND workspace_id = $${idx}::uuid
+        RETURNING *`,
+      values
+    );
+    updatedRawRow = updRes.rows[0] || null;
+
+    if (updatedRawRow) {
+      const changedKeys = Object.keys(body).slice(0, 6).join(', ');
+      await recordKbConfigVersionSnapshot({
+        workspaceId,
+        kbId,
+        kbRow: updatedRawRow,
+        changeSummary: changedKeys ? `Updated ${changedKeys}` : 'Updated KB configuration',
+        userId,
+        client: txClient,
+      });
+    }
+    await txClient.query('COMMIT');
+  } catch (txErr) {
+    await txClient.query('ROLLBACK').catch(() => {});
+    throw txErr;
+  } finally {
+    txClient.release();
+  }
+
+  const refreshed = await dbPool.query(
+    `${KB_SELECT_SQL}
+     WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
+     LIMIT 1`,
+    [kbId, workspaceId]
+  );
+
+  await recordWorkspaceAuditEvent({
+    workspaceId,
+    ...actor,
+    action: 'kb.updated',
+    resourceType: 'knowledge_base',
+    resourceId: kbId,
+    summary: `Updated Knowledge Base ${refreshed.rows[0]?.name || kbId}`,
+    diffMetadata: { updated_fields: Object.keys(body) },
+  });
+
+  const warnings = [
+    ...computeChunkSizeWarnings(
+      effectiveChunkSize,
+      Number(existing.embedding_model_max_tokens),
+      effectiveStrategy,
+      effectiveChunkingConfig
+    ),
+    ...extraWarnings,
+  ];
+
+  return {
+    knowledge_base: refreshed.rows[0],
+    warnings,
+    ...(platformGuardrailLimits ? { platform_guardrail_limits: platformGuardrailLimits } : {}),
+  };
+}
+
+export async function triggerWorkspaceKbReindex({
+  workspaceId,
+  kbId: rawKbId,
+  body: rawBody,
+  requestId,
+  actor = {},
+}) {
+  const kbId = String(rawKbId || '').trim();
+  if (!isValidUuid(kbId)) {
+    throw badRequest('Invalid knowledge base ID.', 'INVALID_KB_ID');
+  }
+
+  const existingRes = await dbPool.query(
+    `SELECT * FROM public.knowledge_bases
+      WHERE id = $1::uuid AND workspace_id = $2::uuid
+      LIMIT 1`,
+    [kbId, workspaceId]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Knowledge Base not found.');
+    err.status = 404;
+    err.code = 'KB_NOT_FOUND';
+    throw err;
+  }
+  const existing = existingRes.rows[0];
+
+  const body = isPlainObject(rawBody) ? rawBody : {};
+  const nextModelId = body.embedding_model_id || existing.embedding_model_id;
+  const isModelChanged =
+    Boolean(body.embedding_model_id) && body.embedding_model_id !== existing.embedding_model_id;
+  const embeddingSel = await resolveEmbeddingSelection(workspaceId, {
+    embeddingModelId: nextModelId,
+    embeddingDim:
+      body.embedding_dim !== undefined
+        ? body.embedding_dim
+        : isModelChanged
+          ? undefined
+          : existing.embedding_dim,
+    embeddingConnectionId:
+      'embedding_connection_id' in body
+        ? body.embedding_connection_id
+        : isModelChanged
+          ? null
+          : existing.embedding_connection_id,
+  });
+
+  const chunkCfg = validateChunkConfig(
+    body.chunk_size !== undefined ? body.chunk_size : existing.chunk_size,
+    body.chunk_overlap !== undefined ? body.chunk_overlap : existing.chunk_overlap,
+    body.chunking_strategy || existing.chunking_strategy
+  );
+  const nextChunkingConfig = mergeAndValidateChunkingConfig(
+    existing.chunking_config,
+    body.chunking_config
+  );
+  if (nextChunkingConfig.proposition_llm_connection_id) {
+    await verifyWorkspaceConnection(
+      workspaceId,
+      nextChunkingConfig.proposition_llm_connection_id,
+      'chat',
+      'chunking_config.proposition_llm_connection_id'
+    );
+  }
+  if (nextChunkingConfig.contextual_enrichment.llm_connection_id) {
+    await verifyWorkspaceConnection(
+      workspaceId,
+      nextChunkingConfig.contextual_enrichment.llm_connection_id,
+      'chat',
+      'chunking_config.contextual_enrichment.llm_connection_id'
+    );
+  }
+
+  const rawReparse =
+    body.reparse !== undefined ? String(body.reparse).trim().toLowerCase() : 'none';
+  if (!['none', 'ocr_only', 'all'].includes(rawReparse)) {
+    throw badRequest(
+      "Invalid reparse mode. Expected one of: 'none', 'ocr_only', 'all'.",
+      'INVALID_REPARSE_MODE'
+    );
+  }
+
+  const warnings = computeChunkSizeWarnings(
+    chunkCfg.chunk_size,
+    Number(embeddingSel.model.max_tokens),
+    chunkCfg.chunking_strategy,
+    nextChunkingConfig
+  );
+
+  const client = await dbPool.connect();
+  let jobId;
+  let targetVersion;
+  try {
+    await client.query('BEGIN');
+    const casRes = await client.query(
+      `UPDATE public.knowledge_bases
+          SET status = 'reindexing',
+              reindex_progress = 0,
+              last_reindex_error = NULL,
+              updated_at = NOW()
+        WHERE id = $1::uuid
+          AND workspace_id = $2::uuid
+          AND status = 'ready'
+        RETURNING active_index_version`,
+      [kbId, workspaceId]
+    );
+    if (casRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      const err = new Error('A re-index job is already in progress for this Knowledge Base.');
+      err.status = 409;
+      err.code = 'REINDEX_ALREADY_IN_PROGRESS';
+      throw err;
+    }
+
+    targetVersion = Number(casRes.rows[0].active_index_version) + 1;
+    const jobPayload = {
+      target_version: targetVersion,
+      embedding_model_id: embeddingSel.embedding_model_id,
+      embedding_dim: embeddingSel.embedding_dim,
+      embedding_connection_id: embeddingSel.embedding_connection_id,
+      chunk_size: chunkCfg.chunk_size,
+      chunk_overlap: chunkCfg.chunk_overlap,
+      chunking_strategy: chunkCfg.chunking_strategy,
+      chunking_config: nextChunkingConfig,
+      reparse: rawReparse,
+    };
+
+    const jobRes = await client.query(
+      `INSERT INTO public.ingestion_jobs (
+         workspace_id, kb_id, job_type, payload, status
+       )
+       VALUES ($1::uuid, $2::uuid, 'reindex_kb', $3::jsonb, 'queued')
+       RETURNING id`,
+      [workspaceId, kbId, JSON.stringify(jobPayload)]
+    );
+    jobId = jobRes.rows[0].id;
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  nudgeIngestionWorker(requestId);
+
+  await recordWorkspaceAuditEvent({
+    workspaceId,
+    ...actor,
+    action: 'kb.reindex_started',
+    resourceType: 'knowledge_base',
+    resourceId: kbId,
+    summary: `Started re-indexing KB ${kbId} to version ${targetVersion}`,
+    diffMetadata: {
+      target_version: targetVersion,
+      reparse: rawReparse,
+      job_id: jobId,
+    },
+  });
+
+  return {
+    job_id: jobId,
+    kb_id: kbId,
+    target_version: targetVersion,
+    reparse: rawReparse,
+    status: 'reindexing',
+    warnings,
+  };
+}
+
+export async function deleteWorkspaceKb({
+  workspaceId,
+  kbId: rawKbId,
+  requestId,
+  actor = {},
+}) {
+  const kbId = String(rawKbId || '').trim();
+  if (!isValidUuid(kbId)) {
+    throw badRequest('Invalid knowledge base ID.', 'INVALID_KB_ID');
+  }
+
+  const checkRes = await dbPool.query(
+    `SELECT id, status FROM public.knowledge_bases
+      WHERE id = $1::uuid AND workspace_id = $2::uuid
+      LIMIT 1`,
+    [kbId, workspaceId]
+  );
+  if (checkRes.rows.length === 0) {
+    const err = new Error('Knowledge Base not found.');
+    err.status = 404;
+    err.code = 'KB_NOT_FOUND';
+    throw err;
+  }
+
+  const cleanup = await purgeKnowledgeBaseStorageBlobs(workspaceId, kbId);
+  if (cleanup.errors.length > 0) {
+    console.warn(`[KBs] Storage cleanup warnings for KB ${kbId}:`, cleanup.errors);
+  }
+
+  await dbPool.query(
+    `DELETE FROM public.knowledge_bases
+      WHERE id = $1::uuid AND workspace_id = $2::uuid`,
+    [kbId, workspaceId]
+  );
+
+  await cancelIngestionJobs({
+    workspaceId,
+    kbId,
+    requestId,
+  });
+
+  await recordWorkspaceAuditEvent({
+    workspaceId,
+    ...actor,
+    action: 'kb.deleted',
+    resourceType: 'knowledge_base',
+    resourceId: kbId,
+    summary: `Deleted Knowledge Base ${kbId}`,
+    diffMetadata: { deleted_storage_files: cleanup.deletedPaths },
+  });
+
+  return {
+    deleted: true,
+    id: kbId,
+    deleted_storage_files: cleanup.deletedPaths,
+  };
+}
+
 // GET /api/kbs: List all Knowledge Bases in the active workspace
 router.get('/', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
-    const { rows } = await dbPool.query(
-      `${KB_SELECT_SQL}
-       WHERE kb.workspace_id = $1::uuid
-       ORDER BY kb.created_at DESC`,
-      [req.workspaceId]
-    );
-    return res.json({ knowledge_bases: rows });
+    const out = await listWorkspaceKbs(req.workspaceId);
+    return res.json(out);
   } catch (err) {
     return next(err);
   }
@@ -1316,240 +2107,14 @@ router.post(
   requireWorkspaceRole(['owner', 'admin', 'editor']),
   async (req, res, next) => {
     try {
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-      if (name.length < 2 || name.length > 100) {
-        return res.status(400).json({
-          error: 'Knowledge Base name must be between 2 and 100 characters.',
-          code: 'INVALID_KB_NAME',
-        });
-      }
-      const description =
-        typeof req.body?.description === 'string'
-          ? req.body.description.trim().slice(0, 1000)
-          : '';
-
-      // Load workspace AI defaults to inherit when omitted
-      const wsRes = await dbPool.query(
-        `SELECT name, settings FROM public.workspaces WHERE id = $1::uuid LIMIT 1`,
-        [req.workspaceId]
-      );
-      const wsSettings = wsRes.rows[0]?.settings || {};
-
-      const defaultModelId =
-        req.body?.embedding_model_id ||
-        wsSettings.default_embedding_model_id ||
-        process.env.DEFAULT_EMBEDDING_MODEL ||
-        'intfloat/multilingual-e5-base';
-
-      const embeddingSel = await resolveEmbeddingSelection(req.workspaceId, {
-        embeddingModelId: defaultModelId,
-        embeddingDim: req.body?.embedding_dim,
-        embeddingConnectionId: req.body?.embedding_connection_id,
-      });
-
-      const defaultLlmId =
-        req.body?.default_llm_connection_id !== undefined
-          ? req.body.default_llm_connection_id
-          : wsSettings.default_llm_connection_id || null;
-      const defaultLlmConn = await verifyWorkspaceConnection(
-        req.workspaceId,
-        defaultLlmId,
-        'chat',
-        'default_llm_connection_id'
-      );
-
-      const fallbackLlmConn = await verifyWorkspaceConnection(
-        req.workspaceId,
-        req.body?.fallback_llm_connection_id,
-        'chat',
-        'fallback_llm_connection_id'
-      );
-
-      const rawChunkSize =
-        req.body?.chunk_size !== undefined ? req.body.chunk_size : 512;
-      const rawChunkOverlap =
-        req.body?.chunk_overlap !== undefined ? req.body.chunk_overlap : 64;
-      const rawStrategy = req.body?.chunking_strategy || 'recursive';
-      const chunkCfg = validateChunkConfig(rawChunkSize, rawChunkOverlap, rawStrategy);
-      const chunkingConfig = mergeAndValidateChunkingConfig(
-        DEFAULT_CHUNKING_CONFIG,
-        req.body?.chunking_config
-      );
-      if (chunkingConfig.proposition_llm_connection_id) {
-        await verifyWorkspaceConnection(
-          req.workspaceId,
-          chunkingConfig.proposition_llm_connection_id,
-          'chat',
-          'chunking_config.proposition_llm_connection_id'
-        );
-      }
-      if (chunkingConfig.contextual_enrichment.llm_connection_id) {
-        await verifyWorkspaceConnection(
-          req.workspaceId,
-          chunkingConfig.contextual_enrichment.llm_connection_id,
-          'chat',
-          'chunking_config.contextual_enrichment.llm_connection_id'
-        );
-      }
-
-      const warnings = computeChunkSizeWarnings(
-        chunkCfg.chunk_size,
-        Number(embeddingSel.model.max_tokens),
-        chunkCfg.chunking_strategy,
-        chunkingConfig
-      );
-
-      const systemPrompt =
-        req.body?.system_prompt !== undefined
-          ? validateSystemPrompt(req.body.system_prompt)
-          : validateSystemPrompt(wsSettings.default_system_prompt || DEFAULT_SYSTEM_PROMPT);
-
-      const basePromptConfig = {
-        ...DEFAULT_PROMPT_CONFIG,
-        company_name:
-          typeof wsSettings.company_name === 'string' && wsSettings.company_name.trim()
-            ? wsSettings.company_name.trim()
-            : wsRes.rows[0]?.name || '',
-      };
-      const promptConfig = mergeAndValidatePromptConfig(
-        basePromptConfig,
-        req.body?.prompt_config
-      );
-
-      const retrievalConfig = mergeAndValidateRetrievalConfig(
-        DEFAULT_RETRIEVAL_CONFIG,
-        req.body?.retrieval_config
-      );
-      if (
-        wsSettings.default_guardrail_preset === 'compliance' &&
-        req.body?.retrieval_config?.nli_grounding_enabled === undefined
-      ) {
-        retrievalConfig.nli_grounding_enabled = true;
-      }
-
-      const generationConfig = mergeAndValidateGenerationConfig(
-        DEFAULT_GENERATION_CONFIG,
-        req.body?.generation_config
-      );
-
-      const presetGuardrails = buildGuardrailPresetDefaults(
-        wsSettings.default_guardrail_preset
-      );
-      const guardrailConfig = mergeAndValidateGuardrailConfig(
-        presetGuardrails,
-        req.body?.guardrail_config
-      );
-
-      const processingConfig = mergeAndValidateProcessingConfig(
-        DEFAULT_PROCESSING_CONFIG,
-        req.body?.processing_config
-      );
-
-      let ingestionConfig = {};
-      if (req.body?.ingestion_config !== undefined) {
-        if (!['owner', 'admin'].includes(req.workspaceRole)) {
-          return res.status(403).json({
-            error: 'Only workspace owners and admins can customize per-KB ingestion guardrails.',
-            code: 'INGESTION_CONFIG_ADMIN_ONLY',
-          });
-        }
-        const platformLimits = await loadPlatformGuardrailLimits();
-        const validatedIngestion = mergeAndValidateIngestionConfig(
-          {},
-          req.body.ingestion_config,
-          platformLimits
-        );
-        ingestionConfig = validatedIngestion.config;
-        warnings.push(...validatedIngestion.warnings);
-      }
-
-      const inserted = await dbPool.query(
-        `INSERT INTO public.knowledge_bases (
-           workspace_id,
-           name,
-           description,
-           embedding_model_id,
-           embedding_dim,
-           embedding_connection_id,
-           default_llm_connection_id,
-           fallback_llm_connection_id,
-           chunk_size,
-           chunk_overlap,
-           chunking_strategy,
-           chunking_config,
-           retrieval_config,
-           system_prompt,
-           prompt_config,
-           generation_config,
-           guardrail_config,
-           ingestion_config,
-           processing_config
-         )
-         VALUES (
-           $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid,
-           $9, $10, $11, $12::jsonb, $13::jsonb, $14, $15::jsonb, $16::jsonb, $17::jsonb, $18::jsonb, $19::jsonb
-         )
-         RETURNING id`,
-        [
-          req.workspaceId,
-          name,
-          description,
-          embeddingSel.embedding_model_id,
-          embeddingSel.embedding_dim,
-          embeddingSel.embedding_connection_id,
-          defaultLlmConn ? defaultLlmConn.id : null,
-          fallbackLlmConn ? fallbackLlmConn.id : null,
-          chunkCfg.chunk_size,
-          chunkCfg.chunk_overlap,
-          chunkCfg.chunking_strategy,
-          JSON.stringify(chunkingConfig),
-          JSON.stringify(retrievalConfig),
-          systemPrompt,
-          JSON.stringify(promptConfig),
-          JSON.stringify(generationConfig),
-          JSON.stringify(guardrailConfig),
-          JSON.stringify(ingestionConfig),
-          JSON.stringify(processingConfig),
-        ]
-      );
-
-      const fullRes = await dbPool.query(
-        `${KB_SELECT_SQL}
-         WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
-         LIMIT 1`,
-        [inserted.rows[0].id, req.workspaceId]
-      );
-
-      if (fullRes.rows[0]) {
-        await recordKbConfigVersionSnapshot({
-          workspaceId: req.workspaceId,
-          kbId: inserted.rows[0].id,
-          kbRow: fullRes.rows[0],
-          changeSummary: 'Initial Knowledge Base configuration',
-          userId: req.user?.id || null,
-        }).catch((snapErr) => {
-          console.warn('[KB Versions] Failed to snapshot initial KB config:', snapErr?.message || snapErr);
-        });
-      }
-
-      await recordWorkspaceAuditEvent({
+      const out = await createWorkspaceKb({
         workspaceId: req.workspaceId,
-        ...extractAuditActor(req),
-        action: 'kb.created',
-        resourceType: 'knowledge_base',
-        resourceId: inserted.rows[0].id,
-        summary: `Created Knowledge Base ${name}`,
-        diffMetadata: {
-          name,
-          embedding_model_id: embeddingSel.embedding_model_id,
-          embedding_dim: embeddingSel.embedding_dim,
-        },
+        body: req.body,
+        workspaceRole: req.workspaceRole,
+        userId: req.user?.id || null,
+        actor: extractAuditActor(req),
       });
-
-      return res.status(201).json({
-        knowledge_base: fullRes.rows[0],
-        warnings,
-      });
+      return res.status(201).json(out);
     } catch (err) {
       return next(err);
     }
@@ -1559,36 +2124,8 @@ router.post(
 // GET /api/kbs/:kbId: Fetch single Knowledge Base with live counts & warnings
 router.get('/:kbId', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
-    const kbId = String(req.params.kbId || '').trim();
-    if (!isValidUuid(kbId)) {
-      return res.status(400).json({ error: 'Invalid knowledge base ID.', code: 'INVALID_KB_ID' });
-    }
-
-    const { rows } = await dbPool.query(
-      `${KB_SELECT_SQL}
-       WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
-       LIMIT 1`,
-      [kbId, req.workspaceId]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'Knowledge Base not found.', code: 'KB_NOT_FOUND' });
-    }
-
-    const kb = rows[0];
-    const warnings = computeChunkSizeWarnings(
-      Number(kb.chunk_size),
-      Number(kb.embedding_model_max_tokens),
-      kb.chunking_strategy,
-      kb.chunking_config
-    );
-    const platformGuardrailLimits = await loadPlatformGuardrailLimits();
-
-    return res.json({
-      knowledge_base: kb,
-      warnings,
-      platform_guardrail_limits: platformGuardrailLimits,
-    });
+    const out = await getWorkspaceKb(req.workspaceId, req.params.kbId);
+    return res.json(out);
   } catch (err) {
     return next(err);
   }
@@ -1601,307 +2138,15 @@ router.patch(
   requireWorkspaceRole(['owner', 'admin', 'editor']),
   async (req, res, next) => {
     try {
-      const kbId = String(req.params.kbId || '').trim();
-      if (!isValidUuid(kbId)) {
-        return res.status(400).json({ error: 'Invalid knowledge base ID.', code: 'INVALID_KB_ID' });
-      }
-
-      if (
-        'embedding_model_id' in (req.body || {}) ||
-        'embedding_dim' in (req.body || {}) ||
-        'embedding_connection_id' in (req.body || {})
-      ) {
-        return res.status(400).json({
-          error:
-            'Embedding model and dimensions are immutable on an active KB. Use POST /api/kbs/:kbId/reindex for zero-downtime model switching.',
-          code: 'USE_REINDEX_ENDPOINT',
-        });
-      }
-
-      const existingRes = await dbPool.query(
-        `SELECT kb.*, em.max_tokens AS embedding_model_max_tokens
-           FROM public.knowledge_bases kb
-           JOIN public.embedding_models em ON em.id = kb.embedding_model_id
-          WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
-          LIMIT 1`,
-        [kbId, req.workspaceId]
-      );
-      if (existingRes.rows.length === 0) {
-        return res.status(404).json({ error: 'Knowledge Base not found.', code: 'KB_NOT_FOUND' });
-      }
-      const existing = existingRes.rows[0];
-
-      const body = req.body || {};
-      const updates = [];
-      const values = [];
-      let idx = 1;
-
-      if ('name' in body) {
-        const trimmed = typeof body.name === 'string' ? body.name.trim() : '';
-        if (trimmed.length < 2 || trimmed.length > 100) {
-          throw badRequest('Knowledge Base name must be between 2 and 100 characters.', 'INVALID_KB_NAME');
-        }
-        updates.push(`name = $${idx++}`);
-        values.push(trimmed);
-      }
-
-      if ('description' in body) {
-        if (typeof body.description !== 'string') {
-          throw badRequest('description must be a string.');
-        }
-        updates.push(`description = $${idx++}`);
-        values.push(body.description.trim().slice(0, 1000));
-      }
-
-      let effectiveChunkSize = Number(existing.chunk_size);
-      let effectiveStrategy = existing.chunking_strategy;
-      let effectiveChunkingConfig = existing.chunking_config;
-      if (
-        'chunk_size' in body ||
-        'chunk_overlap' in body ||
-        'chunking_strategy' in body
-      ) {
-        if (existing.status === 'reindexing') {
-          return res.status(409).json({
-            error: 'Cannot edit chunking settings while the Knowledge Base is re-indexing.',
-            code: 'KB_REINDEXING',
-          });
-        }
-        const chunkCfg = validateChunkConfig(
-          'chunk_size' in body ? body.chunk_size : existing.chunk_size,
-          'chunk_overlap' in body ? body.chunk_overlap : existing.chunk_overlap,
-          'chunking_strategy' in body ? body.chunking_strategy : existing.chunking_strategy
-        );
-        effectiveChunkSize = chunkCfg.chunk_size;
-        effectiveStrategy = chunkCfg.chunking_strategy;
-        updates.push(`chunk_size = $${idx++}`);
-        values.push(chunkCfg.chunk_size);
-        updates.push(`chunk_overlap = $${idx++}`);
-        values.push(chunkCfg.chunk_overlap);
-        updates.push(`chunking_strategy = $${idx++}`);
-        values.push(chunkCfg.chunking_strategy);
-      }
-
-      if ('chunking_config' in body) {
-        if (existing.status === 'reindexing') {
-          return res.status(409).json({
-            error: 'Cannot edit chunking configuration while the Knowledge Base is re-indexing.',
-            code: 'KB_REINDEXING',
-          });
-        }
-        const merged = mergeAndValidateChunkingConfig(
-          existing.chunking_config,
-          body.chunking_config
-        );
-        if (merged.proposition_llm_connection_id) {
-          await verifyWorkspaceConnection(
-            req.workspaceId,
-            merged.proposition_llm_connection_id,
-            'chat',
-            'chunking_config.proposition_llm_connection_id'
-          );
-        }
-        if (merged.contextual_enrichment.llm_connection_id) {
-          await verifyWorkspaceConnection(
-            req.workspaceId,
-            merged.contextual_enrichment.llm_connection_id,
-            'chat',
-            'chunking_config.contextual_enrichment.llm_connection_id'
-          );
-        }
-        effectiveChunkingConfig = merged;
-        updates.push(`chunking_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      if ('default_llm_connection_id' in body) {
-        const conn = await verifyWorkspaceConnection(
-          req.workspaceId,
-          body.default_llm_connection_id,
-          'chat',
-          'default_llm_connection_id'
-        );
-        updates.push(`default_llm_connection_id = $${idx++}::uuid`);
-        values.push(conn ? conn.id : null);
-      }
-
-      if ('fallback_llm_connection_id' in body) {
-        const conn = await verifyWorkspaceConnection(
-          req.workspaceId,
-          body.fallback_llm_connection_id,
-          'chat',
-          'fallback_llm_connection_id'
-        );
-        updates.push(`fallback_llm_connection_id = $${idx++}::uuid`);
-        values.push(conn ? conn.id : null);
-      }
-
-      if ('system_prompt' in body) {
-        const prompt = validateSystemPrompt(body.system_prompt);
-        updates.push(`system_prompt = $${idx++}`);
-        values.push(prompt);
-      }
-
-      if ('retrieval_config' in body) {
-        const merged = mergeAndValidateRetrievalConfig(
-          existing.retrieval_config,
-          body.retrieval_config
-        );
-        updates.push(`retrieval_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      if ('prompt_config' in body) {
-        const merged = mergeAndValidatePromptConfig(
-          existing.prompt_config,
-          body.prompt_config
-        );
-        updates.push(`prompt_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      if ('generation_config' in body) {
-        const merged = mergeAndValidateGenerationConfig(
-          existing.generation_config,
-          body.generation_config
-        );
-        updates.push(`generation_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      if ('guardrail_config' in body) {
-        const merged = mergeAndValidateGuardrailConfig(
-          existing.guardrail_config,
-          body.guardrail_config
-        );
-        updates.push(`guardrail_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      if ('processing_config' in body) {
-        if (existing.status === 'reindexing') {
-          return res.status(409).json({
-            error: 'Cannot edit data processing settings while the Knowledge Base is re-indexing.',
-            code: 'KB_REINDEXING',
-          });
-        }
-        const merged = mergeAndValidateProcessingConfig(
-          existing.processing_config,
-          body.processing_config
-        );
-        updates.push(`processing_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(merged));
-      }
-
-      const extraWarnings = [];
-      let platformGuardrailLimits = null;
-      if ('ingestion_config' in body) {
-        if (!['owner', 'admin'].includes(req.workspaceRole)) {
-          return res.status(403).json({
-            error: 'Only workspace owners and admins can customize per-KB ingestion guardrails.',
-            code: 'INGESTION_CONFIG_ADMIN_ONLY',
-          });
-        }
-        platformGuardrailLimits = await loadPlatformGuardrailLimits();
-        const validatedIngestion = mergeAndValidateIngestionConfig(
-          existing.ingestion_config,
-          body.ingestion_config,
-          platformGuardrailLimits
-        );
-        updates.push(`ingestion_config = $${idx++}::jsonb`);
-        values.push(JSON.stringify(validatedIngestion.config));
-        extraWarnings.push(...validatedIngestion.warnings);
-      }
-
-      if (updates.length === 0) {
-        return res.status(400).json({
-          error: 'No valid updatable fields were supplied.',
-          code: 'EMPTY_UPDATE',
-        });
-      }
-
-      values.push(kbId, req.workspaceId);
-
-      const txClient = await dbPool.connect();
-      let updatedRawRow = null;
-      try {
-        await txClient.query('BEGIN');
-        const lockedRes = await txClient.query(
-          'SELECT * FROM public.knowledge_bases WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE',
-          [kbId, req.workspaceId]
-        );
-        if (lockedRes.rows.length > 0) {
-          await ensureBaselineKbSnapshot({
-            workspaceId: req.workspaceId,
-            kbId,
-            kbRow: lockedRes.rows[0],
-            userId: req.user?.id || null,
-            client: txClient,
-          });
-        }
-
-        const updRes = await txClient.query(
-          `UPDATE public.knowledge_bases
-              SET ${updates.join(', ')},
-                  updated_at = NOW()
-            WHERE id = $${idx++}::uuid
-              AND workspace_id = $${idx}::uuid
-            RETURNING *`,
-          values
-        );
-        updatedRawRow = updRes.rows[0] || null;
-
-        if (updatedRawRow) {
-          const changedKeys = Object.keys(req.body || {}).slice(0, 6).join(', ');
-          await recordKbConfigVersionSnapshot({
-            workspaceId: req.workspaceId,
-            kbId,
-            kbRow: updatedRawRow,
-            changeSummary: changedKeys ? `Updated ${changedKeys}` : 'Updated KB configuration',
-            userId: req.user?.id || null,
-            client: txClient,
-          });
-        }
-        await txClient.query('COMMIT');
-      } catch (txErr) {
-        await txClient.query('ROLLBACK').catch(() => {});
-        throw txErr;
-      } finally {
-        txClient.release();
-      }
-
-      const refreshed = await dbPool.query(
-        `${KB_SELECT_SQL}
-         WHERE kb.id = $1::uuid AND kb.workspace_id = $2::uuid
-         LIMIT 1`,
-        [kbId, req.workspaceId]
-      );
-
-      await recordWorkspaceAuditEvent({
+      const out = await updateWorkspaceKb({
         workspaceId: req.workspaceId,
-        ...extractAuditActor(req),
-        action: 'kb.updated',
-        resourceType: 'knowledge_base',
-        resourceId: kbId,
-        summary: `Updated Knowledge Base ${refreshed.rows[0]?.name || kbId}`,
-        diffMetadata: { updated_fields: Object.keys(req.body || {}) },
+        kbId: req.params.kbId,
+        body: req.body,
+        workspaceRole: req.workspaceRole,
+        userId: req.user?.id || null,
+        actor: extractAuditActor(req),
       });
-
-      const warnings = [
-        ...computeChunkSizeWarnings(
-          effectiveChunkSize,
-          Number(existing.embedding_model_max_tokens),
-          effectiveStrategy,
-          effectiveChunkingConfig
-        ),
-        ...extraWarnings,
-      ];
-
-      return res.json({
-        knowledge_base: refreshed.rows[0],
-        warnings,
-        ...(platformGuardrailLimits ? { platform_guardrail_limits: platformGuardrailLimits } : {}),
-      });
+      return res.json(out);
     } catch (err) {
       return next(err);
     }
@@ -1916,165 +2161,14 @@ router.post(
   reindexRateLimiter,
   async (req, res, next) => {
     try {
-      const kbId = String(req.params.kbId || '').trim();
-      if (!isValidUuid(kbId)) {
-        return res.status(400).json({ error: 'Invalid knowledge base ID.', code: 'INVALID_KB_ID' });
-      }
-
-      const existingRes = await dbPool.query(
-        `SELECT * FROM public.knowledge_bases
-          WHERE id = $1::uuid AND workspace_id = $2::uuid
-          LIMIT 1`,
-        [kbId, req.workspaceId]
-      );
-      if (existingRes.rows.length === 0) {
-        return res.status(404).json({ error: 'Knowledge Base not found.', code: 'KB_NOT_FOUND' });
-      }
-      const existing = existingRes.rows[0];
-
-      const body = req.body || {};
-      const nextModelId = body.embedding_model_id || existing.embedding_model_id;
-      const isModelChanged =
-        Boolean(body.embedding_model_id) && body.embedding_model_id !== existing.embedding_model_id;
-      const embeddingSel = await resolveEmbeddingSelection(req.workspaceId, {
-        embeddingModelId: nextModelId,
-        embeddingDim:
-          body.embedding_dim !== undefined
-            ? body.embedding_dim
-            : isModelChanged
-              ? undefined
-              : existing.embedding_dim,
-        embeddingConnectionId:
-          'embedding_connection_id' in body
-            ? body.embedding_connection_id
-            : isModelChanged
-              ? null
-              : existing.embedding_connection_id,
-      });
-
-      const chunkCfg = validateChunkConfig(
-        body.chunk_size !== undefined ? body.chunk_size : existing.chunk_size,
-        body.chunk_overlap !== undefined ? body.chunk_overlap : existing.chunk_overlap,
-        body.chunking_strategy || existing.chunking_strategy
-      );
-      const nextChunkingConfig = mergeAndValidateChunkingConfig(
-        existing.chunking_config,
-        body.chunking_config
-      );
-      if (nextChunkingConfig.proposition_llm_connection_id) {
-        await verifyWorkspaceConnection(
-          req.workspaceId,
-          nextChunkingConfig.proposition_llm_connection_id,
-          'chat',
-          'chunking_config.proposition_llm_connection_id'
-        );
-      }
-      if (nextChunkingConfig.contextual_enrichment.llm_connection_id) {
-        await verifyWorkspaceConnection(
-          req.workspaceId,
-          nextChunkingConfig.contextual_enrichment.llm_connection_id,
-          'chat',
-          'chunking_config.contextual_enrichment.llm_connection_id'
-        );
-      }
-
-      const rawReparse =
-        body.reparse !== undefined ? String(body.reparse).trim().toLowerCase() : 'none';
-      if (!['none', 'ocr_only', 'all'].includes(rawReparse)) {
-        return res.status(400).json({
-          error: "Invalid reparse mode. Expected one of: 'none', 'ocr_only', 'all'.",
-          code: 'INVALID_REPARSE_MODE',
-        });
-      }
-
-      const warnings = computeChunkSizeWarnings(
-        chunkCfg.chunk_size,
-        Number(embeddingSel.model.max_tokens),
-        chunkCfg.chunking_strategy,
-        nextChunkingConfig
-      );
-
-      const client = await dbPool.connect();
-      let jobId;
-      let targetVersion;
-      try {
-        await client.query('BEGIN');
-        // Atomic CAS prevents concurrent duplicate re-index jobs
-        const casRes = await client.query(
-          `UPDATE public.knowledge_bases
-              SET status = 'reindexing',
-                  reindex_progress = 0,
-                  last_reindex_error = NULL,
-                  updated_at = NOW()
-            WHERE id = $1::uuid
-              AND workspace_id = $2::uuid
-              AND status = 'ready'
-            RETURNING active_index_version`,
-          [kbId, req.workspaceId]
-        );
-        if (casRes.rows.length === 0) {
-          await client.query('ROLLBACK');
-          return res.status(409).json({
-            error: 'A re-index job is already in progress for this Knowledge Base.',
-            code: 'REINDEX_ALREADY_IN_PROGRESS',
-          });
-        }
-
-        targetVersion = Number(casRes.rows[0].active_index_version) + 1;
-        const jobPayload = {
-          target_version: targetVersion,
-          embedding_model_id: embeddingSel.embedding_model_id,
-          embedding_dim: embeddingSel.embedding_dim,
-          embedding_connection_id: embeddingSel.embedding_connection_id,
-          chunk_size: chunkCfg.chunk_size,
-          chunk_overlap: chunkCfg.chunk_overlap,
-          chunking_strategy: chunkCfg.chunking_strategy,
-          chunking_config: nextChunkingConfig,
-          reparse: rawReparse,
-        };
-
-        const jobRes = await client.query(
-          `INSERT INTO public.ingestion_jobs (
-             workspace_id, kb_id, job_type, payload, status
-           )
-           VALUES ($1::uuid, $2::uuid, 'reindex_kb', $3::jsonb, 'queued')
-           RETURNING id`,
-          [req.workspaceId, kbId, JSON.stringify(jobPayload)]
-        );
-        jobId = jobRes.rows[0].id;
-        await client.query('COMMIT');
-      } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-      } finally {
-        client.release();
-      }
-
-      // Best-effort nudge so worker picks up immediately
-      nudgeIngestionWorker(req.requestId);
-
-      await recordWorkspaceAuditEvent({
+      const out = await triggerWorkspaceKbReindex({
         workspaceId: req.workspaceId,
-        ...extractAuditActor(req),
-        action: 'kb.reindex_started',
-        resourceType: 'knowledge_base',
-        resourceId: kbId,
-        summary: `Started re-indexing KB ${kbId} to version ${targetVersion}`,
-        diffMetadata: {
-          target_version: targetVersion,
-          reparse: rawReparse,
-          job_id: jobId,
-        },
+        kbId: req.params.kbId,
+        body: req.body,
+        requestId: req.requestId,
+        actor: extractAuditActor(req),
       });
-
-      return res.status(202).json({
-        job_id: jobId,
-        kb_id: kbId,
-        target_version: targetVersion,
-        reparse: rawReparse,
-        status: 'reindexing',
-        warnings,
-      });
+      return res.status(202).json(out);
     } catch (err) {
       return next(err);
     }
@@ -2088,53 +2182,13 @@ router.delete(
   requireWorkspaceRole(['owner', 'admin', 'editor']),
   async (req, res, next) => {
     try {
-      const kbId = String(req.params.kbId || '').trim();
-      if (!isValidUuid(kbId)) {
-        return res.status(400).json({ error: 'Invalid knowledge base ID.', code: 'INVALID_KB_ID' });
-      }
-
-      const checkRes = await dbPool.query(
-        `SELECT id, status FROM public.knowledge_bases
-          WHERE id = $1::uuid AND workspace_id = $2::uuid
-          LIMIT 1`,
-        [kbId, req.workspaceId]
-      );
-      if (checkRes.rows.length === 0) {
-        return res.status(404).json({ error: 'Knowledge Base not found.', code: 'KB_NOT_FOUND' });
-      }
-
-      const cleanup = await purgeKnowledgeBaseStorageBlobs(req.workspaceId, kbId);
-      if (cleanup.errors.length > 0) {
-        console.warn(`[KBs] Storage cleanup warnings for KB ${kbId}:`, cleanup.errors);
-      }
-
-      await dbPool.query(
-        `DELETE FROM public.knowledge_bases
-          WHERE id = $1::uuid AND workspace_id = $2::uuid`,
-        [kbId, req.workspaceId]
-      );
-
-      await cancelIngestionJobs({
+      const out = await deleteWorkspaceKb({
         workspaceId: req.workspaceId,
-        kbId,
+        kbId: req.params.kbId,
         requestId: req.requestId,
+        actor: extractAuditActor(req),
       });
-
-      await recordWorkspaceAuditEvent({
-        workspaceId: req.workspaceId,
-        ...extractAuditActor(req),
-        action: 'kb.deleted',
-        resourceType: 'knowledge_base',
-        resourceId: kbId,
-        summary: `Deleted Knowledge Base ${kbId}`,
-        diffMetadata: { deleted_storage_files: cleanup.deletedPaths },
-      });
-
-      return res.json({
-        deleted: true,
-        id: kbId,
-        deleted_storage_files: cleanup.deletedPaths,
-      });
+      return res.json(out);
     } catch (err) {
       return next(err);
     }

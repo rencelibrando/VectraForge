@@ -81,7 +81,16 @@ export async function buildWorkspaceAnalyticsOverview({
   daysInt = 30,
   kbId = null,
   source = 'all',
+  allowedKbIds = null,
 }) {
+  const scopedAllowedKbIds = Array.isArray(allowedKbIds) ? allowedKbIds : null;
+  if (scopedAllowedKbIds && kbId && !scopedAllowedKbIds.includes(kbId)) {
+    const err = new Error('This API key is not authorized to access the requested Knowledge Base.');
+    err.status = 403;
+    err.code = 'KB_ACCESS_DENIED';
+    throw err;
+  }
+
   // Query 1: Knowledge bases, document/chunk counters from kb_documents (avoids document_chunks scan),
   // and workspace infra counts (connected LLMs & active API keys)
   const kbAndInfraSql = `
@@ -98,6 +107,7 @@ export async function buildWorkspaceAnalyticsOverview({
       FROM public.knowledge_bases kb
       WHERE kb.workspace_id = $1::uuid
         AND ($2::uuid IS NULL OR kb.id = $2::uuid)
+        AND ($3::uuid[] IS NULL OR kb.id = ANY($3::uuid[]))
     ),
     doc_counts AS (
       SELECT
@@ -181,6 +191,11 @@ export async function buildWorkspaceAnalyticsOverview({
           $2::uuid IS NULL
           OR kb_id = $2::uuid
           OR (queried_kb_ids IS NOT NULL AND $2::uuid = ANY(queried_kb_ids))
+        )
+        AND (
+          $5::uuid[] IS NULL
+          OR kb_id = ANY($5::uuid[])
+          OR (queried_kb_ids IS NOT NULL AND queried_kb_ids && $5::uuid[])
         )
         AND ($3::int IS NULL OR created_at >= NOW() - make_interval(days => $3::int))
         AND (
@@ -345,6 +360,7 @@ export async function buildWorkspaceAnalyticsOverview({
        AND kb.workspace_id = d.workspace_id
       WHERE d.workspace_id = $1::uuid
         AND ($2::uuid IS NULL OR d.kb_id = $2::uuid)
+        AND ($3::uuid[] IS NULL OR d.kb_id = ANY($3::uuid[]))
       ORDER BY d.updated_at DESC
       LIMIT 8
     ),
@@ -365,6 +381,7 @@ export async function buildWorkspaceAnalyticsOverview({
        AND lc.workspace_id = s.workspace_id
       WHERE s.workspace_id = $1::uuid
         AND ($2::uuid IS NULL OR s.kb_id = $2::uuid)
+        AND ($3::uuid[] IS NULL OR s.kb_id = ANY($3::uuid[]))
       ORDER BY s.created_at DESC
       LIMIT 6
     )
@@ -373,12 +390,12 @@ export async function buildWorkspaceAnalyticsOverview({
       COALESCE((SELECT json_agg(recent_sessions) FROM recent_sessions), '[]'::json) AS recent_sessions
   `;
 
-  const scopedParams = [workspaceId, kbId, daysInt, source];
+  const scopedParams = [workspaceId, kbId, daysInt, source, scopedAllowedKbIds];
 
   const [kbAndInfraRes, usageConsolidatedRes, recentFeedsRes] = await Promise.all([
-    dbPool.query(kbAndInfraSql, [workspaceId, kbId]),
+    dbPool.query(kbAndInfraSql, [workspaceId, kbId, scopedAllowedKbIds]),
     dbPool.query(usageConsolidatedSql, scopedParams),
-    dbPool.query(recentFeedsSql, [workspaceId, kbId]),
+    dbPool.query(recentFeedsSql, [workspaceId, kbId, scopedAllowedKbIds]),
   ]);
 
   const kbAndInfraRow = kbAndInfraRes.rows[0] || {};

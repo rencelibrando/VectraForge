@@ -27,6 +27,7 @@ import {
   ensurePrivateDocumentsBucket,
   getKbDocument,
   ingestUploadedDocuments,
+  listDocumentChunks,
   listKbDocuments,
   loadScopedKb,
   unlinkTempFiles,
@@ -384,86 +385,16 @@ router.get('/:docId', requireAuth, requireWorkspaceRole(null), async (req, res, 
 // GET /api/kbs/:kbId/documents/:docId/chunks — Paginated Chunk Inspector
 router.get('/:docId/chunks', requireAuth, requireWorkspaceRole(null), async (req, res, next) => {
   try {
-    const kb = await loadScopedKb(req.workspaceId, req.params.kbId);
-    const docId = String(req.params.docId || '').trim();
-    if (!isValidUuid(docId)) {
-      return res.status(400).json({ error: 'Invalid document ID.', code: 'INVALID_DOC_ID' });
-    }
-
-    const docCheck = await dbPool.query(
-      `SELECT id, filename, status, chunk_count, token_count
-         FROM public.kb_documents
-        WHERE id = $1::uuid AND kb_id = $2::uuid AND workspace_id = $3::uuid
-        LIMIT 1`,
-      [docId, kb.id, req.workspaceId]
-    );
-    if (docCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Document not found.', code: 'NOT_FOUND' });
-    }
-
-    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || '25'), 10) || 25));
-    const offset = (page - 1) * limit;
-    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-    const chunkRole =
-      typeof req.query.chunk_role === 'string' ? req.query.chunk_role.trim().toLowerCase() : '';
-    if (chunkRole && !['standard', 'parent', 'child'].includes(chunkRole)) {
-      return res.status(400).json({
-        error: "Invalid chunk_role filter. Expected 'standard', 'parent', or 'child'.",
-        code: 'INVALID_CHUNK_ROLE',
-      });
-    }
-
-    const params = [req.workspaceId, kb.id, docId, kb.active_index_version];
-    let where =
-      'workspace_id = $1::uuid AND kb_id = $2::uuid AND document_id = $3::uuid AND index_version = $4::int';
-    if (chunkRole) {
-      params.push(chunkRole);
-      where += ` AND chunk_role = $${params.length}`;
-    }
-    if (search) {
-      params.push(`%${search}%`);
-      where += ` AND (content ILIKE $${params.length} OR COALESCE(embed_content, '') ILIKE $${params.length})`;
-    }
-
-    const [countRes, chunksRes] = await Promise.all([
-      dbPool.query(`SELECT COUNT(*)::int AS total FROM public.document_chunks WHERE ${where}`, params),
-      dbPool.query(
-        `SELECT
-           chunk_id,
-           workspace_id,
-           kb_id,
-           document_id,
-           index_version,
-           chunk_index,
-           chunk_role,
-           parent_chunk_id,
-           content,
-           embed_content,
-           content_hash,
-           token_count,
-           metadata,
-           is_disabled,
-           override_note,
-           embedding_model_id,
-           embedding_dim,
-           created_at
-         FROM public.document_chunks
-         WHERE ${where}
-         ORDER BY chunk_index ASC
-         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, limit, offset]
-      ),
-    ]);
-
-    return res.json({
-      document: docCheck.rows[0],
-      active_index_version: kb.active_index_version,
-      page,
-      limit,
-      total: Number(countRes.rows[0]?.total || 0),
-      chunks: chunksRes.rows,
+    const payload = await listDocumentChunks({
+      workspaceId: req.workspaceId,
+      kbId: req.params.kbId,
+      docId: req.params.docId,
+      page: req.query.page,
+      limit: req.query.limit,
+      search: req.query.search,
+      chunkRole: req.query.chunk_role,
     });
+    return res.json(payload);
   } catch (err) {
     return next(err);
   }
