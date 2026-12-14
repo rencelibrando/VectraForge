@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from schemas.contracts import (
     CompanionGraphConfig,
@@ -12,6 +12,7 @@ from schemas.contracts import (
     DocumentChunk,
     RetrievedChunk,
 )
+from services.config_resolver import resolve_profile_retrieval_config
 from services.metadata_filter_dsl import (
     MetadataFilterError,
     merge_metadata_filters,
@@ -169,22 +170,44 @@ def _max_optional(a: Optional[float], b: Optional[float]) -> Optional[float]:
     return max(a, b)
 
 
+def _chunk_neighbor_window(
+    chunk: RetrievedChunk,
+    default_window: int,
+    profiles_by_slug: Dict[str, Dict[str, Any]],
+    base_r_cfg: Dict[str, Any],
+) -> int:
+    if chunk.chunk_role == "parent":
+        return 0
+    slug = str((chunk.metadata or {}).get("profile_slug") or "").strip()
+    prof = profiles_by_slug.get(slug) if slug else None
+    if not prof:
+        return default_window
+    prof_r_cfg = resolve_profile_retrieval_config(base_r_cfg, prof)
+    return max(0, min(2, int(prof_r_cfg.get("neighbor_window", default_window))))
+
+
 async def _expand_neighbors(
     chunks: List[RetrievedChunk],
     state: ContextState,
     runtime: PipelineRuntime,
     window: int,
+    profiles_by_slug: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[RetrievedChunk]:
-    if window <= 0 or not chunks:
+    p_map = profiles_by_slug or {}
+    base_r_cfg = state.retrieval_config or {}
+    chunk_windows = [
+        _chunk_neighbor_window(chunk, window, p_map, base_r_cfg) for chunk in chunks
+    ]
+    if not chunks or not any(w > 0 for w in chunk_windows):
         return chunks
 
     grouped_pairs: Dict[Tuple[str, int], List[Tuple[str, int]]] = defaultdict(list)
-    for chunk in chunks:
-        if chunk.chunk_role == "parent":
+    for chunk, c_win in zip(chunks, chunk_windows):
+        if c_win <= 0:
             continue
         kb_id = str((chunk.metadata or {}).get("kb_id") or state.kb_id)
         ver = int((chunk.metadata or {}).get("index_version") or state.index_version)
-        for offset in range(-window, window + 1):
+        for offset in range(-c_win, c_win + 1):
             target_idx = chunk.chunk_index + offset
             if target_idx >= 0:
                 grouped_pairs[(kb_id, ver)].append((chunk.document_id, target_idx))
@@ -205,12 +228,12 @@ async def _expand_neighbors(
 
     covered_doc_indices: set[Tuple[str, str, int]] = set()
     expanded: List[RetrievedChunk] = []
-    for chunk in chunks:
-        if chunk.chunk_role == "parent":
+    for chunk, c_win in zip(chunks, chunk_windows):
+        if chunk.chunk_role == "parent" or c_win <= 0:
             expanded.append(chunk)
             continue
         kb_id = str((chunk.metadata or {}).get("kb_id") or state.kb_id)
-        indices = list(range(max(0, chunk.chunk_index - window), chunk.chunk_index + window + 1))
+        indices = list(range(max(0, chunk.chunk_index - c_win), chunk.chunk_index + c_win + 1))
         if (kb_id, chunk.document_id, chunk.chunk_index) in covered_doc_indices:
             continue
 
@@ -289,8 +312,21 @@ async def _expand_companion_graph(
     chunks: List[RetrievedChunk],
     state: ContextState,
     runtime: PipelineRuntime,
+    profiles_by_slug: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[RetrievedChunk]:
-    raw_cfg = (state.retrieval_config or {}).get("companion_graph")
+    base_raw_cfg = (state.retrieval_config or {}).get("companion_graph")
+    p_map = profiles_by_slug or {}
+    enabled_profile_cfg = None
+    if not (isinstance(base_raw_cfg, dict) and bool(base_raw_cfg.get("enabled", False))):
+        for chunk in chunks:
+            slug = str((chunk.metadata or {}).get("profile_slug") or "").strip()
+            prof = p_map.get(slug) if slug else None
+            if prof:
+                prof_cg = ((prof.get("retrieval_config") or {}).get("companion_graph"))
+                if isinstance(prof_cg, dict) and bool(prof_cg.get("enabled", False)):
+                    enabled_profile_cfg = prof_cg
+                    break
+    raw_cfg = base_raw_cfg if (isinstance(base_raw_cfg, dict) and bool(base_raw_cfg.get("enabled", False))) else enabled_profile_cfg
     if not isinstance(raw_cfg, dict) or not bool(raw_cfg.get("enabled", False)):
         return chunks
     if not chunks:
@@ -450,15 +486,30 @@ class ContextExpandAndDiversifyStage(PipelineStage):
         neighbor_window = max(0, min(2, int(r_cfg.get("neighbor_window", 0))))
         mmr_enabled = bool(r_cfg.get("mmr_enabled", False))
         mmr_lambda = max(0.0, min(1.0, float(r_cfg.get("mmr_lambda", 0.7))))
+        profiles_by_slug = {
+            str(p.get("slug") or "").strip(): p
+            for p in (runtime.profiles or [])
+            if str(p.get("slug") or "").strip()
+        }
 
         chunks = list(state.selected_chunks)
         chunks = await _hydrate_parents(chunks, state, runtime)
         chunks = _apply_sentence_window(chunks)
-        if neighbor_window > 0:
-            chunks = await _expand_neighbors(chunks, state, runtime, neighbor_window)
+        chunks = await _expand_neighbors(
+            chunks,
+            state,
+            runtime,
+            neighbor_window,
+            profiles_by_slug=profiles_by_slug,
+        )
         if mmr_enabled:
             chunks = _apply_mmr_diversity(chunks, top_k=top_k, mmr_lambda=mmr_lambda)
-        chunks = await _expand_companion_graph(chunks, state, runtime)
+        chunks = await _expand_companion_graph(
+            chunks,
+            state,
+            runtime,
+            profiles_by_slug=profiles_by_slug,
+        )
 
         if state.mode == "retrieve":
             citations = build_citations(chunks)

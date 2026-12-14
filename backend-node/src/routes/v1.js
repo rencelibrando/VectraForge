@@ -34,6 +34,12 @@ import {
   updateDocumentMetadata,
 } from '../services/documentLifecycleService.js';
 import {
+  createKbProfile,
+  deleteKbProfile,
+  listKbProfiles,
+  updateKbProfile,
+} from '../services/kbProfilesService.js';
+import {
   deleteKbDocument,
   documentUploadMiddleware,
   getKbDocument,
@@ -53,6 +59,7 @@ import {
   retryWorkspaceJob,
 } from '../services/jobsService.js';
 import { getWorkspaceTraceDetail, listWorkspaceTraces } from '../services/tracesService.js';
+import { PresenceService } from '../services/presence.js';
 import {
   createWorkspaceAlertRule,
   createWorkspaceWebhook,
@@ -407,6 +414,94 @@ router.get(
   }
 );
 
+function normalizeProfilesArray(rawProfiles) {
+  if (rawProfiles === undefined || rawProfiles === null) return undefined;
+  if (!Array.isArray(rawProfiles) || rawProfiles.length > 16) {
+    throw createHttpError(400, 'profiles must be an array of up to 16 profile slugs or UUIDs.', 'INVALID_PROFILES');
+  }
+  const cleaned = [];
+  for (const item of rawProfiles) {
+    if (typeof item !== 'string' || !item.trim()) {
+      throw createHttpError(400, 'profiles items must be non-empty strings.', 'INVALID_PROFILES');
+    }
+    cleaned.push(item.trim().slice(0, 64));
+  }
+  return cleaned;
+}
+
+// Sub-KB Content Profiles (/v1/kbs/:kbId/profiles)
+router.get(
+  '/kbs/:kbId/profiles',
+  requireApiKeyScope('documents:read'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const out = await listKbProfiles(req.workspaceId, req.params.kbId);
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.post(
+  '/kbs/:kbId/profiles',
+  requireApiKeyScope('documents:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const out = await createKbProfile({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        payload: req.body,
+        actor: extractAuditActor(req),
+      });
+      return res.status(201).json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.patch(
+  '/kbs/:kbId/profiles/:profileId',
+  requireApiKeyScope('documents:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const out = await updateKbProfile({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        profileId: req.params.profileId,
+        payload: req.body,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.delete(
+  '/kbs/:kbId/profiles/:profileId',
+  requireApiKeyScope('documents:write'),
+  requireApiKeyKbAccess('kbId'),
+  async (req, res, next) => {
+    try {
+      const out = await deleteKbProfile({
+        workspaceId: req.workspaceId,
+        kbId: req.params.kbId,
+        profileId: req.params.profileId,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
 // POST /v1/kbs/:kbId/documents — Upload document(s), SHA-256 dedupe, enqueue ingestion_jobs
 router.post(
   '/kbs/:kbId/documents',
@@ -424,6 +519,9 @@ router.post(
         String(req.query.replace || req.body?.replace || '').toLowerCase() === 'true' ||
         req.query.replace === '1';
 
+      const profileRef =
+        req.body?.profile || req.body?.profile_id || req.query?.profile || null;
+
       const { kb, results } = await ingestUploadedDocuments({
         workspaceId: req.workspaceId,
         kbId: req.params.kbId,
@@ -431,6 +529,7 @@ router.post(
         uploadedFiles,
         replaceDuplicates,
         rawMetadata: req.body?.metadata,
+        profileRef,
         includeInternalFileUrl: false,
       });
 
@@ -446,6 +545,7 @@ router.post(
           filenames: results.map((r) => r.filename),
         },
       });
+      trackExternalEndUser(req, 'Document Upload', kb.id);
 
       if (uploadedFiles.length === 1 && !(req.files && req.files.files && !req.files.file)) {
         const single = results[0];
@@ -623,6 +723,7 @@ router.post(
       }
       const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
       const validatedAcl = validateAclGroups(body.acl_groups);
+      const validatedProfiles = normalizeProfilesArray(body.profiles);
 
       await assertKbInWorkspace(req.workspaceId, kbId);
 
@@ -633,6 +734,7 @@ router.post(
         query,
         metadata_filter: validatedFilter,
         acl_groups: validatedAcl,
+        ...(validatedProfiles !== undefined ? { profiles: validatedProfiles } : {}),
         bypass_cache: Boolean(body.bypass_cache),
       };
       if (body.top_k !== undefined) forwardBody.top_k = body.top_k;
@@ -645,14 +747,18 @@ router.post(
       }
       if (body.reranker !== undefined) forwardBody.reranker = body.reranker;
 
+      const retrieveHeaders = {
+        'Content-Type': 'application/json',
+        'x-workspace-id': req.workspaceId,
+        'x-kb-id': kbId,
+        'x-api-key-id': req.apiKey.id,
+      };
+      attachEndUserHeaders(req, retrieveHeaders);
+      trackExternalEndUser(req, 'Retrieval Query', kbId);
+
       const upstream = await ragFetch('/retrieve', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-workspace-id': req.workspaceId,
-          'x-kb-id': kbId,
-          'x-api-key-id': req.apiKey.id,
-        },
+        headers: retrieveHeaders,
         body: JSON.stringify(forwardBody),
         signal: controller.signal,
         timeoutMs: 30000,
@@ -694,6 +800,17 @@ function normalizeUserContext(raw) {
   return trimmed;
 }
 
+function decodeHeaderText(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
 function attachEndUserHeaders(req, headers) {
   const endUserId = typeof req.headers['x-end-user-id'] === 'string' ? req.headers['x-end-user-id'].trim() : '';
   const userName = typeof req.headers['x-user-name'] === 'string' ? req.headers['x-user-name'].trim() : '';
@@ -701,6 +818,26 @@ function attachEndUserHeaders(req, headers) {
   if (endUserId) headers['x-user-id'] = endUserId.slice(0, 128);
   if (userName) headers['x-user-name'] = userName.slice(0, 256);
   if (userEmail) headers['x-user-email'] = userEmail.slice(0, 256);
+}
+
+function trackExternalEndUser(req, activity, kbId = null) {
+  const endUserId = typeof req.headers['x-end-user-id'] === 'string' ? req.headers['x-end-user-id'].trim() : '';
+  const userName = decodeHeaderText(req.headers['x-user-name']);
+  const userEmail = typeof req.headers['x-user-email'] === 'string' ? req.headers['x-user-email'].trim() : '';
+  if (!endUserId && !userName && !userEmail) return;
+  try {
+    PresenceService.touchExternalUser({
+      workspaceId: req.workspaceId,
+      apiKeyId: req.apiKey?.id || null,
+      endUserId,
+      fullName: userName,
+      email: userEmail,
+      activity,
+      kbId,
+    });
+  } catch {
+    // External presence tracking is best-effort
+  }
 }
 
 // POST /v1/kbs/:kbId/chat — Managed End-to-End RAG Chat (SSE default or JSON stream:false)
@@ -731,6 +868,7 @@ router.post(
       }
       const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
       const validatedAcl = validateAclGroups(body.acl_groups);
+      const validatedProfiles = normalizeProfilesArray(body.profiles);
       const userContext = normalizeUserContext(body.user_context);
       if (body.history !== undefined && !Array.isArray(body.history)) {
         return res.status(400).json({
@@ -766,6 +904,7 @@ router.post(
         forwardHeaders['x-llm-connection-id'] = llmConnectionId;
       }
       attachEndUserHeaders(req, forwardHeaders);
+      trackExternalEndUser(req, 'Chat Query', kbId);
 
       const forwardBody = {
         workspace_id: req.workspaceId,
@@ -778,6 +917,7 @@ router.post(
         include_citations: includeCitations,
         metadata_filter: validatedFilter,
         acl_groups: validatedAcl,
+        ...(validatedProfiles !== undefined ? { profiles: validatedProfiles } : {}),
         bypass_cache: Boolean(body.bypass_cache),
         history: Array.isArray(body.history) ? body.history : [],
         ...(userContext ? { user_context: userContext } : {}),
@@ -839,6 +979,23 @@ export function assertApiKeyAllowsEveryKb(apiKey, kbIds) {
   }
 }
 
+function validateKbFiltersMap(rawKbFilters, allowedKbIds) {
+  if (rawKbFilters === undefined || rawKbFilters === null) return null;
+  if (!isPlainObject(rawKbFilters)) {
+    throw createHttpError(400, 'kb_filters must be a JSON object keyed by kb_id.', 'INVALID_METADATA_FILTER');
+  }
+  const allowedSet = new Set(allowedKbIds);
+  const out = {};
+  for (const [kbId, expr] of Object.entries(rawKbFilters)) {
+    if (!allowedSet.has(kbId)) {
+      throw createHttpError(400, `kb_filters key '${kbId}' must be listed in kb_ids.`, 'INVALID_METADATA_FILTER');
+    }
+    const validated = validateMetadataFilterDsl(expr);
+    if (validated) out[kbId] = validated;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 // POST /v1/retrieve — Single or Federated Multi-KB Retrieval
 router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) => {
   const controller = new AbortController();
@@ -857,7 +1014,9 @@ router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) 
     assertApiKeyAllowsEveryKb(req.apiKey, targetKbIds);
 
     const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+    const validatedKbFilters = validateKbFiltersMap(body.kb_filters, targetKbIds);
     const validatedAcl = validateAclGroups(body.acl_groups);
+    const validatedProfiles = normalizeProfilesArray(body.profiles);
 
     await assertKbsInWorkspace(req.workspaceId, targetKbIds);
 
@@ -869,6 +1028,7 @@ router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) 
           query,
           top_k: body.top_k ?? undefined,
           metadata_filter: validatedFilter,
+          ...(validatedKbFilters ? { kb_filters: validatedKbFilters } : {}),
           acl_groups: validatedAcl,
           bypass_cache: Boolean(body.bypass_cache),
         }
@@ -886,17 +1046,22 @@ router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) 
           reranker: body.reranker ?? undefined,
           metadata_filter: validatedFilter,
           acl_groups: validatedAcl,
+          ...(validatedProfiles !== undefined ? { profiles: validatedProfiles } : {}),
           bypass_cache: Boolean(body.bypass_cache),
         };
 
+    const forwardHeaders = {
+      'Content-Type': 'application/json',
+      'x-workspace-id': req.workspaceId,
+      'x-kb-id': targetKbIds[0],
+      'x-api-key-id': req.apiKey.id,
+    };
+    attachEndUserHeaders(req, forwardHeaders);
+    trackExternalEndUser(req, 'Retrieval Query', targetKbIds[0]);
+
     const upstream = await ragFetch(isMulti ? '/retrieve/multi' : '/retrieve', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-workspace-id': req.workspaceId,
-        'x-kb-id': targetKbIds[0],
-        'x-api-key-id': req.apiKey.id,
-      },
+      headers: forwardHeaders,
       body: JSON.stringify(forwardBody),
       signal: controller.signal,
       timeoutMs: 30000,
@@ -950,7 +1115,9 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
     assertApiKeyAllowsEveryKb(req.apiKey, targetKbIds);
 
     const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
+    const validatedKbFilters = validateKbFiltersMap(body.kb_filters, targetKbIds);
     const validatedAcl = validateAclGroups(body.acl_groups);
+    const validatedProfiles = normalizeProfilesArray(body.profiles);
     const userContext = normalizeUserContext(body.user_context);
 
     await Promise.all([
@@ -980,6 +1147,7 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
     };
     if (llmConnectionId) forwardHeaders['x-llm-connection-id'] = llmConnectionId;
     attachEndUserHeaders(req, forwardHeaders);
+    trackExternalEndUser(req, 'Chat Query', leadKbId);
 
     const forwardBody = {
       workspace_id: req.workspaceId,
@@ -991,7 +1159,9 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
       stream: wantsStream,
       include_citations: includeCitations,
       metadata_filter: validatedFilter,
+      ...(isMulti && validatedKbFilters ? { kb_filters: validatedKbFilters } : {}),
       acl_groups: validatedAcl,
+      ...(!isMulti && validatedProfiles !== undefined ? { profiles: validatedProfiles } : {}),
       bypass_cache: Boolean(body.bypass_cache),
       history: Array.isArray(body.history) ? body.history : [],
       ...(userContext ? { user_context: userContext } : {}),

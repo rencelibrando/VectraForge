@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -34,6 +35,7 @@ from services.rag_context_loader import (
     load_multi_kb_contexts,
     load_rag_context,
     record_usage_event,
+    resolve_end_user_attribution,
     sanitize_trace_query_preview,
 )
 
@@ -57,6 +59,7 @@ class RetrieveRequest(BaseModel):
     reranker: Optional[str] = None
     metadata_filter: Optional[Dict[str, Any]] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
+    profiles: Optional[List[str]] = Field(default=None, max_length=16)
     bypass_cache: bool = False
     api_key_id: Optional[str] = None
 
@@ -88,12 +91,21 @@ async def retrieve_chunks(
     x_kb_id: Optional[str] = Header(default=None, alias="x-kb-id"),
     x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
     x_user_id: Optional[str] = Header(default=None, alias="x-user-id"),
+    x_user_name: str = Header(default="", alias="x-user-name"),
+    x_user_email: str = Header(default="", alias="x-user-email"),
 ) -> RetrieveResponse:
     """Execute the composable retrieval-only pipeline against a workspace Knowledge Base."""
     workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
     kb_id = (payload.kb_id or x_kb_id or "").strip()
     api_key_id = (payload.api_key_id or x_api_key_id or "").strip() or None
     user_id = (x_user_id or "").strip() or None
+    decoded_name = unquote(x_user_name) if x_user_name else ""
+    end_user_id, end_user_name, end_user_email = resolve_end_user_attribution(
+        api_key_id=api_key_id,
+        user_id=user_id,
+        user_name=decoded_name,
+        user_email=x_user_email,
+    )
 
     if not workspace_id or not kb_id:
         raise HTTPException(
@@ -166,7 +178,8 @@ async def retrieve_chunks(
         query=payload.query,
         metadata_filter=payload.metadata_filter,
         acl_groups=validated_acl,
-        bypass_cache=bool(payload.bypass_cache),
+        profiles=payload.profiles,
+        bypass_cache=bool(payload.bypass_cache or payload.profiles),
         exclude_expired_documents=bool(retrieval_cfg.get("exclude_expired_documents", True)),
         retrieval_config=retrieval_cfg,
         guardrail_config=dict(kb.get("guardrail_config") or {}),
@@ -186,9 +199,10 @@ async def retrieve_chunks(
         reranker_model_id=ctx.reranker_model_id,
         reranker_base_url=ctx.reranker_base_url,
         semantic_cache=semantic_cache,
-        bypass_cache=bool(payload.bypass_cache),
+        bypass_cache=bool(payload.bypass_cache or payload.profiles),
         acl_groups=validated_acl,
         queried_kb_ids=[kb_id],
+        profiles=list(getattr(ctx, "profiles", []) or []),
         rewrite_llm=ctx.rewrite_llm,
     )
 
@@ -207,6 +221,9 @@ async def retrieve_chunks(
             query_preview=safe_error_query,
             error_code=exc.code,
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=exc.status_code,
@@ -224,6 +241,9 @@ async def retrieve_chunks(
             query_preview=safe_error_query,
             error_code="INVALID_RERANKER",
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=400,
@@ -241,6 +261,9 @@ async def retrieve_chunks(
             query_preview=safe_error_query,
             error_code=exc.code,
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=exc.status_code,
@@ -265,6 +288,9 @@ async def retrieve_chunks(
         guardrail_blocked=is_guardrail_blocked(final_state.abstention_reason),
         abstention_reason=final_state.abstention_reason,
         user_id=user_id,
+        end_user_id=end_user_id,
+        end_user_name=end_user_name,
+        end_user_email=end_user_email,
         citations_count=len(final_state.citations),
     )
 
@@ -293,11 +319,20 @@ async def retrieve_multi_kb(
     x_workspace_id: Optional[str] = Header(default=None, alias="x-workspace-id"),
     x_api_key_id: Optional[str] = Header(default=None, alias="x-api-key-id"),
     x_user_id: Optional[str] = Header(default=None, alias="x-user-id"),
+    x_user_name: str = Header(default="", alias="x-user-name"),
+    x_user_email: str = Header(default="", alias="x-user-email"),
 ) -> RetrieveResponse:
     """Execute federated hybrid retrieval across up to 8 Knowledge Bases in a workspace."""
     workspace_id = (payload.workspace_id or x_workspace_id or "").strip()
     api_key_id = (x_api_key_id or "").strip() or None
     user_id = (x_user_id or "").strip() or None
+    decoded_name = unquote(x_user_name) if x_user_name else ""
+    end_user_id, end_user_name, end_user_email = resolve_end_user_attribution(
+        api_key_id=api_key_id,
+        user_id=user_id,
+        user_name=decoded_name,
+        user_email=x_user_email,
+    )
     if not workspace_id:
         raise HTTPException(
             status_code=400,
@@ -306,6 +341,9 @@ async def retrieve_multi_kb(
 
     try:
         normalize_and_validate_filter(payload.metadata_filter)
+        for fk_expr in (payload.kb_filters or {}).values():
+            if fk_expr is not None:
+                normalize_and_validate_filter(fk_expr)
         validated_acl = validate_acl_groups(payload.acl_groups)
         contexts = await load_multi_kb_contexts(
             workspace_id=workspace_id,
@@ -348,6 +386,7 @@ async def retrieve_multi_kb(
             reranker_registry=reranker_registry,
             top_k=payload.top_k,
             metadata_filter=payload.metadata_filter,
+            kb_filters=payload.kb_filters,
             acl_groups=validated_acl,
         )
     except PipelineInputError as exc:
@@ -362,6 +401,9 @@ async def retrieve_multi_kb(
             query_preview=safe_multi_query,
             error_code=exc.code,
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=exc.status_code,
@@ -379,6 +421,9 @@ async def retrieve_multi_kb(
             query_preview=safe_multi_query,
             error_code=exc.code,
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=exc.status_code,
@@ -396,6 +441,9 @@ async def retrieve_multi_kb(
             query_preview=safe_multi_query,
             error_code="INVALID_RERANKER",
             user_id=user_id,
+            end_user_id=end_user_id,
+            end_user_name=end_user_name,
+            end_user_email=end_user_email,
         )
         raise HTTPException(
             status_code=400,
@@ -420,6 +468,9 @@ async def retrieve_multi_kb(
         guardrail_blocked=is_guardrail_blocked(final_state.abstention_reason),
         abstention_reason=final_state.abstention_reason,
         user_id=user_id,
+        end_user_id=end_user_id,
+        end_user_name=end_user_name,
+        end_user_email=end_user_email,
         citations_count=len(final_state.citations),
     )
 

@@ -16,6 +16,7 @@ import multer from 'multer';
 import dotenv from 'dotenv';
 import { isValidUuid } from '../middleware/workspaceAuth.js';
 import { dbPool } from './db.js';
+import { resolveProfileForUpload } from './kbProfilesService.js';
 import {
   collectStoragePathsFromRows,
   getSupabaseStorageAdmin,
@@ -58,6 +59,7 @@ export const DOCUMENT_PUBLIC_COLUMNS = `
   lifecycle_status,
   effective_date,
   expires_at,
+  profile_id,
   created_at,
   updated_at
 `;
@@ -84,6 +86,7 @@ const DOCUMENT_PUBLIC_COLUMNS_D = `
   d.lifecycle_status,
   d.effective_date,
   d.expires_at,
+  d.profile_id,
   d.created_at,
   d.updated_at
 `;
@@ -396,6 +399,9 @@ export function formatDocumentRow(row, { includeInternalFileUrl = true } = {}) {
       : null,
     expires_at: row.expires_at || null,
     freshness_status: computeFreshnessStatus(row),
+    profile_id: row.profile_id || null,
+    profile_slug: row.profile_slug || metadata.profile_slug || null,
+    profile_name: row.profile_name || null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     latest_job_status: row.latest_job_status || null,
@@ -464,9 +470,13 @@ export async function listKbDocuments({
   const { rows } = await dbPool.query(
     `SELECT
        ${DOCUMENT_PUBLIC_COLUMNS_D},
+       p.slug AS profile_slug,
+       p.name AS profile_name,
        j.status AS latest_job_status,
        j.attempts AS latest_job_attempts
      FROM public.kb_documents d
+     LEFT JOIN public.kb_profiles p
+       ON p.id = d.profile_id AND p.kb_id = d.kb_id AND p.workspace_id = d.workspace_id
      LEFT JOIN LATERAL (
        SELECT status, attempts
          FROM public.ingestion_jobs
@@ -508,9 +518,13 @@ export async function getKbDocument({
   const { rows } = await dbPool.query(
     `SELECT
        ${DOCUMENT_PUBLIC_COLUMNS_D},
+       p.slug AS profile_slug,
+       p.name AS profile_name,
        j.status AS latest_job_status,
        j.attempts AS latest_job_attempts
      FROM public.kb_documents d
+     LEFT JOIN public.kb_profiles p
+       ON p.id = d.profile_id AND p.kb_id = d.kb_id AND p.workspace_id = d.workspace_id
      LEFT JOIN LATERAL (
        SELECT status, attempts
          FROM public.ingestion_jobs
@@ -638,6 +652,7 @@ export async function ingestUploadedDocuments({
   uploadedFiles,
   replaceDuplicates = false,
   rawMetadata,
+  profileRef = null,
   includeInternalFileUrl = true,
 }) {
   if (!uploadedFiles || uploadedFiles.length === 0) {
@@ -658,6 +673,19 @@ export async function ingestUploadedDocuments({
   }
 
   const userMetadata = parseOptionalMetadata(rawMetadata);
+  const matchedProfile = await resolveProfileForUpload({
+    workspaceId,
+    kbId: kb.id,
+    explicitProfile: profileRef,
+    metadata: userMetadata,
+  });
+  const docMetadata = matchedProfile
+    ? {
+        ...userMetadata,
+        profile_id: matchedProfile.id,
+        profile_slug: matchedProfile.slug,
+      }
+    : userMetadata;
   const externalUserId =
     typeof userMetadata?.external_user_id === 'string' && userMetadata.external_user_id.trim()
       ? userMetadata.external_user_id.trim()
@@ -772,11 +800,11 @@ export async function ingestUploadedDocuments({
       const docInsert = await client.query(
         `INSERT INTO public.kb_documents (
            id, workspace_id, kb_id, uploaded_by, filename, mime_type,
-           file_size_bytes, storage_path, content_sha256, status, progress, metadata
+           file_size_bytes, storage_path, content_sha256, status, progress, metadata, profile_id
          )
          VALUES (
            $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6,
-           $7, $8, $9, 'queued', 0, $10::jsonb
+           $7, $8, $9, 'queued', 0, $10::jsonb, $11::uuid
          )
          RETURNING ${DOCUMENT_PUBLIC_COLUMNS}`,
         [
@@ -789,10 +817,15 @@ export async function ingestUploadedDocuments({
           Number(file.size || 0),
           storagePath,
           sha256,
-          JSON.stringify(userMetadata),
+          JSON.stringify(docMetadata),
+          matchedProfile ? matchedProfile.id : null,
         ]
       );
-      docRow = docInsert.rows[0];
+      docRow = {
+        ...docInsert.rows[0],
+        profile_slug: matchedProfile ? matchedProfile.slug : null,
+        profile_name: matchedProfile ? matchedProfile.name : null,
+      };
 
       const jobInsert = await client.query(
         `INSERT INTO public.ingestion_jobs (
@@ -800,7 +833,16 @@ export async function ingestUploadedDocuments({
          )
          VALUES ($1::uuid, $2::uuid, $3::uuid, 'ingest_document', $4::jsonb, 'queued')
          RETURNING id`,
-        [workspaceId, kb.id, docId, JSON.stringify({ document_id: docId, filename })]
+        [
+          workspaceId,
+          kb.id,
+          docId,
+          JSON.stringify({
+            document_id: docId,
+            filename,
+            ...(matchedProfile ? { profile_id: matchedProfile.id, profile_slug: matchedProfile.slug } : {}),
+          }),
+        ]
       );
       jobId = jobInsert.rows[0].id;
       await client.query('COMMIT');

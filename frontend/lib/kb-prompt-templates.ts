@@ -11,6 +11,9 @@ import type {
   PromptTone,
 } from "@/types/rag-contracts";
 
+export const MIN_SYSTEM_PROMPT_CHARS = 10;
+export const MAX_SYSTEM_PROMPT_CHARS = 64000;
+
 export const DEFAULT_KB_SYSTEM_PROMPT =
   "You are a helpful, accurate AI knowledge assistant for {{company_name}}. Answer the user's question using ONLY the provided knowledge base excerpts, and cite the source document names clearly.";
 

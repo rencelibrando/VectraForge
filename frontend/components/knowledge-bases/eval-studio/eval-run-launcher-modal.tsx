@@ -94,10 +94,13 @@ function EvalRunLauncherForm({
   const [name, setName] = useState("");
   const [mode, setMode] = useState<EvalRunMode>("full_rag");
   const [baselineRunId, setBaselineRunId] = useState("");
-  const [llmConnectionId, setLlmConnectionId] = useState(kb.default_llm_connection_id || "");
-  const [judgeLlmConnectionId, setJudgeLlmConnectionId] = useState(
-    kb.default_llm_connection_id || ""
-  );
+  const rawEffectiveLlmId = kb.effective_config?.default_llm_connection_id;
+  const effectiveDefaultLlmId =
+    typeof rawEffectiveLlmId === "string" && rawEffectiveLlmId
+      ? rawEffectiveLlmId
+      : kb.default_llm_connection_id || "";
+  const [llmConnectionId, setLlmConnectionId] = useState<string>(effectiveDefaultLlmId);
+  const [judgeLlmConnectionId, setJudgeLlmConnectionId] = useState<string>(effectiveDefaultLlmId);
 
   const [topK, setTopK] = useState(String(kb.retrieval_config?.top_k ?? 8));
   const [minSimilarity, setMinSimilarity] = useState(
@@ -129,9 +132,18 @@ function EvalRunLauncherForm({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const completedRuns = runs.filter((r) => r.status === "completed");
+  const wsDefaultConn = chatConnections.find((c) => c.is_default);
   const llmOptions = [
-    { value: "", label: "Workspace Default LLM" },
-    ...chatConnections.map((c) => ({ value: c.id, label: `${c.name} (${c.model_id})` })),
+    {
+      value: "",
+      label: wsDefaultConn
+        ? `Workspace Default (${wsDefaultConn.name})`
+        : "Workspace Default LLM",
+    },
+    ...chatConnections.map((c) => ({
+      value: c.id,
+      label: `${c.name} (${c.model_id})${c.is_default ? " · Default" : ""}`,
+    })),
   ];
 
   const handleSubmit = async (e: React.FormEvent) => {

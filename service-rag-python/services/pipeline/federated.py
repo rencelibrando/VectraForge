@@ -109,6 +109,7 @@ class FederatedRetrievalCoordinator:
         reranker_registry: RerankerRegistry,
         top_k: Optional[int] = None,
         metadata_filter: Optional[Dict[str, Any]] = None,
+        kb_filters: Optional[Dict[str, Dict[str, Any]]] = None,
         acl_groups: Optional[List[str]] = None,
         include_citations: bool = True,
         session_id: Optional[str] = None,
@@ -130,8 +131,12 @@ class FederatedRetrievalCoordinator:
                 400,
             )
 
+        validated_kb_filters: Dict[str, Dict[str, Any]] = {}
         try:
             normalize_and_validate_filter(metadata_filter)
+            for fk_kb_id, fk_expr in (kb_filters or {}).items():
+                if fk_expr is not None:
+                    validated_kb_filters[str(fk_kb_id)] = normalize_and_validate_filter(fk_expr)
             acl_groups = validate_acl_groups(acl_groups)
         except MetadataFilterError as exc:
             raise PipelineInputError(exc.code, exc.message, status_code=400) from exc
@@ -299,16 +304,19 @@ class FederatedRetrievalCoordinator:
 
         async def _search_one(ctx: ResolvedRagContext) -> Tuple[ResolvedRagContext, List[RetrievedChunk]]:
             kb = ctx.kb
+            kb_id_str = str(kb["id"])
             r_cfg = dict(kb.get("retrieval_config") or {})
             r_cfg["top_k"] = effective_top_k
             q_vec, ex_vecs = vectors_by_group[_embed_group_key(ctx)]
+            kb_specific_filter = validated_kb_filters.get(kb_id_str, state.metadata_filter)
             kb_state = state.model_copy(
                 update={
-                    "kb_id": str(kb["id"]),
+                    "kb_id": kb_id_str,
                     "kb_name": str(kb.get("name") or ""),
                     "index_version": int(kb["active_index_version"]),
                     "embedding_model_id": str(kb["embedding_model_id"]),
                     "embedding_dim": int(kb["embedding_dim"]),
+                    "metadata_filter": kb_specific_filter,
                     "retrieval_config": r_cfg,
                     "guardrail_config": dict(kb.get("guardrail_config") or {}),
                     "exclude_expired_documents": bool(

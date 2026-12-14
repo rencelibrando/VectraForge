@@ -14,6 +14,7 @@ import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.j
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { dbPool } from '../services/db.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
+import { syncWorkspaceDefaultConnectionSetting } from '../services/workspaceConfigService.js';
 import { encryptSecret, maskApiKey } from '../utils/crypto.js';
 import { ragFetch } from '../utils/ragClient.js';
 
@@ -824,6 +825,16 @@ router.post(
           isDefault,
         ]
       );
+      if (isDefault) {
+        await syncWorkspaceDefaultConnectionSetting(client, {
+          workspaceId,
+          purpose,
+          connectionId: inserted.rows[0].id,
+          isDefault: true,
+          provider,
+          modelId,
+        });
+      }
       await client.query('COMMIT');
 
       const createdConn = formatConnectionRow(inserted.rows[0]);
@@ -1001,6 +1012,24 @@ router.patch(
          RETURNING ${CONNECTION_PUBLIC_COLUMNS}`,
         params
       );
+      if (existing.is_default && existing.purpose !== nextPurpose) {
+        await syncWorkspaceDefaultConnectionSetting(client, {
+          workspaceId,
+          purpose: existing.purpose,
+          connectionId: id,
+          isDefault: false,
+        });
+      }
+      if (body.is_default !== undefined || (nextIsDefault && existing.purpose !== nextPurpose)) {
+        await syncWorkspaceDefaultConnectionSetting(client, {
+          workspaceId,
+          purpose: nextPurpose,
+          connectionId: id,
+          isDefault: nextIsDefault,
+          provider: nextProvider,
+          modelId: nextModelId,
+        });
+      }
       await client.query('COMMIT');
 
       const updatedConn = formatConnectionRow(updated.rows[0]);
@@ -1054,7 +1083,10 @@ router.delete(
       const workspaceId = req.workspaceId;
 
       const existing = await dbPool.query(
-        `SELECT id, name FROM public.llm_connections WHERE id = $1::uuid AND workspace_id = $2::uuid LIMIT 1`,
+        `SELECT id, name, purpose
+           FROM public.llm_connections
+          WHERE id = $1::uuid AND workspace_id = $2::uuid
+          LIMIT 1`,
         [id, workspaceId]
       );
       if (existing.rowCount === 0) {
@@ -1078,12 +1110,22 @@ router.delete(
         });
       }
 
+      const client = await dbPool.connect();
       try {
-        await dbPool.query(
+        await client.query('BEGIN');
+        await client.query(
           `DELETE FROM public.llm_connections WHERE id = $1::uuid AND workspace_id = $2::uuid`,
           [id, workspaceId]
         );
+        await syncWorkspaceDefaultConnectionSetting(client, {
+          workspaceId,
+          purpose: existing.rows[0].purpose,
+          connectionId: id,
+          isDefault: false,
+        });
+        await client.query('COMMIT');
       } catch (dbErr) {
+        await client.query('ROLLBACK').catch(() => {});
         if (dbErr && dbErr.code === '23503') {
           return res.status(409).json({
             error:
@@ -1092,6 +1134,8 @@ router.delete(
           });
         }
         throw dbErr;
+      } finally {
+        client.release();
       }
 
       await recordWorkspaceAuditEvent({

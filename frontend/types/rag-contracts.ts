@@ -10,12 +10,54 @@
 export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
 export type PlanTier = "starter" | "pro" | "enterprise";
 
+export type ConfigInheritanceSection =
+  | "llm"
+  | "prompt"
+  | "retrieval"
+  | "generation"
+  | "guardrails"
+  | "processing";
+
+export type ConfigInheritanceMode = "inherit" | "override";
+
+export type KbConfigInheritance = Record<ConfigInheritanceSection, ConfigInheritanceMode>;
+
+export interface WorkspaceRagDefaults {
+  llm?: {
+    default_llm_connection_id?: string | null;
+    fallback_llm_connection_id?: string | null;
+  };
+  prompt?: {
+    system_prompt?: string | null;
+    prompt_config?: Partial<PromptConfig>;
+  };
+  retrieval?: {
+    retrieval_config?: Partial<RetrievalConfig>;
+  };
+  generation?: {
+    generation_config?: Partial<GenerationConfig>;
+  };
+  guardrails?: {
+    guardrail_config?: Partial<GuardrailConfig>;
+  };
+  processing?: {
+    chunking_strategy?: ChunkingStrategy;
+    chunk_size?: number;
+    chunk_overlap?: number;
+    chunking_config?: Partial<KbChunkingConfig>;
+    processing_config?: Partial<KbProcessingConfig>;
+  };
+}
+
 export interface WorkspaceSettings {
   company_name?: string;
   default_llm_connection_id?: string | null;
   default_embedding_model_id?: string | null;
+  default_embedding_connection_id?: string | null;
+  default_rerank_connection_id?: string | null;
   default_system_prompt?: string | null;
   default_guardrail_preset?: string | null;
+  rag_defaults?: WorkspaceRagDefaults;
   [key: string]: unknown;
 }
 
@@ -67,6 +109,7 @@ export interface EmbeddingModel {
   estimated_cost_per_1m_tokens: number;
   recommended_for: string;
   is_enabled?: boolean;
+  is_default?: boolean;
   is_ready?: boolean;
   is_downloaded?: boolean | null;
   readiness_reason?: string | null;
@@ -426,6 +469,30 @@ export interface DocumentQualityMetrics {
   contextually_enriched_chunks?: number;
 }
 
+export interface KbContentProfile {
+  id: string;
+  workspace_id: string;
+  kb_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  priority: number;
+  is_default: boolean;
+  is_enabled: boolean;
+  metadata_match: Record<string, unknown>;
+  chunking_strategy: ChunkingStrategy | null;
+  chunk_size: number | null;
+  chunk_overlap: number | null;
+  chunking_config: Partial<KbChunkingConfig> | null;
+  processing_config: Partial<KbProcessingConfig> | null;
+  retrieval_config: Partial<RetrievalConfig> | null;
+  guardrail_config: Partial<GuardrailConfig> | null;
+  document_count?: number;
+  chunk_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface KnowledgeBase {
   id: string;
   workspace_id: string;
@@ -448,6 +515,10 @@ export interface KnowledgeBase {
   guardrail_config: GuardrailConfig;
   ingestion_config?: KbIngestionConfig;
   processing_config?: KbProcessingConfig;
+  config_inheritance?: KbConfigInheritance;
+  effective_config?: Record<string, unknown>;
+  workspace_rag_defaults?: WorkspaceRagDefaults;
+  profile_count?: number;
   status: KnowledgeBaseStatus;
   reindex_progress: number;
   last_reindex_error: string | null;
@@ -519,6 +590,9 @@ export interface KBDocument {
   effective_date?: string | null;
   expires_at?: string | null;
   freshness_status?: FreshnessStatus;
+  profile_id?: string | null;
+  profile_slug?: string | null;
+  profile_name?: string | null;
   created_at: string;
   updated_at: string;
 }

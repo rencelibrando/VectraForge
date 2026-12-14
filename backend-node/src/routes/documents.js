@@ -322,6 +322,9 @@ router.post(
         String(req.query.replace || req.body?.replace || '').toLowerCase() === 'true' ||
         req.query.replace === '1';
 
+      const profileRef =
+        req.body?.profile || req.body?.profile_id || req.query?.profile || null;
+
       const { kb, results } = await ingestUploadedDocuments({
         workspaceId: req.workspaceId,
         kbId: req.params.kbId,
@@ -329,6 +332,7 @@ router.post(
         uploadedFiles,
         replaceDuplicates,
         rawMetadata: req.body?.metadata,
+        profileRef,
         includeInternalFileUrl: true,
       });
 

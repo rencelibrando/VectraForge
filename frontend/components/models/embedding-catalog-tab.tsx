@@ -16,6 +16,7 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Star,
   Trash2,
 } from "lucide-react";
 import {
@@ -52,7 +53,10 @@ interface EmbeddingCatalogTabProps {
   runtime: EmbeddingModelsRuntimeInfo | null;
   loading: boolean;
   canEdit: boolean;
+  canAdmin?: boolean;
   isPlatformOwner?: boolean;
+  settingDefaultKey?: string | null;
+  onSetDefaultModel?: (model: EmbeddingModel) => Promise<void> | void;
   onModelDownloaded?: () => Promise<void> | void;
 }
 
@@ -119,7 +123,10 @@ export function EmbeddingCatalogTab({
   runtime,
   loading,
   canEdit,
+  canAdmin = false,
   isPlatformOwner = false,
+  settingDefaultKey = null,
+  onSetDefaultModel,
   onModelDownloaded,
 }: EmbeddingCatalogTabProps) {
   const router = useRouter();
@@ -595,9 +602,17 @@ export function EmbeddingCatalogTab({
               <div key={`m-${rowKey}`} className="space-y-2 px-4 py-3 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate font-semibold text-foreground">
-                      {model.display_name}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate font-semibold text-foreground">
+                        {model.display_name}
+                      </p>
+                      {model.is_default && (
+                        <Badge variant="info" className="text-[10px]">
+                          <Star className="fill-current" aria-hidden="true" />
+                          Default
+                        </Badge>
+                      )}
+                    </div>
                     <p className="truncate font-mono text-[11px] text-muted-foreground">
                       {model.model_name}
                     </p>
@@ -634,6 +649,21 @@ export function EmbeddingCatalogTab({
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {renderDownloadButton(model)}
+                    {canAdmin && onSetDefaultModel && !model.is_default && model.is_ready && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={settingDefaultKey === rowKey}
+                        onClick={() => void onSetDefaultModel(model)}
+                      >
+                        {settingDefaultKey === rowKey ? (
+                          <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Star className="size-3" aria-hidden="true" />
+                        )}
+                        Set Default
+                      </Button>
+                    )}
                     <Button
                       size="xs"
                       variant="outline"
@@ -679,7 +709,7 @@ export function EmbeddingCatalogTab({
                 return (
                   <tr key={rowKey} className="transition-colors hover:bg-muted/30">
                     <td className="max-w-xs px-4 py-3">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <DeploymentIcon
                           className="size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
@@ -687,6 +717,12 @@ export function EmbeddingCatalogTab({
                         <span className="font-semibold text-foreground">
                           {model.display_name}
                         </span>
+                        {model.is_default && (
+                          <Badge variant="info" className="text-[10px]">
+                            <Star className="fill-current" aria-hidden="true" />
+                            Default
+                          </Badge>
+                        )}
                       </div>
                       <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                         {model.model_name}
@@ -769,6 +805,21 @@ export function EmbeddingCatalogTab({
                     <td className="whitespace-nowrap px-4 py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {renderDownloadButton(model)}
+                        {canAdmin && onSetDefaultModel && !model.is_default && model.is_ready && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={settingDefaultKey === rowKey}
+                            onClick={() => void onSetDefaultModel(model)}
+                          >
+                            {settingDefaultKey === rowKey ? (
+                              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Star className="size-3" aria-hidden="true" />
+                            )}
+                            Set Default
+                          </Button>
+                        )}
                         <Button
                           size="xs"
                           variant="outline"

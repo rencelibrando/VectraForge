@@ -45,6 +45,7 @@ from services.rag_context_loader import (
     load_multi_kb_contexts,
     load_rag_context,
     record_usage_event,
+    resolve_end_user_attribution,
     sanitize_trace_query_preview,
 )
 from services.stream_jobs import StreamJob, stream_jobs
@@ -77,6 +78,7 @@ class ChatRequest(BaseModel):
     include_citations: bool = True
     metadata_filter: Optional[Dict[str, Any]] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
+    profiles: Optional[List[str]] = Field(default=None, max_length=16)
     bypass_cache: bool = False
     history: List[ChatHistoryTurn] = Field(default_factory=list)
     user_context: Optional[str] = Field(default=None, max_length=1500)
@@ -144,7 +146,8 @@ def _build_initial_state(
         query=payload.query,
         metadata_filter=payload.metadata_filter,
         acl_groups=acl_groups,
-        bypass_cache=bool(payload.bypass_cache),
+        profiles=payload.profiles,
+        bypass_cache=bool(payload.bypass_cache or payload.profiles),
         exclude_expired_documents=bool(r_cfg.get("exclude_expired_documents", True)),
         user_context=payload.user_context,
         system_prompt=str(kb.get("system_prompt") or ""),
@@ -204,9 +207,10 @@ def _build_runtime(
         reranker_model_id=ctx.reranker_model_id,
         reranker_base_url=ctx.reranker_base_url,
         semantic_cache=semantic_cache,
-        bypass_cache=bool(payload.bypass_cache),
+        bypass_cache=bool(payload.bypass_cache or payload.profiles),
         acl_groups=acl_groups,
         queried_kb_ids=[str(ctx.kb["id"])],
+        profiles=list(getattr(ctx, "profiles", []) or []),
         rewrite_llm=ctx.rewrite_llm,
         primary_llm=ctx.primary_llm,
         fallback_llm=ctx.fallback_llm,
@@ -226,6 +230,8 @@ async def _persist_completion_side_effects(
     kb_id: str,
     session_id: Optional[str],
     user_id: str,
+    user_name: str = "",
+    user_email: str = "",
     api_key_id: Optional[str],
     final_state: ContextState,
     analytics: RagAnalytics,
@@ -244,6 +250,12 @@ async def _persist_completion_side_effects(
         except Exception as exc:
             logger.warning("Failed to persist assistant chat message: %s", exc)
 
+    end_user_id, end_user_name, end_user_email = resolve_end_user_attribution(
+        api_key_id=api_key_id,
+        user_id=user_id,
+        user_name=user_name,
+        user_email=user_email,
+    )
     await record_usage_event(
         workspace_id=workspace_id,
         kb_id=kb_id,
@@ -265,6 +277,9 @@ async def _persist_completion_side_effects(
         abstention_reason=final_state.abstention_reason,
         session_id=session_id,
         user_id=user_id,
+        end_user_id=end_user_id,
+        end_user_name=end_user_name,
+        end_user_email=end_user_email,
         citations_count=len(final_state.citations),
     )
 
@@ -278,9 +293,17 @@ async def _record_chat_error_trace(
     error_code: str,
     session_id: Optional[str],
     user_id: Optional[str],
+    user_name: str = "",
+    user_email: str = "",
     queried_kb_ids: Optional[List[str]] = None,
     guardrail_config: Optional[Dict[str, Any]] = None,
 ) -> None:
+    end_user_id, end_user_name, end_user_email = resolve_end_user_attribution(
+        api_key_id=api_key_id,
+        user_id=user_id,
+        user_name=user_name,
+        user_email=user_email,
+    )
     await record_usage_event(
         workspace_id=workspace_id,
         kb_id=kb_id,
@@ -291,6 +314,9 @@ async def _record_chat_error_trace(
         error_code=error_code,
         session_id=session_id,
         user_id=user_id,
+        end_user_id=end_user_id,
+        end_user_name=end_user_name,
+        end_user_email=end_user_email,
     )
 
 
@@ -325,6 +351,8 @@ async def _run_streaming_job(
             kb_id=kb_id,
             session_id=session_id,
             user_id=user_id,
+            user_name=runtime.user_name,
+            user_email=runtime.user_email,
             api_key_id=api_key_id,
             final_state=final_state,
             analytics=analytics,
@@ -342,6 +370,8 @@ async def _run_streaming_job(
             error_code=exc.code,
             session_id=session_id,
             user_id=user_id,
+            user_name=runtime.user_name,
+            user_email=runtime.user_email,
             queried_kb_ids=[kb_id],
             guardrail_config=initial_state.guardrail_config,
         )
@@ -356,6 +386,8 @@ async def _run_streaming_job(
             error_code=exc.code,
             session_id=session_id,
             user_id=user_id,
+            user_name=runtime.user_name,
+            user_email=runtime.user_email,
             queried_kb_ids=[kb_id],
             guardrail_config=initial_state.guardrail_config,
         )
@@ -370,6 +402,8 @@ async def _run_streaming_job(
             error_code="INVALID_RERANKER",
             session_id=session_id,
             user_id=user_id,
+            user_name=runtime.user_name,
+            user_email=runtime.user_email,
             queried_kb_ids=[kb_id],
             guardrail_config=initial_state.guardrail_config,
         )
@@ -387,6 +421,8 @@ async def _run_streaming_job(
             error_code="INTERNAL_PIPELINE_ERROR",
             session_id=session_id,
             user_id=user_id,
+            user_name=runtime.user_name,
+            user_email=runtime.user_email,
             queried_kb_ids=[kb_id],
             guardrail_config=initial_state.guardrail_config,
         )
@@ -490,6 +526,8 @@ async def chat_completion(
                 error_code=exc.code,
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=[kb_id],
                 guardrail_config=initial_state.guardrail_config,
             )
@@ -506,6 +544,8 @@ async def chat_completion(
                 error_code=exc.code,
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=[kb_id],
                 guardrail_config=initial_state.guardrail_config,
             )
@@ -522,6 +562,8 @@ async def chat_completion(
                 error_code="INVALID_RERANKER",
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=[kb_id],
                 guardrail_config=initial_state.guardrail_config,
             )
@@ -536,6 +578,8 @@ async def chat_completion(
             kb_id=kb_id,
             session_id=payload.session_id,
             user_id=x_user_id,
+            user_name=decoded_name,
+            user_email=x_user_email,
             api_key_id=api_key_id,
             final_state=final_state,
             analytics=analytics,
@@ -652,6 +696,7 @@ async def _run_multi_streaming_job(
             embedder=embedder,
             reranker_registry=reranker_registry,
             metadata_filter=payload.metadata_filter,
+            kb_filters=payload.kb_filters,
             acl_groups=acl_groups,
             include_citations=payload.include_citations,
             session_id=payload.session_id,
@@ -671,6 +716,8 @@ async def _run_multi_streaming_job(
             kb_id=lead_kb_id,
             session_id=payload.session_id,
             user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
             api_key_id=api_key_id,
             final_state=final_state,
             analytics=analytics,
@@ -688,6 +735,8 @@ async def _run_multi_streaming_job(
             error_code=exc.code,
             session_id=payload.session_id,
             user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
             queried_kb_ids=[str(c.kb["id"]) for c in contexts],
             guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
         )
@@ -702,6 +751,8 @@ async def _run_multi_streaming_job(
             error_code=exc.code,
             session_id=payload.session_id,
             user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
             queried_kb_ids=[str(c.kb["id"]) for c in contexts],
             guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
         )
@@ -716,6 +767,8 @@ async def _run_multi_streaming_job(
             error_code="INVALID_RERANKER",
             session_id=payload.session_id,
             user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
             queried_kb_ids=[str(c.kb["id"]) for c in contexts],
             guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
         )
@@ -733,6 +786,8 @@ async def _run_multi_streaming_job(
             error_code="INTERNAL_PIPELINE_ERROR",
             session_id=payload.session_id,
             user_id=user_id,
+            user_name=user_name,
+            user_email=user_email,
             queried_kb_ids=[str(c.kb["id"]) for c in contexts],
             guardrail_config=contexts[0].kb.get("guardrail_config") if contexts else None,
         )
@@ -771,6 +826,9 @@ async def chat_multi_kb(
 
     try:
         normalize_and_validate_filter(payload.metadata_filter)
+        for fk_expr in (payload.kb_filters or {}).values():
+            if fk_expr is not None:
+                normalize_and_validate_filter(fk_expr)
         validated_acl = validate_acl_groups(payload.acl_groups)
         contexts = await load_multi_kb_contexts(
             workspace_id=workspace_id,
@@ -835,6 +893,7 @@ async def chat_multi_kb(
                 embedder=embedder,
                 reranker_registry=reranker_registry,
                 metadata_filter=payload.metadata_filter,
+                kb_filters=payload.kb_filters,
                 acl_groups=validated_acl,
                 include_citations=payload.include_citations,
                 session_id=payload.session_id,
@@ -855,6 +914,8 @@ async def chat_multi_kb(
                 error_code=exc.code,
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=all_kb_ids,
                 guardrail_config=lead_ctx.kb.get("guardrail_config"),
             )
@@ -871,6 +932,8 @@ async def chat_multi_kb(
                 error_code=exc.code,
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=all_kb_ids,
                 guardrail_config=lead_ctx.kb.get("guardrail_config"),
             )
@@ -887,6 +950,8 @@ async def chat_multi_kb(
                 error_code="INVALID_RERANKER",
                 session_id=payload.session_id,
                 user_id=x_user_id,
+                user_name=decoded_name,
+                user_email=x_user_email,
                 queried_kb_ids=all_kb_ids,
                 guardrail_config=lead_ctx.kb.get("guardrail_config"),
             )
@@ -901,6 +966,8 @@ async def chat_multi_kb(
             kb_id=lead_kb_id,
             session_id=payload.session_id,
             user_id=x_user_id,
+            user_name=decoded_name,
+            user_email=x_user_email,
             api_key_id=api_key_id,
             final_state=final_state,
             analytics=analytics,

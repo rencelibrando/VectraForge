@@ -518,6 +518,7 @@ class MultiKbRetrieveRequest(BaseModel):
     query: str = Field(min_length=1)
     top_k: Optional[int] = Field(default=None, ge=1, le=50)
     metadata_filter: Optional[MetadataFilterExpr] = None
+    kb_filters: Optional[Dict[str, MetadataFilterExpr]] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
     bypass_cache: bool = False
 
@@ -538,6 +539,7 @@ class MultiKbChatRequest(BaseModel):
     history: List[Dict[str, str]] = Field(default_factory=list)
     user_context: Optional[str] = Field(default=None, max_length=1500)
     metadata_filter: Optional[MetadataFilterExpr] = None
+    kb_filters: Optional[Dict[str, MetadataFilterExpr]] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
     bypass_cache: bool = False
 
@@ -584,6 +586,7 @@ class ContextState(BaseModel):
     expanded_query_embeddings: List[List[float]] = Field(default_factory=list)
     metadata_filter: Optional[MetadataFilterExpr] = None
     acl_groups: Optional[List[str]] = None
+    profiles: Optional[List[str]] = None
     bypass_cache: bool = False
     cache_hit: bool = False
     exclude_expired_documents: bool = True

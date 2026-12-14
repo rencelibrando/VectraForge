@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from psycopg2 import pool as pg_pool
@@ -29,6 +29,7 @@ from services.adapters.llm_providers.factory import (
     default_llm_provider_factory,
     resolve_platform_llm_api_key,
 )
+from services.config_resolver import resolve_effective_kb_row
 from services.crypto import decrypt_secret
 from services.memory import is_valid_uuid
 from services.pipeline.base import PipelineInputError
@@ -64,6 +65,7 @@ class ResolvedRagContext:
     fallback_llm: Optional[BaseLLMProvider]
     rewrite_llm: Optional[BaseLLMProvider] = None
     judge_llm: Optional[BaseLLMProvider] = None
+    profiles: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _deep_merge_dicts(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -170,6 +172,7 @@ def _resolve_kb_row_context(
     reranker_override: Optional[str],
     require_chat_llm: bool,
     factory: LLMProviderFactory,
+    profiles: Optional[List[Dict[str, Any]]] = None,
 ) -> ResolvedRagContext:
     r_cfg = dict(kb.get("retrieval_config") or {})
     qr_cfg = r_cfg.get("query_rewrite") if isinstance(r_cfg.get("query_rewrite"), dict) else {}
@@ -342,6 +345,7 @@ def _resolve_kb_row_context(
         fallback_llm=fallback_llm,
         rewrite_llm=rewrite_llm,
         judge_llm=judge_llm,
+        profiles=list(profiles or []),
     )
 
 
@@ -448,8 +452,12 @@ def load_multi_kb_contexts_sync(
                 effective_reranker_override = str(overrides_dict["retrieval_config"]["reranker"])
             needs_connections = bool(require_chat_llm or judge_llm_connection_id)
             for kid in deduped_ids:
-                kb = apply_kb_config_overrides(
+                resolved_kb = resolve_effective_kb_row(
                     kb_rows[kid],
+                    kb_rows[kid].get("workspace_settings"),
+                )
+                kb = apply_kb_config_overrides(
+                    resolved_kb,
                     overrides_dict if overrides_dict else None,
                     disable_memory=disable_memory,
                 )
@@ -471,6 +479,25 @@ def load_multi_kb_contexts_sync(
                 ):
                     needs_connections = True
 
+            cur.execute(
+                """
+                SELECT id, workspace_id, kb_id, slug, name, priority, is_default,
+                       is_enabled, metadata_match, chunking_strategy, chunk_size,
+                       chunk_overlap, chunking_config, processing_config,
+                       retrieval_config, guardrail_config
+                FROM public.kb_profiles
+                WHERE workspace_id = %s::uuid
+                  AND kb_id = ANY(%s::uuid[])
+                  AND is_enabled = TRUE
+                ORDER BY priority ASC, created_at ASC
+                """,
+                (workspace_id, deduped_ids),
+            )
+            profiles_by_kb: Dict[str, List[Dict[str, Any]]] = {kid: [] for kid in deduped_ids}
+            for prof_row in cur.fetchall():
+                p_dict = dict(prof_row)
+                profiles_by_kb.setdefault(str(p_dict["kb_id"]), []).append(p_dict)
+
             ws_conns: List[Dict[str, Any]] = (
                 _select_workspace_connections(cur, workspace_id) if needs_connections else []
             )
@@ -487,6 +514,7 @@ def load_multi_kb_contexts_sync(
             reranker_override=effective_reranker_override,
             require_chat_llm=require_chat_llm,
             factory=factory,
+            profiles=profiles_by_kb.get(kid, []),
         )
         for kid in deduped_ids
     ]
@@ -603,6 +631,26 @@ def sanitize_trace_query_preview(
     return truncate_trace_preview(text, max_chars=500)
 
 
+def resolve_end_user_attribution(
+    *,
+    api_key_id: Optional[str],
+    user_id: Optional[str],
+    user_name: Optional[str] = None,
+    user_email: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Return (end_user_id, end_user_name, end_user_email) for external /v1 API callers."""
+    clean_uid = (user_id or "").strip()
+    is_external = bool(api_key_id) or (
+        bool(clean_uid) and clean_uid != "anon" and not is_valid_uuid(clean_uid)
+    )
+    if not is_external:
+        return None, None, None
+    end_uid = clean_uid[:128] if (clean_uid and clean_uid != "anon") else None
+    end_name = (user_name or "").strip()[:120] or None
+    end_email = (user_email or "").strip()[:254] or None
+    return end_uid, end_name, end_email
+
+
 def record_usage_event_sync(
     *,
     workspace_id: str,
@@ -626,6 +674,9 @@ def record_usage_event_sync(
     error_code: Optional[str] = None,
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    end_user_id: Optional[str] = None,
+    end_user_name: Optional[str] = None,
+    end_user_email: Optional[str] = None,
     citations_count: int = 0,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
@@ -646,6 +697,9 @@ def record_usage_event_sync(
         str(abstention_reason).strip()[:120] if abstention_reason else None
     )
     safe_error_code = str(error_code).strip()[:120] if error_code else None
+    safe_end_user_id = str(end_user_id).strip()[:128] if end_user_id else None
+    safe_end_user_name = str(end_user_name).strip()[:120] if end_user_name else None
+    safe_end_user_email = str(end_user_email).strip()[:254] if end_user_email else None
     sql = """
         INSERT INTO public.usage_events (
             workspace_id,
@@ -669,11 +723,15 @@ def record_usage_event_sync(
             error_code,
             session_id,
             user_id,
-            citations_count
+            citations_count,
+            end_user_id,
+            end_user_name,
+            end_user_email
         )
         VALUES (
             %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s,
-            %s::jsonb, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s::uuid, %s::uuid, %s
+            %s::jsonb, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s::uuid, %s::uuid,
+            %s, %s, %s, %s
         )
     """
     try:
@@ -706,6 +764,9 @@ def record_usage_event_sync(
                         valid_session_id,
                         valid_user_id,
                         max(0, int(citations_count)),
+                        safe_end_user_id or None,
+                        safe_end_user_name or None,
+                        safe_end_user_email or None,
                     ),
                 )
             conn.commit()
@@ -736,6 +797,9 @@ async def record_usage_event(
     error_code: Optional[str] = None,
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    end_user_id: Optional[str] = None,
+    end_user_name: Optional[str] = None,
+    end_user_email: Optional[str] = None,
     citations_count: int = 0,
     connection_pool: Optional[pg_pool.ThreadedConnectionPool] = None,
 ) -> None:
@@ -763,6 +827,9 @@ async def record_usage_event(
         error_code=error_code,
         session_id=session_id,
         user_id=user_id,
+        end_user_id=end_user_id,
+        end_user_name=end_user_name,
+        end_user_email=end_user_email,
         citations_count=citations_count,
         connection_pool=connection_pool,
     )

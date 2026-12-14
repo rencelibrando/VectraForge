@@ -15,6 +15,7 @@ import {
   DataTableShell,
   SectionGroup,
   SectionRow,
+  StatusBanner,
 } from "@/components/layout/page-shell";
 import {
   Accordion,
@@ -31,6 +32,8 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_KB_SYSTEM_PROMPT,
   INDUSTRY_PROMPT_TEMPLATES,
+  MAX_SYSTEM_PROMPT_CHARS,
+  MIN_SYSTEM_PROMPT_CHARS,
   PROMPT_TEMPLATE_VARIABLES,
   assemblePromptPreview,
   estimateTokenCount,
@@ -62,6 +65,7 @@ interface PromptPersonaTabProps {
   promptConfig: PromptConfig;
   onPromptConfigChange: (next: PromptConfig) => void;
   guardrailConfig: GuardrailConfig;
+  contextWindowTokens?: number | null;
   saving: boolean;
   feedback: { type: "success" | "error"; message: string } | null;
   onSave: () => Promise<boolean>;
@@ -77,6 +81,7 @@ export function PromptPersonaTab({
   promptConfig,
   onPromptConfigChange,
   guardrailConfig,
+  contextWindowTokens = null,
   saving,
   feedback,
   onSave,
@@ -211,11 +216,30 @@ export function PromptPersonaTab({
                 System Prompt Instructions
               </Label>
               <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
-                <span>{systemPrompt.length.toLocaleString()} / 8,000 chars</span>
+                <span
+                  className={
+                    systemPrompt.trim().length > MAX_SYSTEM_PROMPT_CHARS ||
+                    (systemPrompt.trim().length > 0 &&
+                      systemPrompt.trim().length < MIN_SYSTEM_PROMPT_CHARS)
+                      ? "font-semibold text-destructive"
+                      : undefined
+                  }
+                >
+                  {systemPrompt.length.toLocaleString()} / {MAX_SYSTEM_PROMPT_CHARS.toLocaleString()} chars
+                </span>
                 <span>&middot;</span>
                 <span>~{promptTokens.toLocaleString()} tokens</span>
               </div>
             </div>
+
+            {contextWindowTokens &&
+              promptTokens > Math.floor(contextWindowTokens * 0.25) && (
+                <StatusBanner variant="warning">
+                  Your system prompt (~{promptTokens.toLocaleString()} tokens) uses more than 25% of
+                  the active LLM context window ({contextWindowTokens.toLocaleString()} tokens),
+                  which leaves less room for retrieved chunks and conversation history.
+                </StatusBanner>
+              )}
 
             <Textarea
               id="kb-system-prompt"

@@ -75,6 +75,10 @@ from services.adapters.preprocessors import (
     build_default_preprocessing_pipeline,
 )
 from services.adapters.rerankers import default_reranker_registry
+from services.config_resolver import (
+    resolve_effective_kb_row,
+    resolve_profile_ingestion_config,
+)
 from services.crypto import decrypt_secret
 from services.evaluation.runner import EvalRunExecutor
 from services.memory import is_valid_uuid
@@ -107,7 +111,7 @@ LOCAL_EMBED_BATCH_SIZE = 16
 EMBED_BATCH_SIZE = 32
 _STORAGE_TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 _DOC_META_COLUMNS = """
-    id, workspace_id, kb_id, filename, mime_type, file_size_bytes,
+    id, workspace_id, kb_id, profile_id, filename, mime_type, file_size_bytes,
     storage_path, content_sha256, status, progress, chunk_count,
     token_count, segments_storage_path, detected_language, quality_metrics,
     metadata, created_at, updated_at
@@ -1541,13 +1545,44 @@ class IngestionWorker:
                     (kb_id, workspace_id),
                 )
                 kb_row = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT settings
+                    FROM public.workspaces
+                    WHERE id = %s::uuid
+                    LIMIT 1
+                    """,
+                    (workspace_id,),
+                )
+                ws_row = cur.fetchone()
+                profile_row = None
+                if doc_row is not None and doc_row.get("profile_id"):
+                    cur.execute(
+                        """
+                        SELECT id, slug, name, is_enabled, chunking_strategy, chunk_size,
+                               chunk_overlap, chunking_config, processing_config
+                        FROM public.kb_profiles
+                        WHERE id = %s::uuid
+                          AND kb_id = %s::uuid
+                          AND workspace_id = %s::uuid
+                        LIMIT 1
+                        """,
+                        (str(doc_row["profile_id"]), kb_id, workspace_id),
+                    )
+                    profile_row = cur.fetchone()
             conn.commit()
 
         if doc_row is None:
             raise PermanentIngestionError(f"Document '{document_id}' no longer exists.")
         if kb_row is None:
             raise PermanentIngestionError(f"Knowledge base '{kb_id}' no longer exists.")
-        return dict(doc_row), dict(kb_row)
+        kb_dict = resolve_effective_kb_row(
+            dict(kb_row),
+            ws_row.get("settings") if isinstance(ws_row, dict) else None,
+        )
+        if profile_row:
+            kb_dict["_resolved_profile"] = dict(profile_row)
+        return dict(doc_row), kb_dict
 
     def _load_llm_provider_sync(
         self,
@@ -2010,12 +2045,17 @@ class IngestionWorker:
             if kb_row.get("embedding_connection_id")
             else None
         )
-        chunk_size = int(kb_row["chunk_size"])
-        chunk_overlap = int(kb_row["chunk_overlap"])
-        chunking_strategy = str(kb_row.get("chunking_strategy") or "recursive")
-        chunking_config = _resolve_chunking_config(kb_row.get("chunking_config"))
+        profile_row = kb_row.get("_resolved_profile")
+        (
+            chunking_strategy,
+            chunk_size,
+            chunk_overlap,
+            raw_chunking_cfg,
+            raw_processing_cfg,
+        ) = resolve_profile_ingestion_config(kb_row, profile_row)
+        chunking_config = _resolve_chunking_config(raw_chunking_cfg)
         effective_max_chunks, effective_max_ocr_pages = self._resolve_kb_guardrails(kb_row)
-        processing_config = _resolve_processing_config(kb_row)
+        processing_config = _resolve_processing_config({"processing_config": raw_processing_cfg})
 
         # Stage 1: Extracting
         await run_db(
@@ -2107,6 +2147,9 @@ class IngestionWorker:
         user_tags = {
             k: v for k, v in existing_doc_meta.items() if k not in _INTERNAL_DOC_META_KEYS
         }
+        if isinstance(profile_row, dict):
+            user_tags["profile_id"] = str(profile_row["id"])
+            user_tags["profile_slug"] = str(profile_row["slug"])
 
         processed_doc, quality_metrics, chunks, warnings = await self._preprocess_and_chunk_document(
             normalized=normalized,
@@ -2347,7 +2390,16 @@ class IngestionWorker:
                     kb = cur.fetchone()
                     cur.execute(
                         """
-                        SELECT id, filename, mime_type, storage_path,
+                        SELECT settings FROM public.workspaces
+                        WHERE id = %s::uuid
+                        LIMIT 1
+                        """,
+                        (workspace_id,),
+                    )
+                    ws_row = cur.fetchone()
+                    cur.execute(
+                        """
+                        SELECT id, profile_id, filename, mime_type, storage_path,
                                segments_storage_path, metadata
                         FROM public.kb_documents
                         WHERE kb_id = %s::uuid
@@ -2358,10 +2410,26 @@ class IngestionWorker:
                         (kb_id, workspace_id),
                     )
                     docs = [dict(r) for r in cur.fetchall()]
+                    cur.execute(
+                        """
+                        SELECT id, slug, name, is_enabled, chunking_strategy, chunk_size,
+                               chunk_overlap, chunking_config, processing_config
+                        FROM public.kb_profiles
+                        WHERE kb_id = %s::uuid
+                          AND workspace_id = %s::uuid
+                        """,
+                        (kb_id, workspace_id),
+                    )
+                    profiles_list = [dict(r) for r in cur.fetchall()]
                 conn.commit()
             if kb is None:
                 raise PermanentIngestionError(f"Knowledge base '{kb_id}' not found.")
-            return dict(kb), docs
+            resolved = resolve_effective_kb_row(
+                dict(kb),
+                ws_row.get("settings") if isinstance(ws_row, dict) else None,
+            )
+            resolved["_profiles_by_id"] = {str(p["id"]): p for p in profiles_list}
+            return resolved, docs
 
         def load_doc_extracted_text_sync(target_doc_id: str) -> str:
             with get_db_connection(self._pool) as conn:
@@ -2547,24 +2615,66 @@ class IngestionWorker:
             user_tags = {
                 k: v for k, v in existing_doc_meta.items() if k not in _INTERNAL_DOC_META_KEYS
             }
+            profiles_by_id = kb_row.get("_profiles_by_id") or {}
+            doc_profile = (
+                profiles_by_id.get(str(doc_row["profile_id"]))
+                if doc_row.get("profile_id")
+                else None
+            )
+            if isinstance(doc_profile, dict):
+                user_tags["profile_id"] = str(doc_profile["id"])
+                user_tags["profile_slug"] = str(doc_profile["slug"])
+                base_for_doc = {
+                    **kb_row,
+                    "chunking_strategy": new_strategy,
+                    "chunk_size": new_chunk_size,
+                    "chunk_overlap": new_chunk_overlap,
+                    "chunking_config": new_chunking_config.model_dump(),
+                    "processing_config": processing_config.model_dump(),
+                }
+                (
+                    doc_strategy,
+                    doc_chunk_size,
+                    doc_chunk_overlap,
+                    doc_chunking_raw,
+                    doc_proc_raw,
+                ) = resolve_profile_ingestion_config(base_for_doc, doc_profile)
+                doc_chunker = self._chunker_registry.get(doc_strategy)
+                doc_chunking_cfg = _resolve_chunking_config(doc_chunking_raw)
+                doc_proc_cfg = _resolve_processing_config({"processing_config": doc_proc_raw})
+                doc_prop_llm, doc_enrich_llm = await self._resolve_chunking_llm_providers(
+                    workspace_id=workspace_id,
+                    kb_row=kb_row,
+                    strategy=doc_strategy,
+                    chunking_config=doc_chunking_cfg,
+                )
+            else:
+                doc_strategy = new_strategy
+                doc_chunk_size = new_chunk_size
+                doc_chunk_overlap = new_chunk_overlap
+                doc_chunker = chunker
+                doc_chunking_cfg = new_chunking_config
+                doc_proc_cfg = processing_config
+                doc_prop_llm = prop_llm
+                doc_enrich_llm = enrich_llm
 
             processed_doc, quality_metrics, chunks, doc_warnings = (
                 await self._preprocess_and_chunk_document(
                     normalized=normalized,
-                    processing_config=processing_config,
-                    chunker=chunker,
-                    chunk_size=new_chunk_size,
-                    chunk_overlap=new_chunk_overlap,
+                    processing_config=doc_proc_cfg,
+                    chunker=doc_chunker,
+                    chunk_size=doc_chunk_size,
+                    chunk_overlap=doc_chunk_overlap,
                     index_version=target_version,
                     embedding_model_id=new_model_id,
                     embedding_dim=new_dim,
                     effective_max_chunks=effective_max_chunks,
                     user_tags=user_tags,
                     filename=filename,
-                    chunking_config=new_chunking_config,
+                    chunking_config=doc_chunking_cfg,
                     embed_ctx=embed_ctx,
-                    llm_provider=prop_llm,
-                    enrich_llm_provider=enrich_llm,
+                    llm_provider=doc_prop_llm,
+                    enrich_llm_provider=doc_enrich_llm,
                 )
             )
 
@@ -2572,7 +2682,7 @@ class IngestionWorker:
                 "embedding_model_id": new_model_id,
                 "embedding_dim": new_dim,
                 "index_version": target_version,
-                "chunking_strategy": new_strategy,
+                "chunking_strategy": doc_strategy,
             }
             if quality_metrics.doc_title:
                 meta_patch["doc_title"] = quality_metrics.doc_title

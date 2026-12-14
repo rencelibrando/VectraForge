@@ -119,7 +119,16 @@ function ModelsPageContent() {
   const searchParams = useSearchParams();
   const initialTab = searchParams.get("tab") === "catalog" ? "catalog" : "connections";
 
-  const { activeWorkspace, activeWorkspaceId, activeRole, canAdmin, canEdit } = useWorkspace();
+  const {
+    activeWorkspace,
+    activeWorkspaceId,
+    activeRole,
+    canAdmin,
+    canEdit,
+    refreshWorkspaces,
+    refreshKbs,
+    updateWorkspace,
+  } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<"connections" | "catalog">(initialTab);
   const [connections, setConnections] = useState<LLMConnection[]>([]);
@@ -145,6 +154,8 @@ function ModelsPageContent() {
   const [deleteTarget, setDeleteTarget] = useState<LLMConnection | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
+  const [settingDefaultEmbedKey, setSettingDefaultEmbedKey] = useState<string | null>(null);
 
   const handleTabChange = (val: string) => {
     const next = val === "catalog" ? "catalog" : "connections";
@@ -281,11 +292,62 @@ function ModelsPageContent() {
         workspaceId: activeWorkspaceId,
       });
       setDeleteTarget(null);
-      await loadData();
+      await Promise.all([
+        loadData(),
+        refreshWorkspaces(activeWorkspaceId),
+        refreshKbs(activeWorkspaceId),
+      ]);
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Failed to delete model connection.");
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleSetDefaultConnection = async (conn: LLMConnection) => {
+    if (!activeWorkspaceId || !canAdmin) return;
+    setSettingDefaultId(conn.id);
+    setConnectionsError(null);
+    try {
+      await apiFetch(`/api/llm-connections/${conn.id}`, {
+        method: "PATCH",
+        workspaceId: activeWorkspaceId,
+        json: { is_default: true },
+      });
+      await Promise.all([
+        loadData(),
+        refreshWorkspaces(activeWorkspaceId),
+        refreshKbs(activeWorkspaceId),
+      ]);
+    } catch (err) {
+      setConnectionsError(
+        err instanceof Error ? err.message : "Failed to set workspace default model."
+      );
+    } finally {
+      setSettingDefaultId(null);
+    }
+  };
+
+  const handleSetDefaultEmbeddingModel = async (model: EmbeddingModel) => {
+    if (!activeWorkspaceId || !canAdmin) return;
+    const key = model.connection_id ? `${model.id}::${model.connection_id}` : model.id;
+    setSettingDefaultEmbedKey(key);
+    setConnectionsError(null);
+    try {
+      const isCustomConn = Boolean(model.metadata?.is_workspace_connection && model.connection_id);
+      await updateWorkspace(activeWorkspaceId, {
+        settings: {
+          default_embedding_model_id: model.id,
+          default_embedding_connection_id: isCustomConn ? model.connection_id || null : null,
+        },
+      });
+      await Promise.all([loadData(), refreshKbs(activeWorkspaceId)]);
+    } catch (err) {
+      setConnectionsError(
+        err instanceof Error ? err.message : "Failed to set default embedding model."
+      );
+    } finally {
+      setSettingDefaultEmbedKey(null);
     }
   };
 
@@ -566,6 +628,22 @@ function ModelsPageContent() {
                               {canAdmin && (
                                 <td className="px-4 py-3 text-right align-middle whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1">
+                                    {!conn.is_default && (
+                                      <Button
+                                        size="xs"
+                                        variant="outline"
+                                        disabled={settingDefaultId === conn.id}
+                                        onClick={() => void handleSetDefaultConnection(conn)}
+                                        className="cursor-pointer"
+                                      >
+                                        {settingDefaultId === conn.id ? (
+                                          <Loader2 className="animate-spin" aria-hidden="true" />
+                                        ) : (
+                                          <Star aria-hidden="true" />
+                                        )}
+                                        Set Default
+                                      </Button>
+                                    )}
                                     <Button
                                       size="xs"
                                       variant="outline"
@@ -622,7 +700,10 @@ function ModelsPageContent() {
             runtime={catalogRuntime}
             loading={loadingCatalog}
             canEdit={canEdit}
+            canAdmin={canAdmin}
             isPlatformOwner={isPlatformOwner}
+            settingDefaultKey={settingDefaultEmbedKey}
+            onSetDefaultModel={handleSetDefaultEmbeddingModel}
             onModelDownloaded={loadData}
           />
         </TabsContent>
@@ -634,7 +715,13 @@ function ModelsPageContent() {
           onOpenChange={setModalOpen}
           workspaceId={activeWorkspaceId}
           editingConnection={editingConn}
-          onSaved={loadData}
+          onSaved={async () => {
+            await Promise.all([
+              loadData(),
+              refreshWorkspaces(activeWorkspaceId),
+              refreshKbs(activeWorkspaceId),
+            ]);
+          }}
         />
       )}
 

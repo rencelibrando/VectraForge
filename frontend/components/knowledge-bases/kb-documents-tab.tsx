@@ -27,11 +27,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { SelectField } from "@/components/ui/select";
 import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { formatQualityMetricBadges } from "@/lib/processing-config";
 import type { UploadProgressState } from "@/lib/upload-batch";
-import type { BulkDocumentActionType, FreshnessStatus, KBDocument } from "@/types/rag-contracts";
+import type {
+  BulkDocumentActionType,
+  FreshnessStatus,
+  KBDocument,
+  KbContentProfile,
+} from "@/types/rag-contracts";
 
 const INTERNAL_DOC_META_KEYS = new Set([
   "warnings",
@@ -53,6 +59,8 @@ const INTERNAL_DOC_META_KEYS = new Set([
   "quality_metrics",
   "segments_storage_path",
   "allowed_groups",
+  "profile_id",
+  "profile_slug",
 ]);
 
 const FRESHNESS_FILTER_PILLS: Array<{ value: "all" | FreshnessStatus; label: string }> = [
@@ -161,6 +169,9 @@ interface KbDocumentsTabProps {
   onDragActiveChange: (active: boolean) => void;
   replaceDuplicates: boolean;
   onReplaceDuplicatesChange: (val: boolean) => void;
+  profiles?: KbContentProfile[];
+  uploadProfileRef?: string;
+  onUploadProfileRefChange?: (val: string) => void;
   metadataTags: Array<{ key: string; value: string }>;
   onMetadataTagsChange: React.Dispatch<
     React.SetStateAction<Array<{ key: string; value: string }>>
@@ -202,6 +213,9 @@ export function KbDocumentsTab({
   onDragActiveChange,
   replaceDuplicates,
   onReplaceDuplicatesChange,
+  profiles = [],
+  uploadProfileRef = "",
+  onUploadProfileRefChange,
   metadataTags,
   onMetadataTagsChange,
   expandedWarningDocId,
@@ -369,14 +383,37 @@ export function KbDocumentsTab({
               ))}
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
-              <Switch
-                checked={replaceDuplicates}
-                onCheckedChange={onReplaceDuplicatesChange}
-                size="sm"
-              />
-              <span>Replace SHA-256 duplicates</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              {profiles.length > 0 && onUploadProfileRefChange && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Content Profile:</span>
+                  <SelectField
+                    size="sm"
+                    aria-label="Upload content profile"
+                    value={uploadProfileRef}
+                    onValueChange={onUploadProfileRefChange}
+                    options={[
+                      { value: "", label: "Auto-match metadata / KB Default" },
+                      ...profiles
+                        .filter((p) => p.is_enabled)
+                        .map((p) => ({
+                          value: p.slug,
+                          label: p.is_default ? `${p.name} (Default)` : p.name,
+                        })),
+                    ]}
+                  />
+                </div>
+              )}
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
+                <Switch
+                  checked={replaceDuplicates}
+                  onCheckedChange={onReplaceDuplicatesChange}
+                  size="sm"
+                />
+                <span>Replace SHA-256 duplicates</span>
+              </label>
+            </div>
           </div>
         </div>
       )}
@@ -509,6 +546,11 @@ export function KbDocumentsTab({
                       </span>
                       <DocumentStatusBadge status={doc.status} progress={doc.progress} />
                       <FreshnessBadge doc={doc} />
+                      {doc.profile_slug && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          profile: {doc.profile_slug}
+                        </Badge>
+                      )}
                       {warnings.length > 0 && (
                         <button
                           type="button"

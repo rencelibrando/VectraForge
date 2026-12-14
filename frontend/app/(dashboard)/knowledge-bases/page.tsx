@@ -127,18 +127,25 @@ export default function KnowledgeBasesPage() {
         const list = Array.isArray(res?.models) ? res.models : [];
         setEmbeddingModels(list);
 
+        const defaultConnId =
+          typeof activeWorkspace?.settings?.default_embedding_connection_id === "string" &&
+          activeWorkspace.settings.default_embedding_connection_id
+            ? activeWorkspace.settings.default_embedding_connection_id
+            : null;
         const targetModelId =
           preferred?.modelId ||
           (typeof activeWorkspace?.settings?.default_embedding_model_id === "string" &&
           activeWorkspace.settings.default_embedding_model_id
             ? activeWorkspace.settings.default_embedding_model_id
-            : "intfloat/multilingual-e5-base");
-        const targetConnId = preferred?.connectionId || null;
+            : list.find((m) => m.is_default)?.id || "intfloat/multilingual-e5-base");
+        const targetConnId = preferred?.connectionId ?? defaultConnId;
 
         const matched =
           (targetConnId
-            ? list.find((m) => m.id === targetModelId && m.connection_id === targetConnId)
+            ? list.find((m) => m.id === targetModelId && m.connection_id === targetConnId) ||
+              list.find((m) => m.connection_id === targetConnId)
             : null) ||
+          list.find((m) => m.is_default && m.id === targetModelId) ||
           list.find((m) => m.id === targetModelId && !m.metadata?.is_workspace_connection) ||
           list.find((m) => m.id === targetModelId) ||
           list[0];

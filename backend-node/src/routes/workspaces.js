@@ -12,6 +12,12 @@ import { dbPool } from '../services/db.js';
 import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import { PresenceService } from '../services/presence.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
+import { validateSystemPrompt } from '../services/kbConfigValidators.js';
+import {
+  syncConnectionDefaultFlagFromWorkspace,
+  syncWorkspaceDefaultsToKbs,
+  validateWorkspaceRagDefaultsPatch,
+} from '../services/workspaceConfigService.js';
 import { purgeWorkspaceStorageBlobs } from '../services/workspaceCleanup.js';
 import { cancelIngestionJobs } from '../utils/ragClient.js';
 
@@ -86,7 +92,7 @@ async function sanitizeWorkspaceSettingsPatch(rawSettings, workspaceId) {
       throw err;
     }
     patch.default_system_prompt =
-      typeof val === 'string' && val.trim() ? val.trim().slice(0, 8000) : null;
+      typeof val === 'string' && val.trim() ? validateSystemPrompt(val) : null;
   }
 
   if ('default_guardrail_preset' in rawSettings) {
@@ -110,9 +116,15 @@ async function sanitizeWorkspaceSettingsPatch(rawSettings, workspaceId) {
     const val = rawSettings.default_embedding_model_id;
     if (val === null || val === '') {
       patch.default_embedding_model_id = null;
+      if (!('default_embedding_connection_id' in rawSettings)) {
+        patch.default_embedding_connection_id = null;
+      }
     } else if (typeof val === 'string') {
       const { rows } = await dbPool.query(
-        `SELECT id FROM public.embedding_models WHERE id = $1 AND is_enabled = TRUE LIMIT 1`,
+        `SELECT id, deployment_type
+           FROM public.embedding_models
+          WHERE id = $1 AND is_enabled = TRUE
+          LIMIT 1`,
         [val.trim()]
       );
       if (rows.length === 0) {
@@ -122,8 +134,42 @@ async function sanitizeWorkspaceSettingsPatch(rawSettings, workspaceId) {
         throw err;
       }
       patch.default_embedding_model_id = rows[0].id;
+      if (rows[0].deployment_type !== 'custom_api' && !('default_embedding_connection_id' in rawSettings)) {
+        patch.default_embedding_connection_id = null;
+      }
     } else {
       const err = new Error('default_embedding_model_id must be a string or null.');
+      err.status = 400;
+      err.code = 'INVALID_SETTINGS';
+      throw err;
+    }
+  }
+
+  if ('default_embedding_connection_id' in rawSettings) {
+    const val = rawSettings.default_embedding_connection_id;
+    if (val === null || val === '') {
+      patch.default_embedding_connection_id = null;
+    } else if (isValidUuid(val)) {
+      if (workspaceId) {
+        const { rows } = await dbPool.query(
+          `SELECT id
+             FROM public.llm_connections
+            WHERE id = $1::uuid AND workspace_id = $2::uuid AND purpose = 'embedding'
+            LIMIT 1`,
+          [val.trim(), workspaceId]
+        );
+        if (rows.length === 0) {
+          const err = new Error(
+            'default_embedding_connection_id does not belong to this workspace.'
+          );
+          err.status = 400;
+          err.code = 'INVALID_LLM_CONNECTION';
+          throw err;
+        }
+      }
+      patch.default_embedding_connection_id = val.trim();
+    } else {
+      const err = new Error('default_embedding_connection_id must be a valid UUID or null.');
       err.status = 400;
       err.code = 'INVALID_SETTINGS';
       throw err;
@@ -139,7 +185,7 @@ async function sanitizeWorkspaceSettingsPatch(rawSettings, workspaceId) {
         const { rows } = await dbPool.query(
           `SELECT id
              FROM public.llm_connections
-            WHERE id = $1::uuid AND workspace_id = $2::uuid
+            WHERE id = $1::uuid AND workspace_id = $2::uuid AND purpose = 'chat'
             LIMIT 1`,
           [val.trim(), workspaceId]
         );
@@ -158,6 +204,84 @@ async function sanitizeWorkspaceSettingsPatch(rawSettings, workspaceId) {
       err.status = 400;
       err.code = 'INVALID_SETTINGS';
       throw err;
+    }
+  }
+
+  const hasRagDefaults = 'rag_defaults' in rawSettings;
+  const syncLegacyLlm = 'default_llm_connection_id' in patch;
+  const syncLegacyPrompt = 'default_system_prompt' in patch;
+
+  if (hasRagDefaults || syncLegacyLlm || syncLegacyPrompt) {
+    let currentDefaults = {};
+    if (workspaceId) {
+      const { rows } = await dbPool.query(
+        'SELECT settings FROM public.workspaces WHERE id = $1::uuid LIMIT 1',
+        [workspaceId]
+      );
+      currentDefaults =
+        rows[0]?.settings?.rag_defaults && typeof rows[0].settings.rag_defaults === 'object'
+          ? { ...rows[0].settings.rag_defaults }
+          : {};
+    }
+
+    const mergedDefaults = hasRagDefaults
+      ? await validateWorkspaceRagDefaultsPatch(
+          currentDefaults,
+          rawSettings.rag_defaults,
+          workspaceId
+        )
+      : currentDefaults;
+
+    const rawRag = hasRagDefaults && rawSettings.rag_defaults && typeof rawSettings.rag_defaults === 'object'
+      ? rawSettings.rag_defaults
+      : {};
+
+    if (
+      syncLegacyLlm &&
+      !(rawRag.llm && typeof rawRag.llm === 'object' && 'default_llm_connection_id' in rawRag.llm)
+    ) {
+      mergedDefaults.llm = {
+        ...(mergedDefaults.llm || {}),
+        default_llm_connection_id: patch.default_llm_connection_id,
+      };
+    }
+
+    if (
+      syncLegacyPrompt &&
+      !(rawRag.prompt && typeof rawRag.prompt === 'object' && 'system_prompt' in rawRag.prompt)
+    ) {
+      const nextPrompt = { ...(mergedDefaults.prompt || {}) };
+      if (patch.default_system_prompt) {
+        nextPrompt.system_prompt = patch.default_system_prompt;
+      } else {
+        delete nextPrompt.system_prompt;
+      }
+      mergedDefaults.prompt = nextPrompt;
+    }
+
+    patch.rag_defaults = mergedDefaults;
+
+    // Keep legacy flat workspace defaults synchronized when updated via rag_defaults
+    if (
+      rawRag.llm &&
+      typeof rawRag.llm === 'object' &&
+      'default_llm_connection_id' in rawRag.llm
+    ) {
+      patch.default_llm_connection_id = mergedDefaults.llm?.default_llm_connection_id ?? null;
+    }
+    if (
+      rawRag.prompt &&
+      typeof rawRag.prompt === 'object' &&
+      'system_prompt' in rawRag.prompt
+    ) {
+      patch.default_system_prompt = mergedDefaults.prompt?.system_prompt ?? null;
+    }
+    if (
+      mergedDefaults.prompt?.prompt_config &&
+      typeof mergedDefaults.prompt.prompt_config.company_name === 'string' &&
+      mergedDefaults.prompt.prompt_config.company_name
+    ) {
+      patch.company_name = mergedDefaults.prompt.prompt_config.company_name;
     }
   }
 
@@ -414,8 +538,9 @@ router.patch(
         values.push(slug);
       }
 
+      let settingsPatch = null;
       if (req.body?.settings !== undefined) {
-        const settingsPatch = await sanitizeWorkspaceSettingsPatch(
+        settingsPatch = await sanitizeWorkspaceSettingsPatch(
           req.body.settings,
           req.workspaceId
         );
@@ -432,8 +557,10 @@ router.patch(
 
       values.push(req.workspaceId);
 
+      const client = await dbPool.connect();
       try {
-        const { rows } = await dbPool.query(
+        await client.query('BEGIN');
+        const { rows } = await client.query(
           `UPDATE public.workspaces
               SET ${updates.join(', ')}
             WHERE id = $${paramIdx}::uuid
@@ -442,11 +569,29 @@ router.patch(
         );
 
         if (rows.length === 0) {
+          await client.query('ROLLBACK').catch(() => {});
           return res.status(404).json({
             error: 'Workspace not found.',
             code: 'WORKSPACE_NOT_FOUND',
           });
         }
+
+        if (settingsPatch && 'default_llm_connection_id' in settingsPatch) {
+          await syncConnectionDefaultFlagFromWorkspace(client, {
+            workspaceId: req.workspaceId,
+            purpose: 'chat',
+            connectionId: settingsPatch.default_llm_connection_id || null,
+          });
+        }
+        if (settingsPatch && 'default_embedding_connection_id' in settingsPatch) {
+          await syncConnectionDefaultFlagFromWorkspace(client, {
+            workspaceId: req.workspaceId,
+            purpose: 'embedding',
+            connectionId: settingsPatch.default_embedding_connection_id || null,
+          });
+        }
+
+        await client.query('COMMIT');
 
         const counts = await dbPool.query(
           `SELECT
@@ -476,6 +621,7 @@ router.patch(
           },
         });
       } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
         if (err?.code === '23505') {
           return res.status(409).json({
             error: 'A workspace with that slug already exists.',
@@ -483,6 +629,8 @@ router.patch(
           });
         }
         throw err;
+      } finally {
+        client.release();
       }
     } catch (err) {
       return next(err);
@@ -944,6 +1092,29 @@ router.get(
     try {
       const data = await PresenceService.getWorkspaceOnlineMembers(req.workspaceId, req.user.id);
       return res.json(data);
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+// POST /api/workspaces/:id/rag-defaults/sync: Apply or link workspace RAG defaults across KBs
+router.post(
+  '/:id/rag-defaults/sync',
+  requireAuth,
+  requireWorkspaceRole(['owner', 'admin'], { paramName: 'id', allowHeader: false }),
+  async (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const out = await syncWorkspaceDefaultsToKbs({
+        workspaceId: req.workspaceId,
+        userId: req.user?.id || null,
+        sections: body.sections,
+        kbIds: body.kb_ids,
+        mode: body.mode,
+        actor: extractAuditActor(req),
+      });
+      return res.json(out);
     } catch (err) {
       return next(err);
     }

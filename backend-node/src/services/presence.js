@@ -7,6 +7,11 @@ const MAX_HEARTBEAT_ENTRIES = 5000;
 const HEARTBEAT_TTL_MS = 90_000;
 const DB_PRESENCE_THROTTLE_MS = 25_000;
 const lastDbPresenceWrite = new Map();
+const externalUserHeartbeats = new Map();
+const lastExternalDbWrite = new Map();
+const EXTERNAL_LIVE_TTL_MS = 300_000;
+const EXTERNAL_RECENT_TTL_MS = 900_000;
+const EXTERNAL_DB_THROTTLE_MS = 15_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Short cache for background database sessions to prevent thousands of simultaneous JOINs under stress load
@@ -142,6 +147,101 @@ export class PresenceService {
           )
           .catch(() => {});
       }
+    }
+  }
+
+  /**
+   * Track an external /v1 API end-user's name, email, and latest activity for a workspace.
+   */
+  static touchExternalUser({
+    workspaceId,
+    apiKeyId = null,
+    endUserId = null,
+    fullName = null,
+    email = null,
+    activity = 'API Request',
+    kbId = null,
+  }) {
+    if (!workspaceId || !UUID_RE.test(String(workspaceId))) return;
+
+    const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 254) : '';
+    const cleanName = typeof fullName === 'string' ? fullName.trim().slice(0, 120) : '';
+    const rawEndUserId = typeof endUserId === 'string' ? endUserId.trim().slice(0, 128) : '';
+    const resolvedExtId =
+      rawEndUserId && rawEndUserId !== 'anon'
+        ? rawEndUserId
+        : cleanEmail
+          ? `email:${cleanEmail.toLowerCase()}`.slice(0, 128)
+          : '';
+    if (!resolvedExtId) return;
+
+    const safeActivity = sanitizeCurrentView(activity || 'API Request');
+    const safeKbId = kbId && UUID_RE.test(String(kbId)) ? String(kbId) : null;
+    const safeApiKeyId = apiKeyId && UUID_RE.test(String(apiKeyId)) ? String(apiKeyId) : null;
+    const mapKey = `${workspaceId}:${resolvedExtId}`;
+    const prev = externalUserHeartbeats.get(mapKey) || null;
+    const now = Date.now();
+
+    if (externalUserHeartbeats.has(mapKey)) {
+      externalUserHeartbeats.delete(mapKey);
+    } else if (externalUserHeartbeats.size >= MAX_HEARTBEAT_ENTRIES) {
+      for (const [key, rec] of externalUserHeartbeats.entries()) {
+        if (now - rec.lastActive > EXTERNAL_RECENT_TTL_MS) {
+          externalUserHeartbeats.delete(key);
+        }
+      }
+      while (externalUserHeartbeats.size >= MAX_HEARTBEAT_ENTRIES) {
+        const oldestKey = externalUserHeartbeats.keys().next().value;
+        if (oldestKey === undefined) break;
+        externalUserHeartbeats.delete(oldestKey);
+      }
+    }
+
+    const effectiveName = cleanName || prev?.fullName || (cleanEmail ? cleanEmail.split('@')[0] : null);
+    const effectiveEmail = cleanEmail || prev?.email || null;
+
+    externalUserHeartbeats.set(mapKey, {
+      workspaceId,
+      externalUserId: resolvedExtId,
+      fullName: effectiveName,
+      email: effectiveEmail,
+      apiKeyId: safeApiKeyId || prev?.apiKeyId || null,
+      lastActivity: safeActivity,
+      kbId: safeKbId || prev?.kbId || null,
+      lastActive: now,
+    });
+
+    const lastWritten = lastExternalDbWrite.get(mapKey) || 0;
+    const changed = !prev || prev.lastActivity !== safeActivity || prev.kbId !== safeKbId;
+    if (changed || now - lastWritten >= EXTERNAL_DB_THROTTLE_MS) {
+      if (lastExternalDbWrite.size > MAX_HEARTBEAT_ENTRIES) {
+        lastExternalDbWrite.clear();
+      }
+      lastExternalDbWrite.set(mapKey, now);
+      dbPool
+        .query(
+          `INSERT INTO public.external_user_presence (
+             workspace_id, external_user_id, full_name, email, api_key_id, last_activity, last_kb_id, last_active_at
+           )
+           VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7::uuid, NOW())
+           ON CONFLICT (workspace_id, external_user_id) DO UPDATE SET
+             full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), public.external_user_presence.full_name),
+             email = COALESCE(NULLIF(EXCLUDED.email, ''), public.external_user_presence.email),
+             api_key_id = COALESCE(EXCLUDED.api_key_id, public.external_user_presence.api_key_id),
+             last_activity = EXCLUDED.last_activity,
+             last_kb_id = COALESCE(EXCLUDED.last_kb_id, public.external_user_presence.last_kb_id),
+             last_active_at = NOW()`,
+          [
+            workspaceId,
+            resolvedExtId,
+            effectiveName,
+            effectiveEmail,
+            safeApiKeyId,
+            safeActivity,
+            safeKbId,
+          ]
+        )
+        .catch(() => {});
     }
   }
 

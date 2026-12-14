@@ -15,6 +15,10 @@ import {
   normalizeChunkingConfig,
 } from "@/lib/chunking-config";
 import {
+  MAX_SYSTEM_PROMPT_CHARS,
+  MIN_SYSTEM_PROMPT_CHARS,
+} from "@/lib/kb-prompt-templates";
+import {
   DEFAULT_PROCESSING_CONFIG,
   normalizeProcessingConfig,
 } from "@/lib/processing-config";
@@ -42,6 +46,8 @@ import type {
   ChunkSizeWarning,
   ChunkingStrategy,
   CompanionGraphConfig,
+  ConfigInheritanceMode,
+  ConfigInheritanceSection,
   DocumentChunk,
   DocumentMetadataPatch,
   EmbeddingModel,
@@ -50,6 +56,8 @@ import type {
   GuardrailConfig,
   KBDocument,
   KbChunkingConfig,
+  KbConfigInheritance,
+  KbContentProfile,
   KbProcessingConfig,
   KnowledgeBase,
   LexicalQueryMode,
@@ -106,6 +114,7 @@ const DEFAULT_GUARDRAIL_CONFIG_STATE: GuardrailConfig = {
 const IN_PROGRESS_STATUSES = new Set(["queued", "extracting", "chunking", "embedding"]);
 const VALID_STUDIO_TABS = new Set([
   "documents",
+  "profiles",
   "chunks",
   "prompt",
   "guardrails",
@@ -113,6 +122,15 @@ const VALID_STUDIO_TABS = new Set([
   "indexing",
   "eval",
 ]);
+
+const DEFAULT_CONFIG_INHERITANCE: KbConfigInheritance = {
+  llm: "override",
+  prompt: "override",
+  retrieval: "override",
+  generation: "override",
+  guardrails: "override",
+  processing: "override",
+};
 
 /**
  * State container and data orchestrator for Knowledge Base Studio.
@@ -165,6 +183,9 @@ export function useKbStudio(kbId: string) {
   } | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [replaceDuplicates, setReplaceDuplicates] = useState(false);
+  const [uploadProfileRef, setUploadProfileRef] = useState<string>("");
+  const [profiles, setProfiles] = useState<KbContentProfile[]>([]);
+  const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [metadataTags, setMetadataTags] = useState<Array<{ key: string; value: string }>>([]);
   const [expandedWarningDocId, setExpandedWarningDocId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<KBDocument | null>(null);
@@ -239,6 +260,9 @@ export function useKbStudio(kbId: string) {
   );
   const [processingConfig, setProcessingConfig] = useState<KbProcessingConfig>(
     DEFAULT_PROCESSING_CONFIG
+  );
+  const [configInheritance, setConfigInheritance] = useState<KbConfigInheritance>(
+    DEFAULT_CONFIG_INHERITANCE
   );
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsFeedback, setSettingsFeedback] = useState<{
@@ -317,6 +341,10 @@ export function useKbStudio(kbId: string) {
     setChunkingConfig(normalizeChunkingConfig(loaded.chunking_config));
     setSystemPrompt(loaded.system_prompt || "");
     setProcessingConfig(normalizeProcessingConfig(loaded.processing_config));
+    setConfigInheritance({
+      ...DEFAULT_CONFIG_INHERITANCE,
+      ...(loaded.config_inheritance || {}),
+    });
     setPromptConfig({
       ...DEFAULT_PROMPT_CONFIG_STATE,
       ...(loaded.prompt_config || {}),
@@ -402,6 +430,22 @@ export function useKbStudio(kbId: string) {
     [activeWorkspaceId, kbId]
   );
 
+  const loadProfiles = useCallback(async () => {
+    if (!activeWorkspaceId || !kbId) return;
+    setLoadingProfiles(true);
+    try {
+      const res = await apiFetch<{ profiles: KbContentProfile[] }>(
+        `/api/kbs/${encodeURIComponent(kbId)}/profiles`,
+        { workspaceId: activeWorkspaceId }
+      );
+      setProfiles(Array.isArray(res?.profiles) ? res.profiles : []);
+    } catch {
+      setProfiles([]);
+    } finally {
+      setLoadingProfiles(false);
+    }
+  }, [activeWorkspaceId, kbId]);
+
   const loadedWorkspaceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -413,7 +457,7 @@ export function useKbStudio(kbId: string) {
     let cancelled = false;
     const init = async () => {
       try {
-        const [kbRes, docRes, llmRes] = await Promise.all([
+        const [kbRes, docRes, llmRes, profRes] = await Promise.all([
           apiFetch<{
             knowledge_base: KnowledgeBase;
             warnings: ChunkSizeWarning[];
@@ -426,6 +470,10 @@ export function useKbStudio(kbId: string) {
           apiFetch<{ connections: LLMConnection[] }>("/api/llm-connections?purpose=chat", {
             workspaceId: activeWorkspaceId,
           }).catch(() => ({ connections: [] })),
+          apiFetch<{ profiles: KbContentProfile[] }>(
+            `/api/kbs/${encodeURIComponent(kbId)}/profiles`,
+            { workspaceId: activeWorkspaceId }
+          ).catch(() => ({ profiles: [] })),
         ]);
         if (cancelled) return;
         loadedWorkspaceIdRef.current = kbRes.knowledge_base.workspace_id || activeWorkspaceId;
@@ -437,6 +485,7 @@ export function useKbStudio(kbId: string) {
         setKbError(null);
         hydrateFormsFromKb(kbRes.knowledge_base);
         setChatConnections(Array.isArray(llmRes?.connections) ? llmRes.connections : []);
+        setProfiles(Array.isArray(profRes?.profiles) ? profRes.profiles : []);
 
         const list = Array.isArray(docRes?.documents) ? docRes.documents : [];
         setDocuments(list);
@@ -657,6 +706,9 @@ export function useKbStudio(kbId: string) {
         if (serializedMetadata) {
           form.append("metadata", serializedMetadata);
         }
+        if (uploadProfileRef) {
+          form.append("profile", uploadProfileRef);
+        }
 
         try {
           const res = await apiFetch<{
@@ -863,32 +915,56 @@ export function useKbStudio(kbId: string) {
     }
   };
 
-  const handleSaveSettings = async (): Promise<boolean> => {
+  const saveKbPatch = async (
+    payload: Record<string, unknown>,
+    successMessage: string
+  ): Promise<boolean> => {
     if (!activeWorkspaceId || !kb || !canEdit) return false;
     setSavingSettings(true);
     setSettingsFeedback(null);
     try {
-      const resolvedFilter = resolveMetadataFilterForSave(
-        defaultFilterMode,
-        defaultFilterPairs,
-        defaultFilterJson
-      );
-      const resolvedCompanionEdges = companionGraphConfig.enabled
-        ? parseCompanionEdgesForSave(companionEdgesJson)
-        : companionGraphConfig.edges;
+      const res = await apiFetch<{
+        knowledge_base: KnowledgeBase;
+        warnings: ChunkSizeWarning[];
+      }>(`/api/kbs/${encodeURIComponent(kbId)}`, {
+        method: "PATCH",
+        workspaceId: activeWorkspaceId,
+        json: payload,
+      });
+      setKb(res.knowledge_base);
+      setKbWarnings(res.warnings || []);
+      hydrateFormsFromKb(res.knowledge_base);
+      setSettingsFeedback({ type: "success", message: successMessage });
+      await refreshKbs();
+      return true;
+    } catch (err) {
+      setSettingsFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to save settings.",
+      });
+      return false;
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
-      const payload: Record<string, unknown> = {
+  const handleSaveRetrievalAndLlm = async (): Promise<boolean> => {
+    if (!kb) return false;
+    const resolvedFilter = resolveMetadataFilterForSave(
+      defaultFilterMode,
+      defaultFilterPairs,
+      defaultFilterJson
+    );
+    const resolvedCompanionEdges = companionGraphConfig.enabled
+      ? parseCompanionEdgesForSave(companionEdgesJson)
+      : companionGraphConfig.edges;
+
+    return saveKbPatch(
+      {
         name: editName.trim(),
         description: editDesc.trim(),
         default_llm_connection_id: defaultLlmId || null,
         fallback_llm_connection_id: fallbackLlmId || null,
-        system_prompt: systemPrompt.trim(),
-        prompt_config: {
-          ...promptConfig,
-          assistant_name: promptConfig.assistant_name.trim() || "Knowledge Assistant",
-          company_name: promptConfig.company_name.trim(),
-          disclaimer_text: promptConfig.disclaimer_text.trim(),
-        },
         retrieval_config: {
           top_k: topK,
           vector_weight: vectorWeight,
@@ -896,7 +972,6 @@ export function useKbStudio(kbId: string) {
           rrf_k: rrfK,
           min_similarity: minSimilarity,
           reranker,
-          nli_grounding_enabled: nliEnabled,
           query_rewrite: queryRewriteConfig,
           semantic_cache: semanticCacheConfig,
           neighbor_window: neighborWindow,
@@ -918,6 +993,41 @@ export function useKbStudio(kbId: string) {
           memory_enabled: memoryEnabled,
           memory_max_turns: memoryMaxTurns,
         },
+      },
+      "Retrieval & LLM configuration saved."
+    );
+  };
+
+  const handleSavePromptAndPersona = async (): Promise<boolean> => {
+    const trimmedPrompt = systemPrompt.trim();
+    if (
+      trimmedPrompt.length < MIN_SYSTEM_PROMPT_CHARS ||
+      trimmedPrompt.length > MAX_SYSTEM_PROMPT_CHARS
+    ) {
+      setSettingsFeedback({
+        type: "error",
+        message: `System prompt must be between ${MIN_SYSTEM_PROMPT_CHARS} and ${MAX_SYSTEM_PROMPT_CHARS.toLocaleString()} characters.`,
+      });
+      return false;
+    }
+    return saveKbPatch(
+      {
+        system_prompt: trimmedPrompt,
+        prompt_config: {
+          ...promptConfig,
+          assistant_name: promptConfig.assistant_name.trim() || "Knowledge Assistant",
+          company_name: promptConfig.company_name.trim(),
+          disclaimer_text: promptConfig.disclaimer_text.trim(),
+        },
+      },
+      "Prompt & Persona settings saved."
+    );
+  };
+
+  const handleSaveGuardrails = async (): Promise<boolean> =>
+    saveKbPatch(
+      {
+        retrieval_config: { nli_grounding_enabled: nliEnabled },
         guardrail_config: {
           ...guardrailConfig,
           fallback_message:
@@ -927,47 +1037,77 @@ export function useKbStudio(kbId: string) {
             guardrailConfig.blocked_topic_response.trim() ||
             DEFAULT_GUARDRAIL_CONFIG_STATE.blocked_topic_response,
         },
-        processing_config: processingConfig,
-      };
+      },
+      "Guardrails & Safety settings saved."
+    );
 
-      if (kb.status !== "reindexing") {
-        payload.chunking_strategy = chunkStrategy;
-        payload.chunk_size = chunkSize;
-        payload.chunk_overlap = chunkOverlap;
-        payload.chunking_config = chunkingConfig;
-      }
+  const handleSaveChunking = async (): Promise<boolean> => {
+    if (!kb || kb.status === "reindexing") return false;
+    return saveKbPatch(
+      {
+        chunking_strategy: chunkStrategy,
+        chunk_size: chunkSize,
+        chunk_overlap: chunkOverlap,
+        chunking_config: chunkingConfig,
+      },
+      "Chunking settings saved."
+    );
+  };
 
-      const res = await apiFetch<{
-        knowledge_base: KnowledgeBase;
-        warnings: ChunkSizeWarning[];
-      }>(`/api/kbs/${encodeURIComponent(kbId)}`, {
+  const handleToggleSectionInheritance = async (
+    section: ConfigInheritanceSection,
+    nextMode: ConfigInheritanceMode
+  ): Promise<boolean> =>
+    saveKbPatch(
+      { config_inheritance: { [section]: nextMode } },
+      `${section} set to ${nextMode === "inherit" ? "inherit workspace defaults" : "custom KB override"}.`
+    );
+
+  const handleCreateProfile = async (payload: Record<string, unknown>): Promise<boolean> => {
+    if (!activeWorkspaceId || !kbId || !canEdit) return false;
+    await apiFetch(`/api/kbs/${encodeURIComponent(kbId)}/profiles`, {
+      method: "POST",
+      workspaceId: activeWorkspaceId,
+      json: payload,
+    });
+    await Promise.all([loadProfiles(), loadKb(true)]);
+    return true;
+  };
+
+  const handleUpdateProfile = async (
+    profileId: string,
+    payload: Record<string, unknown>
+  ): Promise<boolean> => {
+    if (!activeWorkspaceId || !kbId || !canEdit) return false;
+    await apiFetch(
+      `/api/kbs/${encodeURIComponent(kbId)}/profiles/${encodeURIComponent(profileId)}`,
+      {
         method: "PATCH",
         workspaceId: activeWorkspaceId,
         json: payload,
-      });
-
-      setKb(res.knowledge_base);
-      setKbWarnings(res.warnings || []);
-      hydrateFormsFromKb(res.knowledge_base);
-      setSettingsFeedback({
-        type: "success",
-        message: "Knowledge Base configuration saved.",
-      });
-      await refreshKbs();
-      return true;
-    } catch (err) {
-      setSettingsFeedback({
-        type: "error",
-        message: err instanceof Error ? err.message : "Failed to save settings.",
-      });
-      return false;
-    } finally {
-      setSavingSettings(false);
-    }
+      }
+    );
+    await Promise.all([loadProfiles(), loadKb(true)]);
+    return true;
   };
 
+  const handleDeleteProfile = async (profileId: string): Promise<boolean> => {
+    if (!activeWorkspaceId || !kbId || !canEdit) return false;
+    await apiFetch(
+      `/api/kbs/${encodeURIComponent(kbId)}/profiles/${encodeURIComponent(profileId)}`,
+      {
+        method: "DELETE",
+        workspaceId: activeWorkspaceId,
+      }
+    );
+    await Promise.all([loadProfiles(), loadDocuments(true), loadKb(true)]);
+    return true;
+  };
+
+  const handleSaveSettings = handleSaveRetrievalAndLlm;
+
   const handleSaveAndTestInPlayground = async () => {
-    const saved = await handleSaveSettings();
+    const saved = await handleSavePromptAndPersona();
     if (saved && kb) {
       router.push(`/playground?kb=${encodeURIComponent(kb.id)}`);
     }
@@ -1276,6 +1416,14 @@ export function useKbStudio(kbId: string) {
     setIsDragActive,
     replaceDuplicates,
     setReplaceDuplicates,
+    uploadProfileRef,
+    setUploadProfileRef,
+    profiles,
+    loadingProfiles,
+    loadProfiles,
+    handleCreateProfile,
+    handleUpdateProfile,
+    handleDeleteProfile,
     metadataTags,
     setMetadataTags,
     expandedWarningDocId,
@@ -1383,6 +1531,8 @@ export function useKbStudio(kbId: string) {
     setGuardrailConfig,
     processingConfig,
     setProcessingConfig,
+    configInheritance,
+    handleToggleSectionInheritance,
     savingSettings,
     settingsFeedback,
     savingProcessing,
@@ -1423,6 +1573,10 @@ export function useKbStudio(kbId: string) {
     handlePatchChunk,
     handleRunTestRetrieval,
     handleSaveSettings,
+    handleSaveRetrievalAndLlm,
+    handleSavePromptAndPersona,
+    handleSaveGuardrails,
+    handleSaveChunking,
     handleSaveAndTestInPlayground,
     handleSaveProcessingConfig,
     handleTriggerReindex,

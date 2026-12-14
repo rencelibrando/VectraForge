@@ -27,6 +27,8 @@ import {
 import { KbDocumentsTab } from "@/components/knowledge-bases/kb-documents-tab";
 import { DocumentMetadataDialog } from "@/components/knowledge-bases/document-metadata-dialog";
 import { KbChunkInspectorTab } from "@/components/knowledge-bases/kb-chunk-inspector-tab";
+import { KbInheritanceBar } from "@/components/knowledge-bases/kb-inheritance-bar";
+import { KbProfilesTab } from "@/components/knowledge-bases/kb-profiles-tab";
 import { KbRetrievalLlmTab } from "@/components/knowledge-bases/kb-retrieval-llm-tab";
 import { KbIndexingTab } from "@/components/knowledge-bases/kb-indexing-tab";
 import { KbStudioDialogs } from "@/components/knowledge-bases/kb-studio-dialogs";
@@ -131,6 +133,17 @@ function KnowledgeBaseDetailContent() {
   const isReindexing = kbDisplay.state === "reindexing";
   const isIngesting = kbDisplay.state === "ingesting";
   const modelMaxTokens = kb.embedding_model_max_tokens || 512;
+  const wsDefaults = kb.workspace_rag_defaults || {};
+  const resolvedDefaultLlmId =
+    studio.defaultLlmId ||
+    kb.effective_config?.default_llm_connection_id ||
+    kb.default_llm_connection_id ||
+    wsDefaults.llm?.default_llm_connection_id ||
+    null;
+  const activeLlmConn =
+    (resolvedDefaultLlmId
+      ? studio.chatConnections.find((c) => c.id === resolvedDefaultLlmId)
+      : null) || studio.chatConnections.find((c) => c.is_default);
 
   return (
     <PageShell width="wide">
@@ -231,6 +244,10 @@ function KnowledgeBaseDetailContent() {
             <FileText aria-hidden="true" />
             Documents ({studio.documents.length})
           </TabsTrigger>
+          <TabsTrigger value="profiles">
+            <Layers aria-hidden="true" />
+            Content Profiles ({studio.profiles.length})
+          </TabsTrigger>
           <TabsTrigger value="chunks">
             <Layers aria-hidden="true" />
             Chunk Inspector ({(kb.chunk_count ?? 0).toLocaleString()})
@@ -283,6 +300,9 @@ function KnowledgeBaseDetailContent() {
             onDragActiveChange={studio.setIsDragActive}
             replaceDuplicates={studio.replaceDuplicates}
             onReplaceDuplicatesChange={studio.setReplaceDuplicates}
+            profiles={studio.profiles}
+            uploadProfileRef={studio.uploadProfileRef}
+            onUploadProfileRefChange={studio.setUploadProfileRef}
             metadataTags={studio.metadataTags}
             onMetadataTagsChange={studio.setMetadataTags}
             expandedWarningDocId={studio.expandedWarningDocId}
@@ -296,6 +316,17 @@ function KnowledgeBaseDetailContent() {
               studio.setActiveTab("chunks");
             }}
             onDeleteDoc={studio.setDeletingDoc}
+          />
+        </TabsContent>
+
+        <TabsContent value="profiles">
+          <KbProfilesTab
+            canEdit={studio.canEdit}
+            profiles={studio.profiles}
+            loading={studio.loadingProfiles}
+            onCreateProfile={studio.handleCreateProfile}
+            onUpdateProfile={studio.handleUpdateProfile}
+            onDeleteProfile={studio.handleDeleteProfile}
           />
         </TabsContent>
 
@@ -350,7 +381,16 @@ function KnowledgeBaseDetailContent() {
           />
         </TabsContent>
 
-        <TabsContent value="prompt">
+        <TabsContent value="prompt" className="space-y-4">
+          <KbInheritanceBar
+            section="prompt"
+            sectionLabel="Prompt & Persona"
+            mode={studio.configInheritance.prompt}
+            hasWorkspaceDefault={Boolean(wsDefaults.prompt)}
+            canEdit={studio.canEdit}
+            saving={studio.savingSettings}
+            onToggleMode={studio.handleToggleSectionInheritance}
+          />
           <PromptPersonaTab
             kbName={kb.name}
             workspaceName={studio.activeWorkspace?.name}
@@ -360,14 +400,24 @@ function KnowledgeBaseDetailContent() {
             promptConfig={studio.promptConfig}
             onPromptConfigChange={studio.setPromptConfig}
             guardrailConfig={studio.guardrailConfig}
+            contextWindowTokens={activeLlmConn?.context_window_tokens ?? null}
             saving={studio.savingSettings}
             feedback={studio.settingsFeedback}
-            onSave={studio.handleSaveSettings}
+            onSave={studio.handleSavePromptAndPersona}
             onSaveAndTest={studio.handleSaveAndTestInPlayground}
           />
         </TabsContent>
 
-        <TabsContent value="guardrails">
+        <TabsContent value="guardrails" className="space-y-4">
+          <KbInheritanceBar
+            section="guardrails"
+            sectionLabel="Guardrails & Safety"
+            mode={studio.configInheritance.guardrails}
+            hasWorkspaceDefault={Boolean(wsDefaults.guardrails)}
+            canEdit={studio.canEdit}
+            saving={studio.savingSettings}
+            onToggleMode={studio.handleToggleSectionInheritance}
+          />
           <GuardrailsSafetyTab
             canEdit={studio.canEdit}
             guardrailConfig={studio.guardrailConfig}
@@ -376,11 +426,29 @@ function KnowledgeBaseDetailContent() {
             onNliEnabledChange={studio.setNliEnabled}
             saving={studio.savingSettings}
             feedback={studio.settingsFeedback}
-            onSave={studio.handleSaveSettings}
+            onSave={studio.handleSaveGuardrails}
           />
         </TabsContent>
 
-        <TabsContent value="retrieval">
+        <TabsContent value="retrieval" className="space-y-4">
+          <KbInheritanceBar
+            section="retrieval"
+            sectionLabel="Retrieval"
+            mode={studio.configInheritance.retrieval}
+            hasWorkspaceDefault={Boolean(wsDefaults.retrieval)}
+            canEdit={studio.canEdit}
+            saving={studio.savingSettings}
+            onToggleMode={studio.handleToggleSectionInheritance}
+          />
+          <KbInheritanceBar
+            section="llm"
+            sectionLabel="LLM Connections"
+            mode={studio.configInheritance.llm}
+            hasWorkspaceDefault={Boolean(wsDefaults.llm)}
+            canEdit={studio.canEdit}
+            saving={studio.savingSettings}
+            onToggleMode={studio.handleToggleSectionInheritance}
+          />
           <KbRetrievalLlmTab
             canEdit={studio.canEdit}
             editName={studio.editName}
@@ -428,6 +496,7 @@ function KnowledgeBaseDetailContent() {
             companionEdgesJson={studio.companionEdgesJson}
             onCompanionEdgesJsonChange={studio.setCompanionEdgesJson}
             chatConnections={studio.chatConnections}
+            workspaceDefaultLlmId={wsDefaults.llm?.default_llm_connection_id || null}
             defaultLlmId={studio.defaultLlmId}
             onDefaultLlmIdChange={studio.setDefaultLlmId}
             fallbackLlmId={studio.fallbackLlmId}
@@ -444,11 +513,20 @@ function KnowledgeBaseDetailContent() {
             onMemoryMaxTurnsChange={studio.setMemoryMaxTurns}
             savingSettings={studio.savingSettings}
             settingsFeedback={studio.settingsFeedback}
-            onSaveSettings={studio.handleSaveSettings}
+            onSaveSettings={studio.handleSaveRetrievalAndLlm}
           />
         </TabsContent>
 
-        <TabsContent value="indexing">
+        <TabsContent value="indexing" className="space-y-4">
+          <KbInheritanceBar
+            section="processing"
+            sectionLabel="Indexing & Processing"
+            mode={studio.configInheritance.processing}
+            hasWorkspaceDefault={Boolean(wsDefaults.processing)}
+            canEdit={studio.canEdit}
+            saving={studio.savingSettings}
+            onToggleMode={studio.handleToggleSectionInheritance}
+          />
           <KbIndexingTab
             kb={kb}
             activeWorkspaceId={studio.activeWorkspaceId}
@@ -479,7 +557,7 @@ function KnowledgeBaseDetailContent() {
                 void studio.loadEmbeddingCatalog();
               }
             }}
-            onSaveSettings={studio.handleSaveSettings}
+            onSaveSettings={studio.handleSaveChunking}
             onSaveProcessingConfig={studio.handleSaveProcessingConfig}
             onIngestionGuardrailsUpdated={(updatedKb, updatedWarnings) => {
               studio.setKb(updatedKb);

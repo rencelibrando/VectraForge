@@ -28,6 +28,8 @@ export const INTERNAL_DOC_META_KEYS = new Set([
   'fts_language',
   'quality_metrics',
   'segments_storage_path',
+  'profile_id',
+  'profile_slug',
 ]);
 
 export const CHUNK_INTERNAL_META_KEYS = [
@@ -43,6 +45,8 @@ export const CHUNK_INTERNAL_META_KEYS = [
   'window_after',
   'parent_chunk_id',
   'chunk_role',
+  'profile_id',
+  'profile_slug',
 ];
 
 const BULK_ACTIONS = new Set(['retry', 'delete', 'archive', 'activate', 'tag']);

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import time
-from typing import Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from schemas.contracts import (
     CitationsStreamEvent,
@@ -17,6 +17,10 @@ from schemas.contracts import (
     TextStreamEvent,
 )
 from services.context_budgeter import budget_context
+from services.config_resolver import (
+    filter_active_profiles,
+    resolve_profile_retrieval_config,
+)
 from services.exact_lookup import extract_exact_terms
 from services.memory import inject_summary_into_system_prompt, resolve_history
 from services.metadata_filter_dsl import (
@@ -263,8 +267,111 @@ def _fuse_multi_query_rrf(
     return fused[:limit]
 
 
+def _passes_chunk_similarity(
+    chunk: RetrievedChunk,
+    r_cfg: Dict[str, Any],
+) -> bool:
+    min_similarity = float(r_cfg.get("min_similarity", 0.25))
+    fts_weight = float(r_cfg.get("fts_weight", 0.7))
+    return (
+        min_similarity <= 0.0
+        or float(chunk.vector_similarity) >= min_similarity
+        or float(chunk.exact_match_score) > 0.0
+        or (fts_weight > 0.0 and float(chunk.fts_rank) > 0.0)
+    )
+
+
+async def _run_hybrid_search_lane(
+    state: ContextState,
+    runtime: PipelineRuntime,
+    *,
+    r_cfg: Dict[str, Any],
+    metadata_filter: Optional[Dict[str, Any]],
+    acl_groups: Optional[List[str]],
+) -> List[RetrievedChunk]:
+    top_k = max(1, min(30, int(r_cfg.get("top_k") or 8)))
+    reranker_name = str(r_cfg.get("reranker") or "none").strip().lower()
+    mmr_enabled = bool(r_cfg.get("mmr_enabled", False))
+    fetch_k = min(top_k * 3, 40) if (reranker_name != "none" or mmr_enabled) else top_k
+
+    vector_weight = float(r_cfg.get("vector_weight", 1.0))
+    fts_weight = float(r_cfg.get("fts_weight", 0.7))
+    rrf_k = int(r_cfg.get("rrf_k", 60))
+    lexical_query_mode = str(r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
+    exact_cfg = r_cfg.get("exact_match")
+    exact_weight = (
+        float(exact_cfg.get("weight", 2.5))
+        if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
+        else 0.0
+    )
+    exact_meta_keys = (
+        list(exact_cfg.get("metadata_keys") or [])
+        if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
+        else []
+    )
+
+    if (
+        len(state.expanded_queries) > 1
+        and len(state.expanded_query_embeddings) == len(state.expanded_queries)
+    ):
+        async def _run_sub_query(q_text: str, q_vec: List[float]) -> List[RetrievedChunk]:
+            terms = extract_exact_terms(q_text, exact_cfg)
+            return await runtime.vector_store.hybrid_search(
+                workspace_id=state.workspace_id,
+                kb_id=state.kb_id,
+                index_version=state.index_version,
+                embedding_dim=state.embedding_dim,
+                query_embedding=q_vec,
+                query_text=q_text,
+                top_k=fetch_k,
+                vector_weight=vector_weight,
+                fts_weight=fts_weight,
+                rrf_k=rrf_k,
+                metadata_filter=metadata_filter,
+                acl_groups=acl_groups,
+                exclude_expired_documents=state.exclude_expired_documents,
+                lexical_query_mode=lexical_query_mode,
+                exact_terms=terms.phrase_terms,
+                exact_metadata_values=terms.metadata_values,
+                exact_metadata_keys=exact_meta_keys,
+                exact_match_weight=exact_weight,
+            )
+
+        result_sets = await asyncio.gather(
+            *[
+                _run_sub_query(q_text, q_vec)
+                for q_text, q_vec in zip(state.expanded_queries, state.expanded_query_embeddings)
+            ]
+        )
+        return _fuse_multi_query_rrf(result_sets, rrf_k=rrf_k, limit=fetch_k)
+
+    primary_text = state.rewritten_query or state.query
+    terms = extract_exact_terms(primary_text, exact_cfg)
+    assert state.query_embedding is not None
+    return await runtime.vector_store.hybrid_search(
+        workspace_id=state.workspace_id,
+        kb_id=state.kb_id,
+        index_version=state.index_version,
+        embedding_dim=state.embedding_dim,
+        query_embedding=state.query_embedding,
+        query_text=primary_text,
+        top_k=fetch_k,
+        vector_weight=vector_weight,
+        fts_weight=fts_weight,
+        rrf_k=rrf_k,
+        metadata_filter=metadata_filter,
+        acl_groups=acl_groups,
+        exclude_expired_documents=state.exclude_expired_documents,
+        lexical_query_mode=lexical_query_mode,
+        exact_terms=terms.phrase_terms,
+        exact_metadata_values=terms.metadata_values,
+        exact_metadata_keys=exact_meta_keys,
+        exact_match_weight=exact_weight,
+    )
+
+
 class HybridSearchStage(PipelineStage):
-    """Executes tenant-, KB-, and index_version-scoped hybrid search via BaseVectorStore."""
+    """Executes tenant-, KB-, and profile-scoped hybrid search via BaseVectorStore."""
 
     name = "hybrid_search"
 
@@ -293,79 +400,67 @@ class HybridSearchStage(PipelineStage):
         except MetadataFilterError as exc:
             raise PipelineInputError(exc.code, exc.message, status_code=400) from exc
 
-        vector_weight = float(r_cfg.get("vector_weight", 1.0))
-        fts_weight = float(r_cfg.get("fts_weight", 0.7))
-        rrf_k = int(r_cfg.get("rrf_k", 60))
-        lexical_query_mode = str(r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
-        exact_cfg = r_cfg.get("exact_match")
-        exact_weight = (
-            float(exact_cfg.get("weight", 2.5))
-            if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
-            else 0.0
+        active_profiles = filter_active_profiles(
+            runtime.profiles,
+            requested_profiles=state.profiles,
+            metadata_filter=merged_filter,
         )
-        exact_meta_keys = (
-            list(exact_cfg.get("metadata_keys") or [])
-            if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
-            else []
+        has_profile_retrieval_overrides = any(
+            isinstance(p.get("retrieval_config"), dict) and bool(p["retrieval_config"])
+            for p in active_profiles
+        )
+        use_profile_lanes = bool(active_profiles) and (
+            bool(state.profiles) or has_profile_retrieval_overrides
         )
 
-        if (
-            len(state.expanded_queries) > 1
-            and len(state.expanded_query_embeddings) == len(state.expanded_queries)
-        ):
-            async def _run_sub_query(q_text: str, q_vec: List[float]) -> List[RetrievedChunk]:
-                terms = extract_exact_terms(q_text, exact_cfg)
-                return await runtime.vector_store.hybrid_search(
-                    workspace_id=state.workspace_id,
-                    kb_id=state.kb_id,
-                    index_version=state.index_version,
-                    embedding_dim=state.embedding_dim,
-                    query_embedding=q_vec,
-                    query_text=q_text,
-                    top_k=fetch_k,
-                    vector_weight=vector_weight,
-                    fts_weight=fts_weight,
-                    rrf_k=rrf_k,
-                    metadata_filter=merged_filter,
-                    acl_groups=acl_groups,
-                    exclude_expired_documents=state.exclude_expired_documents,
-                    lexical_query_mode=lexical_query_mode,
-                    exact_terms=terms.phrase_terms,
-                    exact_metadata_values=terms.metadata_values,
-                    exact_metadata_keys=exact_meta_keys,
-                    exact_match_weight=exact_weight,
-                )
-
-            result_sets = await asyncio.gather(
-                *[
-                    _run_sub_query(q_text, q_vec)
-                    for q_text, q_vec in zip(state.expanded_queries, state.expanded_query_embeddings)
-                ]
-            )
-            candidates = _fuse_multi_query_rrf(result_sets, rrf_k=rrf_k, limit=fetch_k)
-        else:
-            primary_text = state.rewritten_query or state.query
-            terms = extract_exact_terms(primary_text, exact_cfg)
-            candidates = await runtime.vector_store.hybrid_search(
-                workspace_id=state.workspace_id,
-                kb_id=state.kb_id,
-                index_version=state.index_version,
-                embedding_dim=state.embedding_dim,
-                query_embedding=state.query_embedding,
-                query_text=primary_text,
-                top_k=fetch_k,
-                vector_weight=vector_weight,
-                fts_weight=fts_weight,
-                rrf_k=rrf_k,
+        if not use_profile_lanes:
+            candidates = await _run_hybrid_search_lane(
+                state,
+                runtime,
+                r_cfg=r_cfg,
                 metadata_filter=merged_filter,
                 acl_groups=acl_groups,
-                exclude_expired_documents=state.exclude_expired_documents,
-                lexical_query_mode=lexical_query_mode,
-                exact_terms=terms.phrase_terms,
-                exact_metadata_values=terms.metadata_values,
-                exact_metadata_keys=exact_meta_keys,
-                exact_match_weight=exact_weight,
             )
+            return state.model_copy(update={"candidates": candidates})
+
+        lanes: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]] = []
+        for prof in active_profiles:
+            slug = str(prof.get("slug") or "").strip()
+            if not slug:
+                continue
+            lane_cfg = resolve_profile_retrieval_config(r_cfg, prof)
+            lane_filter = merge_metadata_filters(merged_filter, {"profile_slug": slug})
+            lanes.append((lane_cfg, lane_filter))
+
+        if not state.profiles:
+            all_slugs = [
+                str(p.get("slug") or "").strip()
+                for p in (runtime.profiles or [])
+                if str(p.get("slug") or "").strip()
+            ]
+            if all_slugs:
+                unprofiled_filter = merge_metadata_filters(
+                    merged_filter, {"profile_slug": {"$nin": all_slugs}}
+                )
+                lanes.append((r_cfg, unprofiled_filter))
+
+        async def _search_lane(
+            lane_cfg: Dict[str, Any], lane_filter: Optional[Dict[str, Any]]
+        ) -> List[RetrievedChunk]:
+            hits = await _run_hybrid_search_lane(
+                state,
+                runtime,
+                r_cfg=lane_cfg,
+                metadata_filter=lane_filter,
+                acl_groups=acl_groups,
+            )
+            return [c for c in hits if _passes_chunk_similarity(c, lane_cfg)]
+
+        lane_results = await asyncio.gather(
+            *[_search_lane(l_cfg, l_filter) for l_cfg, l_filter in lanes]
+        )
+        rrf_k = int(r_cfg.get("rrf_k", 60))
+        candidates = _fuse_multi_query_rrf(lane_results, rrf_k=rrf_k, limit=max(fetch_k, 30))
         return state.model_copy(update={"candidates": candidates})
 
 
@@ -380,43 +475,52 @@ class SimilarityFilterAndAbstentionStage(PipelineStage):
 
         r_cfg = state.retrieval_config or {}
         g_cfg = state.guardrail_config or {}
+        profiles_by_slug = {
+            str(p.get("slug") or "").strip(): p
+            for p in (runtime.profiles or [])
+            if str(p.get("slug") or "").strip()
+        }
 
-        min_similarity = float(r_cfg.get("min_similarity", 0.25))
-        fts_weight = float(r_cfg.get("fts_weight", 0.7))
-        lexical_mode = str(r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
+        def _effective_cfg_for_chunk(chunk: RetrievedChunk) -> Dict[str, Any]:
+            slug = str((chunk.metadata or {}).get("profile_slug") or "").strip()
+            prof = profiles_by_slug.get(slug) if slug else None
+            return resolve_profile_retrieval_config(r_cfg, prof) if prof else r_cfg
 
         filtered = [
             chunk
             for chunk in state.candidates
-            if min_similarity <= 0.0
-            or float(chunk.vector_similarity) >= min_similarity
-            or float(chunk.exact_match_score) > 0.0
-            or (fts_weight > 0.0 and float(chunk.fts_rank) > 0.0)
+            if _passes_chunk_similarity(chunk, _effective_cfg_for_chunk(chunk))
         ]
 
         strict_only = bool(g_cfg.get("strict_context_only", True))
         abstention_min = float(g_cfg.get("abstention_min_similarity", 0.28))
 
         if state.mode == "chat" and strict_only:
-            vector_weight = float(r_cfg.get("vector_weight", 1.0))
             best_sim = max(
                 (float(chunk.vector_similarity) for chunk in filtered),
                 default=0.0,
             )
             has_exact_hit = any(float(chunk.exact_match_score) > 0.0 for chunk in filtered)
-            has_strong_lexical_hit = any(
-                fts_weight > 0.0
-                and float(chunk.fts_rank) > 0.0
-                and (
-                    vector_weight <= 0.0
-                    or lexical_mode == "websearch"
-                    or (
-                        float(chunk.fts_rank) >= 0.05
-                        and float(chunk.vector_similarity) >= max(0.0, abstention_min - 0.12)
+
+            def _is_strong_lexical(chunk: RetrievedChunk) -> bool:
+                c_cfg = _effective_cfg_for_chunk(chunk)
+                c_fts_w = float(c_cfg.get("fts_weight", 0.7))
+                c_vec_w = float(c_cfg.get("vector_weight", 1.0))
+                c_lex = str(c_cfg.get("lexical_query_mode") or "websearch").strip().lower()
+                return (
+                    c_fts_w > 0.0
+                    and float(chunk.fts_rank) > 0.0
+                    and (
+                        c_vec_w <= 0.0
+                        or c_lex == "websearch"
+                        or (
+                            float(chunk.fts_rank) >= 0.05
+                            and float(chunk.vector_similarity) >= max(0.0, abstention_min - 0.12)
+                        )
                     )
                 )
-                for chunk in filtered
-            )
+
+            has_strong_lexical_hit = any(_is_strong_lexical(chunk) for chunk in filtered)
             if not filtered or (
                 best_sim < abstention_min and not has_exact_hit and not has_strong_lexical_hit
             ):

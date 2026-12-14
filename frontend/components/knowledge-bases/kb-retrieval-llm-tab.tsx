@@ -82,6 +82,7 @@ interface KbRetrievalLlmTabProps {
   companionEdgesJson: string;
   onCompanionEdgesJsonChange: (val: string) => void;
   chatConnections: LLMConnection[];
+  workspaceDefaultLlmId?: string | null;
   defaultLlmId: string;
   onDefaultLlmIdChange: (val: string) => void;
   fallbackLlmId: string;
@@ -163,6 +164,7 @@ export function KbRetrievalLlmTab({
   companionEdgesJson,
   onCompanionEdgesJsonChange,
   chatConnections,
+  workspaceDefaultLlmId = null,
   defaultLlmId,
   onDefaultLlmIdChange,
   fallbackLlmId,
@@ -181,11 +183,23 @@ export function KbRetrievalLlmTab({
   settingsFeedback,
   onSaveSettings,
 }: KbRetrievalLlmTabProps) {
+  const resolvedWorkspaceDefaultConn =
+    (workspaceDefaultLlmId
+      ? chatConnections.find((conn) => conn.id === workspaceDefaultLlmId)
+      : null) || chatConnections.find((conn) => conn.is_default);
+
   const defaultLlmOptions = [
-    { value: "", label: "Inherit Workspace Default LLM" },
+    {
+      value: "",
+      label: resolvedWorkspaceDefaultConn
+        ? `Inherit Workspace Default (${resolvedWorkspaceDefaultConn.name} · ${resolvedWorkspaceDefaultConn.model_id})`
+        : "Inherit Workspace Default LLM",
+    },
     ...chatConnections.map((conn) => ({
       value: conn.id,
-      label: `${conn.name} (${conn.provider} · ${conn.model_id})`,
+      label: `${conn.name} (${conn.provider} · ${conn.model_id})${
+        conn.id === resolvedWorkspaceDefaultConn?.id ? " · Default" : ""
+      }`,
     })),
   ];
 

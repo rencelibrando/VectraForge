@@ -6,7 +6,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.queue_manager import QueryQueueManager
 from core.runtime_executors import request_id_var
@@ -58,6 +58,7 @@ class PipelineRuntime:
     bypass_cache: bool = False
     acl_groups: Optional[List[str]] = None
     queried_kb_ids: Optional[List[str]] = None
+    profiles: List[Dict[str, Any]] = field(default_factory=list)
     rewrite_llm: Optional[BaseLLMProvider] = None
     primary_llm: Optional[BaseLLMProvider] = None
     fallback_llm: Optional[BaseLLMProvider] = None

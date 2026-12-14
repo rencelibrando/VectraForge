@@ -21,6 +21,7 @@ export const API_ENDPOINT_DOCS: ReadonlyArray<ApiEndpointDoc> = [
       { name: "lexical_query_mode", location: "body", type: "string", required: false, description: "websearch | auto | relaxed_or (FTS query mode)." },
       { name: "reranker", location: "body", type: "string", required: false, description: "none | cohere | jina | cross-encoder." },
       { name: "metadata_filter", location: "body", type: "object", required: false, description: "Metadata filter DSL expression." },
+      { name: "profiles", location: "body", type: "string[]", required: false, description: "Optional Content Profile slugs or UUIDs to restrict/tune multi-profile lanes inside this KB." },
       { name: "acl_groups", location: "body", type: "string[]", required: false, description: "Caller ACL groups enforced against document ACLs." },
       { name: "bypass_cache", location: "body", type: "boolean", required: false, description: "Skip semantic cache lookup." },
     ],
@@ -107,6 +108,7 @@ export const API_ENDPOINT_DOCS: ReadonlyArray<ApiEndpointDoc> = [
       { name: "llm_connection_id", location: "body", type: "uuid", required: false, description: "Optional workspace chat LLM connection override." },
       { name: "history", location: "body", type: "Array<{role,content}>", required: false, description: "Optional inline conversation turns." },
       { name: "metadata_filter", location: "body", type: "object", required: false, description: "Metadata filter DSL." },
+      { name: "profiles", location: "body", type: "string[]", required: false, description: "Optional Content Profile slugs or UUIDs for multi-profile retrieval inside this KB." },
       { name: "acl_groups", location: "body", type: "string[]", required: false, description: "Caller ACL groups." },
       { name: "bypass_cache", location: "body", type: "boolean", required: false, description: "Skip semantic cache lookup." },
     ],
@@ -149,6 +151,7 @@ export const API_ENDPOINT_DOCS: ReadonlyArray<ApiEndpointDoc> = [
       { name: "llm_connection_id", location: "body", type: "uuid", required: false, description: "Optional workspace chat LLM connection override." },
       { name: "history", location: "body", type: "Array<{role,content}>", required: false, description: "Optional inline conversation turns." },
       { name: "metadata_filter", location: "body", type: "object", required: false, description: "Metadata filter DSL." },
+      { name: "profiles", location: "body", type: "string[]", required: false, description: "Optional Content Profile slugs or UUIDs scoped across the requested Knowledge Bases." },
       { name: "acl_groups", location: "body", type: "string[]", required: false, description: "Caller ACL groups." },
     ],
     requestExample: `{
@@ -317,6 +320,102 @@ export const API_ENDPOINT_DOCS: ReadonlyArray<ApiEndpointDoc> = [
 }`,
   },
   {
+    id: "v1-kb-profiles-list",
+    domain: "knowledge_bases",
+    title: "List KB Content Profiles",
+    method: "GET",
+    path: "/v1/kbs/:kbId/profiles",
+    scope: "kbs:read",
+    kbRestrictedNote: "Requires kbId to be listed in allowed_kb_ids (if restricted).",
+    description: "List sub-KB Content Profiles configured inside a Knowledge Base (per-corpus chunking, retrieval, and ingestion PII rules).",
+    params: [
+      { name: "kbId", location: "path", type: "uuid", required: true, description: "Knowledge Base ID." },
+    ],
+    responseStatus: 200,
+    responseExample: `{
+  "kb_id": "2c8b0f26-...",
+  "profiles": [
+    { "id": "8a1c...", "slug": "statutes", "name": "Statutes", "chunking_strategy": "hierarchical_context", "is_default": true }
+  ]
+}`,
+  },
+  {
+    id: "v1-kb-profiles-create",
+    domain: "knowledge_bases",
+    title: "Create KB Content Profile",
+    method: "POST",
+    path: "/v1/kbs/:kbId/profiles",
+    scope: "kbs:write",
+    kbRestrictedNote: "Requires kbId to be listed in allowed_kb_ids (if restricted).",
+    description: "Create a sub-KB Content Profile inside a Knowledge Base so distinct document types can use tailored chunking, metadata match rules, and retrieval weights within one KB.",
+    params: [
+      { name: "kbId", location: "path", type: "uuid", required: true, description: "Knowledge Base ID." },
+      { name: "slug", location: "body", type: "string", required: true, description: "Lowercase slug identifier (e.g. statutes, jurisprudence)." },
+      { name: "name", location: "body", type: "string", required: true, description: "Human-readable profile name." },
+      { name: "chunking_strategy", location: "body", type: "string", required: false, description: "Optional chunking strategy override." },
+      { name: "retrieval_config", location: "body", type: "object", required: false, description: "Partial retrieval overrides (top_k, fts_weight, min_similarity, exact_match, companion_graph, neighbor_window)." },
+      { name: "metadata_match", location: "body", type: "object", required: false, description: "Automatic upload metadata match rules (e.g. { \"source_type\": \"article\" })." },
+    ],
+    requestExample: `{
+  "slug": "statutes",
+  "name": "Statutes (RA 386 & EO 209)",
+  "chunking_strategy": "hierarchical_context",
+  "chunk_size": 512,
+  "chunk_overlap": 64,
+  "metadata_match": { "source_type": "article" }
+}`,
+    responseStatus: 201,
+    responseExample: `{
+  "profile": {
+    "id": "8a1c...",
+    "kb_id": "2c8b0f26-...",
+    "slug": "statutes",
+    "name": "Statutes (RA 386 & EO 209)"
+  }
+}`,
+  },
+  {
+    id: "v1-kb-profiles-update",
+    domain: "knowledge_bases",
+    title: "Update KB Content Profile",
+    method: "PATCH",
+    path: "/v1/kbs/:kbId/profiles/:profileId",
+    scope: "kbs:write",
+    kbRestrictedNote: "Requires kbId to be listed in allowed_kb_ids (if restricted).",
+    description: "Update chunking, retrieval, metadata auto-matching, or ingestion PII overrides on an existing Content Profile.",
+    params: [
+      { name: "kbId", location: "path", type: "uuid", required: true, description: "Knowledge Base ID." },
+      { name: "profileId", location: "path", type: "uuid", required: true, description: "Content Profile UUID." },
+      { name: "retrieval_config", location: "body", type: "object", required: false, description: "Partial retrieval parameter overrides." },
+    ],
+    requestExample: `{
+  "retrieval_config": { "fts_weight": 2.0, "min_similarity": 0.0 }
+}`,
+    responseStatus: 200,
+    responseExample: `{
+  "profile": { "id": "8a1c...", "slug": "statutes", "updated_at": "2026-12-15T00:00:00Z" }
+}`,
+  },
+  {
+    id: "v1-kb-profiles-delete",
+    domain: "knowledge_bases",
+    title: "Delete KB Content Profile",
+    method: "DELETE",
+    path: "/v1/kbs/:kbId/profiles/:profileId",
+    scope: "kbs:write",
+    kbRestrictedNote: "Requires kbId to be listed in allowed_kb_ids (if restricted).",
+    description: "Delete a Content Profile (linked documents remain in the KB with profile_id cleared).",
+    params: [
+      { name: "kbId", location: "path", type: "uuid", required: true, description: "Knowledge Base ID." },
+      { name: "profileId", location: "path", type: "uuid", required: true, description: "Content Profile UUID." },
+    ],
+    responseStatus: 200,
+    responseExample: `{
+  "deleted": true,
+  "id": "8a1c..."
+}`,
+  },
+  {
     id: "v1-docs-list",
     domain: "documents",
     title: "List KB Documents",
@@ -352,6 +451,7 @@ export const API_ENDPOINT_DOCS: ReadonlyArray<ApiEndpointDoc> = [
       { name: "replace", location: "query", type: "boolean", required: false, description: "Overwrite active duplicate with matching SHA-256." },
       { name: "file / files", location: "multipart", type: "binary", required: true, description: "Document file(s) to upload." },
       { name: "metadata", location: "multipart", type: "JSON string", required: false, description: "Custom metadata tags and optional allowed_groups." },
+      { name: "profile_slug / profile_id", location: "multipart", type: "string", required: false, description: "Explicit Content Profile slug or UUID (optional; auto-matched from metadata if omitted)." },
     ],
     responseStatus: 202,
     responseExample: `{

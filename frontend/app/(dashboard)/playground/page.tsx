@@ -519,10 +519,26 @@ function PlaygroundContent() {
                         value={selectedLlmId}
                         onValueChange={setSelectedLlmId}
                         options={[
-                          { value: "", label: "KB / Workspace Default LLM" },
+                          {
+                            value: "",
+                            label: (() => {
+                              const effId =
+                                selectedKb?.effective_config?.default_llm_connection_id ||
+                                selectedKb?.default_llm_connection_id ||
+                                null;
+                              const resolved =
+                                (effId ? llmConnections.find((c) => c.id === effId) : null) ||
+                                llmConnections.find((c) => c.is_default);
+                              return resolved
+                                ? `Default: ${resolved.name} (${resolved.model_id})`
+                                : "KB / Workspace Default LLM";
+                            })(),
+                          },
                           ...llmConnections.map((conn) => ({
                             value: conn.id,
-                            label: `${conn.name} (${conn.model_id})`,
+                            label: `${conn.name} (${conn.model_id})${
+                              conn.is_default ? " · Default" : ""
+                            }`,
                           })),
                         ]}
                       />

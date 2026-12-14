@@ -242,7 +242,7 @@ function hasPlatformApiKey(provider) {
  * @returns {Promise<{ models: Array<Record<string, unknown>>, runtime: Record<string, unknown> }>}
  */
 export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
-  const [catalogRows, connRes, runtimeRow, computeSnapshot, pySnapshot] = await Promise.all([
+  const [catalogRows, connRes, wsRes, runtimeRow, computeSnapshot, pySnapshot] = await Promise.all([
     loadEnabledCatalogRows(),
     dbPool.query(
       `SELECT
@@ -261,12 +261,29 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
        ORDER BY is_default DESC, created_at ASC`,
       [workspaceId]
     ),
+    dbPool.query(
+      `SELECT settings FROM public.workspaces WHERE id = $1::uuid LIMIT 1`,
+      [workspaceId]
+    ),
     fetchLiveRuntimeOverrides(),
     fetchComputeRoutingSnapshot(),
     options.skipPythonProbe
       ? Promise.resolve(null)
       : fetchPythonLocalCacheStatus(workspaceId, options.requestId),
   ]);
+
+  const wsSettings =
+    wsRes.rows[0]?.settings && typeof wsRes.rows[0].settings === 'object'
+      ? wsRes.rows[0].settings
+      : {};
+  const defaultEmbedModelId =
+    typeof wsSettings.default_embedding_model_id === 'string'
+      ? wsSettings.default_embedding_model_id
+      : null;
+  const defaultEmbedConnId =
+    typeof wsSettings.default_embedding_connection_id === 'string'
+      ? wsSettings.default_embedding_connection_id
+      : null;
 
   const computeMode =
     pySnapshot?.runtime?.embedding_compute_mode ||
@@ -428,6 +445,11 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       estimated_cost_per_1m_tokens: Number(row.estimated_cost_per_1m_tokens || 0),
       recommended_for: row.recommended_for || '',
       is_enabled: Boolean(row.is_enabled),
+      is_default: Boolean(
+        defaultEmbedModelId &&
+          defaultEmbedModelId === row.id &&
+          (deploymentType !== 'custom_api' || !defaultEmbedConnId)
+      ),
       is_ready: isReady,
       is_downloaded: isDownloaded,
       readiness_reason: readinessReason,
@@ -442,6 +464,11 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
 
   for (const conn of customEmbeddingConns) {
     if (!conn.embedding_dim) continue;
+    const isDefaultConn = Boolean(
+      defaultEmbedConnId
+        ? defaultEmbedConnId === conn.id
+        : conn.is_default
+    );
     models.push({
       id: 'custom/openai-compatible',
       catalog_model_id: 'custom/openai-compatible',
@@ -462,6 +489,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       estimated_cost_per_1m_tokens: 0,
       recommended_for: `Workspace custom endpoint (${conn.base_url || conn.provider})`,
       is_enabled: true,
+      is_default: isDefaultConn,
       is_ready: conn.last_test_status !== 'error',
       is_downloaded: null,
       readiness_reason:
