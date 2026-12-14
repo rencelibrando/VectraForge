@@ -1,7 +1,7 @@
 /**
  * Application Runtime Configuration
  *
- * In local development, defaults to http://localhost:4000.
+ * In local development, defaults to http://localhost:4010.
  * In production browser, routes via Next.js same-origin proxy ('') unless a valid external
  * domain is configured, eliminating the 4-second localhost connection timeout and CORS overhead.
  */
@@ -39,7 +39,7 @@ export function getApiBaseUrl(): string {
     }
 
     // In local development browser:
-    return (configured || "http://localhost:4000").replace(/\/+$/, "");
+    return (configured || "http://localhost:4010").replace(/\/+$/, "");
   }
 
   // Server-side (Node / SSR runtime)
@@ -47,7 +47,7 @@ export function getApiBaseUrl(): string {
     process.env.BACKEND_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
     process.env.NEXT_PUBLIC_BACKEND_URL ||
-    "http://localhost:4000"
+    "http://localhost:4010"
   ).replace(/\/+$/, "");
 }
 
@@ -58,7 +58,7 @@ export const BACKEND_URL =
         process.env.BACKEND_URL ||
         process.env.NEXT_PUBLIC_API_URL ||
         process.env.NEXT_PUBLIC_BACKEND_URL ||
-        "http://localhost:4000"
+        "http://localhost:4010"
       ).replace(/\/+$/, "");
 
 /**

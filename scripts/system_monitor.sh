@@ -36,9 +36,9 @@ SESSION_NAME="${TMUX_SESSION:-vectraforge}"
 MONITOR_WINDOW_NAME="System-Monitor"
 DEVTUNNEL_NAME="${DEVTUNNEL_NAME:-vectraforge-tunnel}"
 
-FRONTEND_PORT="${FRONTEND_PORT:-3000}"
-BACKEND_PORT="${PORT:-4000}"
-DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8000")"
+FRONTEND_PORT="${FRONTEND_PORT:-3010}"
+BACKEND_PORT="${PORT:-4010}"
+DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8010")"
 RAG_PORT="${RAG_PORT:-${UVICORN_PORT:-${DEFAULT_RAG_PORT}}}"
 SUPABASE_API_PORT="$(parse_url_port "${SUPABASE_URL:-}" "54421")"
 SUPABASE_DB_PORT="${SUPABASE_DB_PORT:-54422}"
@@ -273,7 +273,7 @@ update_proc_metrics() {
     p_py=$(fuser "${RAG_PORT}/tcp" 2>/dev/null | awk '{print $NF}')
   fi
   if [ -z "$p_tu" ] || ! kill -0 "$p_tu" 2>/dev/null; then
-    p_tu=$(pgrep -f "devtunnel host" 2>/dev/null | head -n 1 || true)
+    p_tu=$(pgrep -f "devtunnel host ${DEVTUNNEL_NAME}" 2>/dev/null | head -n 1 || true)
   fi
 
   FE_STATS="-"
@@ -641,7 +641,7 @@ generate_frame() {
   check_port "$SUPABASE_API_PORT" && st_sb="${GREEN}● ONLINE${RESET}" || st_sb="${RED}○ OFFLINE${RESET}"
 
   local devtunnel_pid
-  devtunnel_pid=$(pgrep -f "devtunnel host" 2>/dev/null | head -n 1 || true)
+  devtunnel_pid=$(pgrep -f "devtunnel host ${DEVTUNNEL_NAME}" 2>/dev/null | head -n 1 || true)
   if [ -n "$devtunnel_pid" ]; then
     st_tu="${GREEN}● ACTIVE ${DIM}(PID ${devtunnel_pid})${RESET}"
   else

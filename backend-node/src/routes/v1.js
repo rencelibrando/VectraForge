@@ -159,6 +159,23 @@ router.get('/models/embeddings', async (req, res, next) => {
   }
 });
 
+// GET /v1/llm-connections — Read-only public listing of workspace chat LLM connections
+router.get('/llm-connections', async (req, res, next) => {
+  try {
+    const { rows } = await dbPool.query(
+      `SELECT id, name, purpose, provider, model_id, context_window_tokens, is_default, last_test_status
+         FROM public.llm_connections
+        WHERE workspace_id = $1::uuid
+          AND purpose = 'chat'
+        ORDER BY is_default DESC, created_at ASC`,
+      [req.workspaceId]
+    );
+    return res.json({ connections: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // GET /v1/usage — Self-introspection and 30d usage summary for the calling API key
 router.get('/usage', async (req, res, next) => {
   try {
@@ -623,6 +640,9 @@ router.post(
       if (body.vector_weight !== undefined) forwardBody.vector_weight = body.vector_weight;
       if (body.fts_weight !== undefined) forwardBody.fts_weight = body.fts_weight;
       if (body.rrf_k !== undefined) forwardBody.rrf_k = body.rrf_k;
+      if (body.lexical_query_mode !== undefined) {
+        forwardBody.lexical_query_mode = body.lexical_query_mode;
+      }
       if (body.reranker !== undefined) forwardBody.reranker = body.reranker;
 
       const upstream = await ragFetch('/retrieve', {
@@ -661,6 +681,28 @@ router.post(
   }
 );
 
+function normalizeUserContext(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw createHttpError(400, 'user_context must be a string.', 'INVALID_USER_CONTEXT');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 1500) {
+    throw createHttpError(400, 'user_context cannot exceed 1500 characters.', 'INVALID_USER_CONTEXT');
+  }
+  return trimmed;
+}
+
+function attachEndUserHeaders(req, headers) {
+  const endUserId = typeof req.headers['x-end-user-id'] === 'string' ? req.headers['x-end-user-id'].trim() : '';
+  const userName = typeof req.headers['x-user-name'] === 'string' ? req.headers['x-user-name'].trim() : '';
+  const userEmail = typeof req.headers['x-user-email'] === 'string' ? req.headers['x-user-email'].trim() : '';
+  if (endUserId) headers['x-user-id'] = endUserId.slice(0, 128);
+  if (userName) headers['x-user-name'] = userName.slice(0, 256);
+  if (userEmail) headers['x-user-email'] = userEmail.slice(0, 256);
+}
+
 // POST /v1/kbs/:kbId/chat — Managed End-to-End RAG Chat (SSE default or JSON stream:false)
 router.post(
   '/kbs/:kbId/chat',
@@ -689,6 +731,7 @@ router.post(
       }
       const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
       const validatedAcl = validateAclGroups(body.acl_groups);
+      const userContext = normalizeUserContext(body.user_context);
       if (body.history !== undefined && !Array.isArray(body.history)) {
         return res.status(400).json({
           error: 'history must be an array of { role, content } turns.',
@@ -722,6 +765,7 @@ router.post(
       if (llmConnectionId) {
         forwardHeaders['x-llm-connection-id'] = llmConnectionId;
       }
+      attachEndUserHeaders(req, forwardHeaders);
 
       const forwardBody = {
         workspace_id: req.workspaceId,
@@ -736,6 +780,7 @@ router.post(
         acl_groups: validatedAcl,
         bypass_cache: Boolean(body.bypass_cache),
         history: Array.isArray(body.history) ? body.history : [],
+        ...(userContext ? { user_context: userContext } : {}),
       };
 
       const upstream = await ragFetch('/chat', {
@@ -837,6 +882,7 @@ router.post('/retrieve', requireApiKeyScope('retrieve'), async (req, res, next) 
           vector_weight: body.vector_weight ?? undefined,
           fts_weight: body.fts_weight ?? undefined,
           rrf_k: body.rrf_k ?? undefined,
+          lexical_query_mode: body.lexical_query_mode ?? undefined,
           reranker: body.reranker ?? undefined,
           metadata_filter: validatedFilter,
           acl_groups: validatedAcl,
@@ -905,6 +951,7 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
 
     const validatedFilter = validateMetadataFilterDsl(body.metadata_filter);
     const validatedAcl = validateAclGroups(body.acl_groups);
+    const userContext = normalizeUserContext(body.user_context);
 
     await Promise.all([
       assertKbsInWorkspace(req.workspaceId, targetKbIds),
@@ -932,6 +979,7 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
       'x-cancel-on-disconnect': 'true',
     };
     if (llmConnectionId) forwardHeaders['x-llm-connection-id'] = llmConnectionId;
+    attachEndUserHeaders(req, forwardHeaders);
 
     const forwardBody = {
       workspace_id: req.workspaceId,
@@ -946,6 +994,7 @@ router.post('/chat', requireApiKeyScope('chat'), async (req, res, next) => {
       acl_groups: validatedAcl,
       bypass_cache: Boolean(body.bypass_cache),
       history: Array.isArray(body.history) ? body.history : [],
+      ...(userContext ? { user_context: userContext } : {}),
     };
 
     const upstream = await ragFetch(isMulti ? '/chat/multi' : '/chat', {

@@ -19,11 +19,17 @@ import {
   normalizeProcessingConfig,
 } from "@/lib/processing-config";
 import {
+  DEFAULT_COMPANION_GRAPH_CONFIG,
+  DEFAULT_EXACT_MATCH_CONFIG,
   DEFAULT_QUERY_REWRITE_CONFIG,
   DEFAULT_SEMANTIC_CACHE_CONFIG,
+  normalizeCompanionGraphConfig,
+  normalizeExactMatchConfig,
+  normalizeLexicalQueryMode,
   normalizeNeighborWindow,
   normalizeQueryRewriteConfig,
   normalizeSemanticCacheConfig,
+  parseCompanionEdgesForSave,
   parseMetadataFilterToUiState,
   resolveMetadataFilterForSave,
   type MetadataFilterRowDraft,
@@ -35,15 +41,18 @@ import type {
   ChunkRole,
   ChunkSizeWarning,
   ChunkingStrategy,
+  CompanionGraphConfig,
   DocumentChunk,
   DocumentMetadataPatch,
   EmbeddingModel,
+  ExactMatchConfig,
   FreshnessStatus,
   GuardrailConfig,
   KBDocument,
   KbChunkingConfig,
   KbProcessingConfig,
   KnowledgeBase,
+  LexicalQueryMode,
   LLMConnection,
   PlatformGuardrailLimits,
   PromptConfig,
@@ -206,6 +215,14 @@ export function useKbStudio(kbId: string) {
   const [defaultFilterMode, setDefaultFilterMode] = useState<"builder" | "json">("builder");
   const [defaultFilterPairs, setDefaultFilterPairs] = useState<MetadataFilterRowDraft[]>([]);
   const [defaultFilterJson, setDefaultFilterJson] = useState("");
+  const [lexicalQueryMode, setLexicalQueryMode] = useState<LexicalQueryMode>("websearch");
+  const [exactMatchConfig, setExactMatchConfig] = useState<ExactMatchConfig>(
+    DEFAULT_EXACT_MATCH_CONFIG
+  );
+  const [companionGraphConfig, setCompanionGraphConfig] = useState<CompanionGraphConfig>(
+    DEFAULT_COMPANION_GRAPH_CONFIG
+  );
+  const [companionEdgesJson, setCompanionEdgesJson] = useState("");
   const [temperature, setTemperature] = useState(0.2);
   const [maxOutputTokens, setMaxOutputTokens] = useState(2048);
   const [topP, setTopP] = useState(1.0);
@@ -277,6 +294,18 @@ export function useKbStudio(kbId: string) {
     setDefaultFilterMode(parsedFilter.mode);
     setDefaultFilterPairs(parsedFilter.rows);
     setDefaultFilterJson(parsedFilter.jsonText);
+    setLexicalQueryMode(normalizeLexicalQueryMode(loaded.retrieval_config?.lexical_query_mode));
+    const normExact = normalizeExactMatchConfig(loaded.retrieval_config?.exact_match);
+    setExactMatchConfig(normExact);
+    const normCompanion = normalizeCompanionGraphConfig(
+      loaded.retrieval_config?.companion_graph
+    );
+    setCompanionGraphConfig(normCompanion);
+    setCompanionEdgesJson(
+      Object.keys(normCompanion.edges).length > 0
+        ? JSON.stringify(normCompanion.edges, null, 2)
+        : ""
+    );
     setTemperature(loaded.generation_config?.temperature ?? 0.2);
     setMaxOutputTokens(loaded.generation_config?.max_tokens ?? 2048);
     setTopP(loaded.generation_config?.top_p ?? 1.0);
@@ -844,6 +873,9 @@ export function useKbStudio(kbId: string) {
         defaultFilterPairs,
         defaultFilterJson
       );
+      const resolvedCompanionEdges = companionGraphConfig.enabled
+        ? parseCompanionEdgesForSave(companionEdgesJson)
+        : companionGraphConfig.edges;
 
       const payload: Record<string, unknown> = {
         name: editName.trim(),
@@ -871,6 +903,12 @@ export function useKbStudio(kbId: string) {
           mmr_enabled: mmrEnabled,
           mmr_lambda: mmrLambda,
           exclude_expired_documents: excludeExpiredDocuments,
+          lexical_query_mode: lexicalQueryMode,
+          exact_match: exactMatchConfig,
+          companion_graph: {
+            ...companionGraphConfig,
+            edges: resolvedCompanionEdges,
+          },
           default_metadata_filter: resolvedFilter,
         },
         generation_config: {
@@ -1067,6 +1105,12 @@ export function useKbStudio(kbId: string) {
       filterParseDirty = true;
     }
 
+    const savedCompanion = normalizeCompanionGraphConfig(kb.retrieval_config?.companion_graph);
+    const savedCompanionEdgesJson =
+      Object.keys(savedCompanion.edges).length > 0
+        ? JSON.stringify(savedCompanion.edges, null, 2)
+        : "";
+
     return (
       filterParseDirty ||
       editName !== (kb.name || "") ||
@@ -1081,6 +1125,16 @@ export function useKbStudio(kbId: string) {
       minSimilarity !== (kb.retrieval_config?.min_similarity ?? 0.25) ||
       reranker !== ((kb.retrieval_config?.reranker as RerankerType) || "none") ||
       nliEnabled !== Boolean(kb.retrieval_config?.nli_grounding_enabled) ||
+      lexicalQueryMode !== normalizeLexicalQueryMode(kb.retrieval_config?.lexical_query_mode) ||
+      JSON.stringify(exactMatchConfig) !==
+        JSON.stringify(normalizeExactMatchConfig(kb.retrieval_config?.exact_match)) ||
+      companionGraphConfig.enabled !== savedCompanion.enabled ||
+      companionGraphConfig.link_metadata_key !== savedCompanion.link_metadata_key ||
+      companionGraphConfig.seed_top_n !== savedCompanion.seed_top_n ||
+      companionGraphConfig.max_companions !== savedCompanion.max_companions ||
+      JSON.stringify(companionGraphConfig.id_metadata_keys) !==
+        JSON.stringify(savedCompanion.id_metadata_keys) ||
+      companionEdgesJson !== savedCompanionEdgesJson ||
       JSON.stringify(queryRewriteConfig) !==
         JSON.stringify(normalizeQueryRewriteConfig(kb.retrieval_config?.query_rewrite)) ||
       JSON.stringify(semanticCacheConfig) !==
@@ -1153,6 +1207,10 @@ export function useKbStudio(kbId: string) {
     defaultFilterMode,
     defaultFilterPairs,
     defaultFilterJson,
+    lexicalQueryMode,
+    exactMatchConfig,
+    companionGraphConfig,
+    companionEdgesJson,
     temperature,
     maxOutputTokens,
     topP,
@@ -1291,6 +1349,14 @@ export function useKbStudio(kbId: string) {
     setDefaultFilterPairs,
     defaultFilterJson,
     setDefaultFilterJson,
+    lexicalQueryMode,
+    setLexicalQueryMode,
+    exactMatchConfig,
+    setExactMatchConfig,
+    companionGraphConfig,
+    setCompanionGraphConfig,
+    companionEdgesJson,
+    setCompanionEdgesJson,
     temperature,
     setTemperature,
     maxOutputTokens,

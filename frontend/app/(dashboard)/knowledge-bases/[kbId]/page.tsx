@@ -419,6 +419,14 @@ function KnowledgeBaseDetailContent() {
             onDefaultFilterPairsChange={studio.setDefaultFilterPairs}
             defaultFilterJson={studio.defaultFilterJson}
             onDefaultFilterJsonChange={studio.setDefaultFilterJson}
+            lexicalQueryMode={studio.lexicalQueryMode}
+            onLexicalQueryModeChange={studio.setLexicalQueryMode}
+            exactMatchConfig={studio.exactMatchConfig}
+            onExactMatchConfigChange={studio.setExactMatchConfig}
+            companionGraphConfig={studio.companionGraphConfig}
+            onCompanionGraphConfigChange={studio.setCompanionGraphConfig}
+            companionEdgesJson={studio.companionEdgesJson}
+            onCompanionEdgesJsonChange={studio.setCompanionEdgesJson}
             chatConnections={studio.chatConnections}
             defaultLlmId={studio.defaultLlmId}
             onDefaultLlmIdChange={studio.setDefaultLlmId}

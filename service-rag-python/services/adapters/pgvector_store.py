@@ -20,8 +20,55 @@ from schemas.contracts import (
     DocumentChunk,
     RetrievedChunk,
 )
-from services.metadata_filter_dsl import compile_sql_metadata_filter
+from services.exact_lookup import build_relaxed_tsquery_expression
+from services.metadata_filter_dsl import FIELD_KEY_RE, compile_sql_metadata_filter
 from services.ports.vector_store import BaseVectorStore
+
+_MAX_EXACT_META_PROBES = 64
+_MAX_EXACT_PHRASE_TERMS = 30
+
+
+def _build_exact_metadata_probes(
+    metadata_keys: Optional[Sequence[str]],
+    values: Optional[Sequence[str]],
+) -> List[Json]:
+    """Build bounded JSONB containment probes ``{"key": val}`` using ``idx_chunks_metadata``."""
+    clean_keys: List[str] = []
+    seen_keys: set[str] = set()
+    for raw_key in metadata_keys or ():
+        key = str(raw_key or "").strip()
+        if key and FIELD_KEY_RE.match(key) and key not in seen_keys:
+            seen_keys.add(key)
+            clean_keys.append(key)
+
+    if not clean_keys or not values:
+        return []
+
+    variants: List[Any] = []
+    seen_variants: set[Tuple[str, str]] = set()
+    for raw_val in values:
+        val = str(raw_val or "").strip()
+        if not val:
+            continue
+        for cand in (val, val.lower(), val.upper()):
+            tag = ("str", cand)
+            if tag not in seen_variants:
+                seen_variants.add(tag)
+                variants.append(cand)
+        if val.isdigit():
+            int_val = int(val)
+            tag = ("int", str(int_val))
+            if tag not in seen_variants:
+                seen_variants.add(tag)
+                variants.append(int_val)
+
+    probes: List[Json] = []
+    for key in clean_keys:
+        for variant in variants:
+            probes.append(Json({key: variant}))
+            if len(probes) >= _MAX_EXACT_META_PROBES:
+                return probes
+    return probes
 
 _VECTOR_CAST_BY_DIM: Dict[int, str] = {
     384: "vector(384)",
@@ -219,6 +266,11 @@ class PgVectorStore(BaseVectorStore):
         metadata_filter: Optional[Dict[str, Any]] = None,
         acl_groups: Optional[List[str]] = None,
         exclude_expired_documents: bool = True,
+        lexical_query_mode: str = "websearch",
+        exact_terms: Optional[Sequence[str]] = None,
+        exact_metadata_values: Optional[Sequence[str]] = None,
+        exact_metadata_keys: Optional[Sequence[str]] = None,
+        exact_match_weight: float = 0.0,
     ) -> List[RetrievedChunk]:
         if index_version < 1:
             raise ValueError("index_version must be >= 1")
@@ -227,12 +279,30 @@ class PgVectorStore(BaseVectorStore):
         if rrf_k < 1:
             raise ValueError("rrf_k must be >= 1")
 
+        mode_norm = str(lexical_query_mode or "websearch").strip().lower()
+        if mode_norm not in ("websearch", "relaxed_or", "auto"):
+            mode_norm = "websearch"
+
         dsl_sql, dsl_params = compile_sql_metadata_filter(
             metadata_filter,
             acl_groups=acl_groups,
             column_expr="c.metadata",
         )
         vector_literal = format_pgvector_literal(query_embedding, embedding_dim)
+        relaxed_expr = (
+            build_relaxed_tsquery_expression(query_text or "")
+            if mode_norm in ("relaxed_or", "auto")
+            else ""
+        )
+        clean_exact_terms = [
+            str(t).strip()
+            for t in (exact_terms or ())
+            if str(t or "").strip()
+        ][:_MAX_EXACT_PHRASE_TERMS]
+        meta_probes = _build_exact_metadata_probes(
+            exact_metadata_keys, exact_metadata_values
+        )
+
         return await run_db(
             self._hybrid_search_sync,
             workspace_id,
@@ -248,6 +318,11 @@ class PgVectorStore(BaseVectorStore):
             dsl_sql,
             dsl_params,
             bool(exclude_expired_documents),
+            mode_norm,
+            relaxed_expr,
+            clean_exact_terms,
+            meta_probes,
+            float(exact_match_weight),
         )
 
     def _hybrid_search_sync(
@@ -265,6 +340,11 @@ class PgVectorStore(BaseVectorStore):
         dsl_sql: str,
         dsl_params: List[Any],
         exclude_expired_documents: bool,
+        lexical_query_mode: str = "websearch",
+        relaxed_expr: str = "",
+        exact_terms: Optional[List[str]] = None,
+        meta_probes: Optional[List[Json]] = None,
+        exact_match_weight: float = 0.0,
     ) -> List[RetrievedChunk]:
         v_cast = _VECTOR_CAST_BY_DIM.get(int(embedding_dim))
         if not v_cast:
@@ -280,40 +360,104 @@ class PgVectorStore(BaseVectorStore):
             else ""
         )
 
-        sql = f"""
-            WITH ts_input AS (
-                SELECT websearch_to_tsquery('simple', %s::text) AS tsq
+        params: List[Any] = []
+        base_filter_sql = f"""
+            c.workspace_id = %s::uuid
+              AND c.kb_id = %s::uuid
+              AND c.index_version = %s::int
+              AND c.embedding_dim = {dim_int}
+              AND c.chunk_role IN ('standard', 'child')
+              AND c.is_disabled = FALSE
+              AND d.lifecycle_status = 'active'
+              {expiry_where}
+              {extra_where}
+        """
+
+        def _append_base_params() -> None:
+            params.extend([workspace_id, kb_id, index_version, *dsl_params])
+
+        # 1. FTS CTEs
+        if lexical_query_mode == "relaxed_or":
+            fts_ctes = f"""
+            relaxed_ts AS (
+                SELECT to_tsquery('simple', %s::text) AS tsq
                 WHERE %s::float > 0
                   AND length(trim(COALESCE(%s::text, ''))) > 0
             ),
-            vector_top AS (
+            fts_top AS (
                 SELECT
                     c.chunk_id,
-                    ((c.embedding::{v_cast}) <=> (%s::{v_cast}))::float AS v_dist
+                    ts_rank(c.fts, rt.tsq)::float AS f_score
                 FROM public.document_chunks c
                 JOIN public.kb_documents d
                   ON d.id = c.document_id
                  AND d.workspace_id = c.workspace_id
-                WHERE %s::float > 0
-                  AND c.workspace_id = %s::uuid
-                  AND c.kb_id = %s::uuid
-                  AND c.index_version = %s::int
-                  AND c.embedding_dim = {dim_int}
-                  AND c.chunk_role IN ('standard', 'child')
-                  AND c.is_disabled = FALSE
-                  AND c.embedding IS NOT NULL
-                  AND d.lifecycle_status = 'active'
-                  {expiry_where}
-                  {extra_where}
-                ORDER BY (c.embedding::{v_cast}) <=> (%s::{v_cast}) ASC
+                CROSS JOIN relaxed_ts rt
+                WHERE {base_filter_sql}
+                  AND c.fts @@ rt.tsq
+                ORDER BY f_score DESC
                 LIMIT {candidate_limit}
             ),
-            vector_candidates AS (
+            """
+            params.extend([relaxed_expr, fts_weight, relaxed_expr])
+            _append_base_params()
+        elif lexical_query_mode == "auto":
+            fts_ctes = f"""
+            strict_ts AS (
+                SELECT websearch_to_tsquery('simple', %s::text) AS tsq
+                WHERE %s::float > 0
+                  AND length(trim(COALESCE(%s::text, ''))) > 0
+            ),
+            relaxed_ts AS (
+                SELECT to_tsquery('simple', %s::text) AS tsq
+                WHERE %s::float > 0
+                  AND length(trim(COALESCE(%s::text, ''))) > 0
+            ),
+            fts_strict AS (
                 SELECT
-                    vt.chunk_id,
-                    (1.0 - vt.v_dist)::float AS v_sim,
-                    ROW_NUMBER() OVER (ORDER BY vt.v_dist ASC) AS v_rank
-                FROM vector_top vt
+                    c.chunk_id,
+                    ts_rank(c.fts, st.tsq)::float AS f_score
+                FROM public.document_chunks c
+                JOIN public.kb_documents d
+                  ON d.id = c.document_id
+                 AND d.workspace_id = c.workspace_id
+                CROSS JOIN strict_ts st
+                WHERE {base_filter_sql}
+                  AND c.fts @@ st.tsq
+                ORDER BY f_score DESC
+                LIMIT {candidate_limit}
+            ),
+            fts_relaxed AS (
+                SELECT
+                    c.chunk_id,
+                    (ts_rank(c.fts, rt.tsq) * 0.85)::float AS f_score
+                FROM public.document_chunks c
+                JOIN public.kb_documents d
+                  ON d.id = c.document_id
+                 AND d.workspace_id = c.workspace_id
+                CROSS JOIN relaxed_ts rt
+                WHERE NOT EXISTS (SELECT 1 FROM fts_strict)
+                  AND {base_filter_sql}
+                  AND c.fts @@ rt.tsq
+                ORDER BY f_score DESC
+                LIMIT {candidate_limit}
+            ),
+            fts_top AS (
+                SELECT chunk_id, f_score FROM fts_strict
+                UNION ALL
+                SELECT chunk_id, f_score FROM fts_relaxed
+            ),
+            """
+            params.extend([query_text, fts_weight, query_text])
+            params.extend([relaxed_expr, fts_weight, relaxed_expr])
+            _append_base_params()
+            _append_base_params()
+        else:
+            fts_ctes = f"""
+            ts_input AS (
+                SELECT websearch_to_tsquery('simple', %s::text) AS tsq
+                WHERE %s::float > 0
+                  AND length(trim(COALESCE(%s::text, ''))) > 0
             ),
             fts_top AS (
                 SELECT
@@ -324,19 +468,137 @@ class PgVectorStore(BaseVectorStore):
                   ON d.id = c.document_id
                  AND d.workspace_id = c.workspace_id
                 CROSS JOIN ts_input ti
-                WHERE c.workspace_id = %s::uuid
-                  AND c.kb_id = %s::uuid
-                  AND c.index_version = %s::int
-                  AND c.embedding_dim = {dim_int}
-                  AND c.chunk_role IN ('standard', 'child')
-                  AND c.is_disabled = FALSE
+                WHERE {base_filter_sql}
                   AND c.fts @@ ti.tsq
-                  AND d.lifecycle_status = 'active'
-                  {expiry_where}
-                  {extra_where}
                 ORDER BY f_score DESC
                 LIMIT {candidate_limit}
             ),
+            """
+            params.extend([query_text, fts_weight, query_text])
+            _append_base_params()
+
+        # 2. Vector CTEs
+        vector_ctes = f"""
+            vector_top AS (
+                SELECT
+                    c.chunk_id,
+                    ((c.embedding::{v_cast}) <=> (%s::{v_cast}))::float AS v_dist
+                FROM public.document_chunks c
+                JOIN public.kb_documents d
+                  ON d.id = c.document_id
+                 AND d.workspace_id = c.workspace_id
+                WHERE %s::float > 0
+                  AND {base_filter_sql}
+                  AND c.embedding IS NOT NULL
+                ORDER BY (c.embedding::{v_cast}) <=> (%s::{v_cast}) ASC
+                LIMIT {candidate_limit}
+            ),
+            vector_candidates AS (
+                SELECT
+                    vt.chunk_id,
+                    (1.0 - vt.v_dist)::float AS v_sim,
+                    ROW_NUMBER() OVER (ORDER BY vt.v_dist ASC) AS v_rank
+                FROM vector_top vt
+            ),
+        """
+        params.extend([vector_literal, vector_weight])
+        _append_base_params()
+        params.append(vector_literal)
+
+        # 3. Exact metadata + phrase lookup CTEs
+        phrases = list(exact_terms or ())
+        probes = list(meta_probes or ())
+        if float(exact_match_weight) > 0.0 and (phrases or probes):
+            exact_branches: List[str] = []
+            exact_sub_ctes: List[str] = []
+            if probes:
+                meta_or_sql = " OR ".join("c.metadata @> %s::jsonb" for _ in probes)
+                exact_sub_ctes.append(
+                    f"""
+                    exact_meta_hits AS (
+                        SELECT
+                            c.chunk_id,
+                            1.5::float AS e_score
+                        FROM public.document_chunks c
+                        JOIN public.kb_documents d
+                          ON d.id = c.document_id
+                         AND d.workspace_id = c.workspace_id
+                        WHERE {base_filter_sql}
+                          AND ({meta_or_sql})
+                    )
+                    """
+                )
+                _append_base_params()
+                params.extend(probes)
+                exact_branches.append("SELECT chunk_id, e_score FROM exact_meta_hits")
+
+            if phrases:
+                exact_sub_ctes.append(
+                    f"""
+                    exact_phrase_ts AS (
+                        SELECT DISTINCT phraseto_tsquery('simple', t) AS tsq
+                        FROM unnest(%s::text[]) AS t
+                        WHERE length(trim(t)) > 0
+                          AND phraseto_tsquery('simple', t) <> ''::tsquery
+                    ),
+                    exact_phrase_hits AS (
+                        SELECT
+                            c.chunk_id,
+                            (0.8 + MAX(ts_rank(c.fts, ep.tsq)))::float AS e_score
+                        FROM public.document_chunks c
+                        JOIN public.kb_documents d
+                          ON d.id = c.document_id
+                         AND d.workspace_id = c.workspace_id
+                        JOIN exact_phrase_ts ep ON c.fts @@ ep.tsq
+                        WHERE {base_filter_sql}
+                        GROUP BY c.chunk_id
+                    )
+                    """
+                )
+                params.append(phrases)
+                _append_base_params()
+                exact_branches.append("SELECT chunk_id, e_score FROM exact_phrase_hits")
+
+            exact_ctes = (
+                ",".join(exact_sub_ctes)
+                + f""",
+                exact_combined AS (
+                    {" UNION ALL ".join(exact_branches)}
+                ),
+                exact_top AS (
+                    SELECT
+                        chunk_id,
+                        SUM(e_score)::float AS e_score
+                    FROM exact_combined
+                    GROUP BY chunk_id
+                    ORDER BY e_score DESC, chunk_id ASC
+                    LIMIT {candidate_limit}
+                ),
+                exact_candidates AS (
+                    SELECT
+                        et.chunk_id,
+                        et.e_score,
+                        ROW_NUMBER() OVER (ORDER BY et.e_score DESC, et.chunk_id ASC) AS e_rank
+                    FROM exact_top et
+                ),
+                """
+            )
+        else:
+            exact_ctes = """
+            exact_candidates AS (
+                SELECT
+                    NULL::text AS chunk_id,
+                    0.0::float AS e_score,
+                    0::bigint AS e_rank
+                WHERE FALSE
+            ),
+            """
+
+        sql = f"""
+            WITH
+            {fts_ctes}
+            {vector_ctes}
+            {exact_ctes}
             fts_candidates AS (
                 SELECT
                     ft.chunk_id,
@@ -346,16 +608,19 @@ class PgVectorStore(BaseVectorStore):
             ),
             top_fused AS (
                 SELECT
-                    COALESCE(v.chunk_id, f.chunk_id) AS chunk_id,
+                    COALESCE(v.chunk_id, f.chunk_id, e.chunk_id) AS chunk_id,
                     COALESCE(v.v_sim, 0.0)::float AS vector_similarity,
                     COALESCE(f.f_score, 0.0)::float AS fts_rank,
+                    COALESCE(e.e_score, 0.0)::float AS exact_match_score,
                     (
                         COALESCE(%s::float / (%s::int + v.v_rank), 0.0) +
-                        COALESCE(%s::float / (%s::int + f.f_rank), 0.0)
+                        COALESCE(%s::float / (%s::int + f.f_rank), 0.0) +
+                        COALESCE(%s::float / (%s::int + e.e_rank), 0.0)
                     )::float AS rrf_score
                 FROM vector_candidates v
                 FULL OUTER JOIN fts_candidates f ON f.chunk_id = v.chunk_id
-                ORDER BY rrf_score DESC, vector_similarity DESC
+                FULL OUTER JOIN exact_candidates e ON e.chunk_id = COALESCE(v.chunk_id, f.chunk_id)
+                ORDER BY rrf_score DESC, exact_match_score DESC, vector_similarity DESC
                 LIMIT %s::int
             )
             SELECT
@@ -369,32 +634,23 @@ class PgVectorStore(BaseVectorStore):
                 dc.metadata,
                 tf.vector_similarity,
                 tf.fts_rank,
+                tf.exact_match_score,
                 tf.rrf_score
             FROM top_fused tf
             JOIN public.document_chunks dc ON dc.chunk_id = tf.chunk_id
             JOIN public.kb_documents d ON d.id = dc.document_id
-            ORDER BY tf.rrf_score DESC, tf.vector_similarity DESC
+            ORDER BY tf.rrf_score DESC, tf.exact_match_score DESC, tf.vector_similarity DESC
         """
-        params: Tuple[Any, ...] = (
-            query_text,
-            fts_weight,
-            query_text,
-            vector_literal,
-            vector_weight,
-            workspace_id,
-            kb_id,
-            index_version,
-            *dsl_params,
-            vector_literal,
-            workspace_id,
-            kb_id,
-            index_version,
-            *dsl_params,
-            vector_weight,
-            rrf_k,
-            fts_weight,
-            rrf_k,
-            top_k,
+        params.extend(
+            [
+                vector_weight,
+                rrf_k,
+                fts_weight,
+                rrf_k,
+                exact_match_weight,
+                rrf_k,
+                top_k,
+            ]
         )
 
         with self._connect() as conn:
@@ -402,7 +658,7 @@ class PgVectorStore(BaseVectorStore):
                 cur.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
                 cur.execute("SET LOCAL hnsw.ef_search = %s", (str(ef_search),))
                 cur.execute("SET LOCAL hnsw.max_scan_tuples = '20000'")
-                cur.execute(sql, params)
+                cur.execute(sql, tuple(params))
                 rows = cur.fetchall()
             conn.commit()
 
@@ -418,6 +674,7 @@ class PgVectorStore(BaseVectorStore):
                 metadata=dict(row["metadata"] or {}),
                 vector_similarity=float(row["vector_similarity"] or 0.0),
                 fts_rank=float(row["fts_rank"] or 0.0),
+                exact_match_score=float(row["exact_match_score"] or 0.0),
                 rrf_score=float(row["rrf_score"] or 0.0),
                 rerank_score=None,
             )
@@ -691,6 +948,116 @@ class PgVectorStore(BaseVectorStore):
             chunk = self._row_to_document_chunk(row)
             out[(chunk.document_id, chunk.chunk_index)] = chunk
         return out
+
+    async def fetch_chunks_by_metadata_values(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        index_version: int,
+        metadata_keys: Sequence[str],
+        values: Sequence[str],
+        limit: int = 12,
+        metadata_filter: Optional[Dict[str, Any]] = None,
+        acl_groups: Optional[List[str]] = None,
+        exclude_expired_documents: bool = True,
+    ) -> List[RetrievedChunk]:
+        probes = _build_exact_metadata_probes(metadata_keys, values)
+        dsl_sql, dsl_params = compile_sql_metadata_filter(
+            metadata_filter,
+            acl_groups=acl_groups,
+            column_expr="c.metadata",
+        )
+        if not probes or limit < 1:
+            return []
+        return await run_db(
+            self._fetch_chunks_by_metadata_values_sync,
+            workspace_id,
+            kb_id,
+            int(index_version),
+            probes,
+            int(limit),
+            dsl_sql,
+            dsl_params,
+            bool(exclude_expired_documents),
+        )
+
+    def _fetch_chunks_by_metadata_values_sync(
+        self,
+        workspace_id: str,
+        kb_id: str,
+        index_version: int,
+        probes: List[Json],
+        limit: int,
+        dsl_sql: str,
+        dsl_params: List[Any],
+        exclude_expired_documents: bool,
+    ) -> List[RetrievedChunk]:
+        meta_or_sql = " OR ".join("c.metadata @> %s::jsonb" for _ in probes)
+        extra_where = f"AND ({dsl_sql})" if dsl_sql else ""
+        expiry_where = (
+            "AND (d.expires_at IS NULL OR d.expires_at > NOW())"
+            if exclude_expired_documents
+            else ""
+        )
+        sql = f"""
+            SELECT
+                c.chunk_id,
+                c.document_id::text AS document_id,
+                d.filename,
+                c.chunk_index,
+                c.chunk_role,
+                c.parent_chunk_id,
+                c.content,
+                c.metadata
+            FROM public.document_chunks c
+            JOIN public.kb_documents d
+              ON d.id = c.document_id
+             AND d.workspace_id = c.workspace_id
+            WHERE c.workspace_id = %s::uuid
+              AND c.kb_id = %s::uuid
+              AND c.index_version = %s::int
+              AND c.chunk_role IN ('standard', 'child')
+              AND c.is_disabled = FALSE
+              AND d.lifecycle_status = 'active'
+              {expiry_where}
+              {extra_where}
+              AND ({meta_or_sql})
+            ORDER BY c.chunk_index ASC, c.chunk_id ASC
+            LIMIT %s::int
+        """
+        params: Tuple[Any, ...] = (
+            workspace_id,
+            kb_id,
+            index_version,
+            *dsl_params,
+            *probes,
+            limit,
+        )
+        with self._connect() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+            conn.commit()
+
+        return [
+            RetrievedChunk(
+                chunk_id=str(row["chunk_id"]),
+                document_id=str(row["document_id"]),
+                filename=str(row["filename"]),
+                chunk_index=int(row["chunk_index"]),
+                chunk_role=row.get("chunk_role") or "standard",
+                parent_chunk_id=row.get("parent_chunk_id"),
+                content=str(row["content"]),
+                metadata=dict(row["metadata"] or {}),
+                vector_similarity=0.0,
+                fts_rank=0.0,
+                exact_match_score=0.0,
+                rrf_score=0.0,
+                rerank_score=None,
+            )
+            for row in rows
+        ]
 
     async def delete_stale_document_chunks(
         self,

@@ -140,6 +140,15 @@ class OpenAICompatProvider(BaseHttpLLMProvider):
             payload["temperature"] = float(temperature)
             if top_p is not None:
                 payload["top_p"] = float(top_p)
+            if provider in ("lmstudio", "vllm", "ollama", "custom_openai"):
+                rep_penalty = (self.config.default_params or {}).get("repetition_penalty")
+                if rep_penalty is not None:
+                    try:
+                        rp_val = float(rep_penalty)
+                        if 1.0 <= rp_val <= 2.0:
+                            payload["repetition_penalty"] = rp_val
+                    except (TypeError, ValueError):
+                        pass
 
         if stream and include_stream_options and not self.config.request_adapter.get("disable_stream_options"):
             payload["stream_options"] = {"include_usage": True}

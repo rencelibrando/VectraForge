@@ -17,6 +17,8 @@ from schemas.regex_safety import (
 SUPPORTED_EMBEDDING_DIMS: FrozenSet[int] = frozenset({384, 512, 768, 1024, 1536, 3072})
 TabularMode = Literal["markdown_table", "row_kv_records"]
 OcrMode = Literal["scanned_only", "embedded_images", "force_all"]
+LexicalQueryMode = Literal["websearch", "relaxed_or", "auto"]
+ExactMatchPreset = Literal["legal_citations", "codes_and_ids"]
 PiiEntityName = Literal["email", "phone", "credit_card", "ssn_id"]
 ChunkingStrategy = Literal[
     "recursive",
@@ -341,6 +343,143 @@ class ContextExpandConfig(BaseModel):
     mmr_lambda: float = Field(default=0.7, ge=0.0, le=1.0)
 
 
+_METADATA_KEY_PATTERN = r"^[a-zA-Z0-9_.\-]{1,64}$"
+MAX_COMPANION_GRAPH_KEYS = 500
+MAX_COMPANION_LINKS_PER_KEY = 20
+
+
+class ExactMatchRule(BaseModel):
+    """Validated custom regex rule for exact identifier extraction during retrieval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    pattern: str
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, value: str) -> str:
+        return normalize_custom_pii_label(value)
+
+    @field_validator("pattern")
+    @classmethod
+    def _validate_pattern(cls, value: str) -> str:
+        validate_safe_regex(value)
+        return value
+
+
+class ExactMatchConfig(BaseModel):
+    """Per-KB configuration for exact identifier, number, and citation lookup."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    weight: float = Field(default=2.5, ge=0.0, le=5.0)
+    presets: List[ExactMatchPreset] = Field(
+        default_factory=lambda: ["legal_citations", "codes_and_ids"]
+    )
+    metadata_keys: List[str] = Field(
+        default_factory=lambda: [
+            "identifier",
+            "article_id",
+            "article_number",
+            "gr_number",
+            "case_uid",
+            "code",
+        ],
+        max_length=16,
+    )
+    custom_patterns: List[ExactMatchRule] = Field(
+        default_factory=list,
+        max_length=MAX_CUSTOM_PII_RULES,
+    )
+    max_terms: int = Field(default=12, ge=1, le=30)
+
+    @field_validator("metadata_keys")
+    @classmethod
+    def _validate_metadata_keys(cls, value: List[str]) -> List[str]:
+        import re
+
+        key_re = re.compile(_METADATA_KEY_PATTERN)
+        cleaned: List[str] = []
+        seen = set()
+        for raw in value:
+            key = str(raw or "").strip()
+            if not key or not key_re.match(key):
+                raise ValueError(f"Invalid exact_match metadata key '{raw}'.")
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        return cleaned
+
+
+class CompanionGraphConfig(BaseModel):
+    """Declarative cross-reference companion graph expanded after primary retrieval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    id_metadata_keys: List[str] = Field(
+        default_factory=lambda: ["identifier", "article_id", "code"],
+        max_length=8,
+    )
+    link_metadata_key: str = Field(
+        default="related_ids",
+        pattern=_METADATA_KEY_PATTERN,
+    )
+    edges: Dict[str, List[str]] = Field(default_factory=dict)
+    seed_top_n: int = Field(default=4, ge=1, le=8)
+    max_companions: int = Field(default=4, ge=1, le=12)
+
+    @field_validator("id_metadata_keys")
+    @classmethod
+    def _validate_id_keys(cls, value: List[str]) -> List[str]:
+        import re
+
+        key_re = re.compile(_METADATA_KEY_PATTERN)
+        cleaned: List[str] = []
+        seen = set()
+        for raw in value:
+            key = str(raw or "").strip()
+            if not key or not key_re.match(key):
+                raise ValueError(f"Invalid companion_graph metadata key '{raw}'.")
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        return cleaned or ["identifier"]
+
+    @field_validator("edges")
+    @classmethod
+    def _validate_edges(cls, value: Dict[str, List[str]]) -> Dict[str, List[str]]:
+        if len(value) > MAX_COMPANION_GRAPH_KEYS:
+            raise ValueError(
+                f"companion_graph.edges cannot exceed {MAX_COMPANION_GRAPH_KEYS} source keys."
+            )
+        cleaned: Dict[str, List[str]] = {}
+        for raw_src, raw_targets in value.items():
+            src = str(raw_src or "").strip()
+            if not src or len(src) > 120:
+                raise ValueError(f"Invalid companion_graph source identifier '{raw_src}'.")
+            if not isinstance(raw_targets, list):
+                raise ValueError(f"companion_graph.edges['{src}'] must be a list of strings.")
+            if len(raw_targets) > MAX_COMPANION_LINKS_PER_KEY:
+                raise ValueError(
+                    f"companion_graph.edges['{src}'] cannot exceed {MAX_COMPANION_LINKS_PER_KEY} targets."
+                )
+            targets: List[str] = []
+            seen = set()
+            for raw_t in raw_targets:
+                t = str(raw_t or "").strip()
+                if not t or len(t) > 120:
+                    raise ValueError(f"Invalid companion target identifier '{raw_t}'.")
+                if t != src and t not in seen:
+                    seen.add(t)
+                    targets.append(t)
+            if targets:
+                cleaned[src] = targets
+        return cleaned
+
+
 MetadataFilterExpr = Dict[str, Any]
 
 
@@ -364,6 +503,9 @@ class RetrievalConfig(BaseModel):
     mmr_enabled: bool = False
     mmr_lambda: float = Field(default=0.7, ge=0.0, le=1.0)
     exclude_expired_documents: bool = True
+    lexical_query_mode: LexicalQueryMode = "websearch"
+    exact_match: ExactMatchConfig = Field(default_factory=ExactMatchConfig)
+    companion_graph: CompanionGraphConfig = Field(default_factory=CompanionGraphConfig)
 
 
 class MultiKbRetrieveRequest(BaseModel):
@@ -394,6 +536,7 @@ class MultiKbChatRequest(BaseModel):
     stream: bool = True
     include_citations: bool = True
     history: List[Dict[str, str]] = Field(default_factory=list)
+    user_context: Optional[str] = Field(default=None, max_length=1500)
     metadata_filter: Optional[MetadataFilterExpr] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
     bypass_cache: bool = False
@@ -414,6 +557,7 @@ class RetrievedChunk(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     vector_similarity: float = 0.0
     fts_rank: float = 0.0
+    exact_match_score: float = 0.0
     rrf_score: float = 0.0
     rerank_score: Optional[float] = None
 
@@ -443,6 +587,7 @@ class ContextState(BaseModel):
     bypass_cache: bool = False
     cache_hit: bool = False
     exclude_expired_documents: bool = True
+    user_context: Optional[str] = None
     system_prompt: str = ""
     retrieval_config: Dict[str, Any] = Field(default_factory=dict)
     prompt_config: Dict[str, Any] = Field(default_factory=dict)

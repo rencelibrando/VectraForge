@@ -40,7 +40,7 @@ def _resolve_gateway_config() -> tuple[str, str]:
         except Exception:
             secret = ""
     if not gateway_url:
-        gateway_url = "http://127.0.0.1:4000"
+        gateway_url = "http://127.0.0.1:4010"
     return gateway_url.rstrip("/"), secret
 
 

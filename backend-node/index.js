@@ -45,7 +45,7 @@ dotenv.config({ path: rootEnvPath, quiet: true });
 dotenv.config({ quiet: true });
 
 const app = express();
-const port = process.env.PORT || 4000;
+const port = process.env.PORT || 4010;
 const jsonBodyLimit = process.env.JSON_BODY_LIMIT || '1mb';
 
 if (!process.env.TZ) {

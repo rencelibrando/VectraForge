@@ -4,7 +4,7 @@
  */
 
 export function getRagServiceUrl() {
-  return (process.env.RAG_SERVICE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+  return (process.env.RAG_SERVICE_URL || 'http://127.0.0.1:8010').replace(/\/$/, '');
 }
 
 export function getInternalServiceSecret() {

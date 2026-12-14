@@ -79,6 +79,7 @@ class ChatRequest(BaseModel):
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
     bypass_cache: bool = False
     history: List[ChatHistoryTurn] = Field(default_factory=list)
+    user_context: Optional[str] = Field(default=None, max_length=1500)
     api_key_id: Optional[str] = None
 
 
@@ -145,6 +146,7 @@ def _build_initial_state(
         acl_groups=acl_groups,
         bypass_cache=bool(payload.bypass_cache),
         exclude_expired_documents=bool(r_cfg.get("exclude_expired_documents", True)),
+        user_context=payload.user_context,
         system_prompt=str(kb.get("system_prompt") or ""),
         retrieval_config=r_cfg,
         prompt_config=dict(kb.get("prompt_config") or {}),
@@ -654,6 +656,7 @@ async def _run_multi_streaming_job(
             include_citations=payload.include_citations,
             session_id=payload.session_id,
             client_history=list(payload.history or []),
+            user_context=payload.user_context,
             queue_manager=queue_manager,
             session_context_loader=load_session_ctx,
             user_id=user_id,
@@ -836,6 +839,7 @@ async def chat_multi_kb(
                 include_citations=payload.include_citations,
                 session_id=payload.session_id,
                 client_history=list(payload.history or []),
+                user_context=payload.user_context,
                 queue_manager=queue_manager,
                 session_context_loader=load_session_ctx_json,
                 user_id=x_user_id,

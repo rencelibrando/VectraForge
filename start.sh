@@ -52,10 +52,10 @@ TUNNEL_PID_FILE="${LOG_DIR}/tunnel.pid"
 SESSION="${TMUX_SESSION:-vectraforge}"
 DEVTUNNEL_NAME="${DEVTUNNEL_NAME:-vectraforge-tunnel}"
 
-FRONTEND_PORT="${FRONTEND_PORT:-3000}"
-BACKEND_PORT="${PORT:-4000}"
+FRONTEND_PORT="${FRONTEND_PORT:-3010}"
+BACKEND_PORT="${PORT:-4010}"
 RAG_HOST="${UVICORN_HOST:-127.0.0.1}"
-DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8000")"
+DEFAULT_RAG_PORT="$(parse_url_port "${RAG_SERVICE_URL:-}" "8010")"
 RAG_PORT="${RAG_PORT:-${UVICORN_PORT:-${DEFAULT_RAG_PORT}}}"
 
 SUPABASE_API_PORT="$(parse_url_port "${SUPABASE_URL:-}" "54421")"
@@ -362,7 +362,7 @@ start_frontend() {
     export FORCE_COLOR=1
     export COLORTERM=truecolor
     export NEXT_TELEMETRY_DISABLED=1
-    exec npm run dev -- --port '${FRONTEND_PORT}'
+    exec npm run dev
   " </dev/null >> "${FRONTEND_LOG}" 2>&1 &
 }
 

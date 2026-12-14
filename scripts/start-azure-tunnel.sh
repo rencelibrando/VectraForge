@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # VectraForge - Azure Tunneling Launcher for Local Services
-# Exposes Python RAG Service (port 8000) and Local Supabase (port 54421) to the public internet
+# Exposes Node.js Backend Gateway (port 4010) and Local Supabase (port 54421) to the public internet
 # so your Azure-hosted frontend and backend can reach them securely.
 
 set -e
@@ -40,11 +40,11 @@ fi
 devtunnel show "${DEVTUNNEL_NAME}" >/dev/null 2>&1 || devtunnel create "${DEVTUNNEL_NAME}" -a --allow-anonymous
 
 # Add ports if not added (configured with http protocol to prevent raw TCP window stalls)
-devtunnel port create "${DEVTUNNEL_NAME}" -p 4000 --protocol http >/dev/null 2>&1 || true
+devtunnel port create "${DEVTUNNEL_NAME}" -p 4010 --protocol http >/dev/null 2>&1 || true
 devtunnel port create "${DEVTUNNEL_NAME}" -p 54421 --protocol http >/dev/null 2>&1 || true
 
 echo -e "${GREEN}[✔] Ports configured:${RESET}"
-echo -e "  - Port 4000  (Node.js Backend Gateway)"
+echo -e "  - Port 4010  (Node.js Backend Gateway)"
 echo -e "  - Port 54421 (Local Supabase API Gateway)"
 echo -e "\n${BOLD}${YELLOW}Run 'devtunnel show ${DEVTUNNEL_NAME}' to inspect your public tunnel URLs.${RESET}"
 

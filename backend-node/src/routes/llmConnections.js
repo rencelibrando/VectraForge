@@ -265,6 +265,17 @@ function validateDefaultParams(rawParams) {
     }
     params.top_p = topP;
   }
+  if (params.repetition_penalty !== undefined && params.repetition_penalty !== null) {
+    const rep = Number(params.repetition_penalty);
+    if (!Number.isFinite(rep) || rep < 1 || rep > 2) {
+      throw createHttpError(
+        400,
+        'default_params.repetition_penalty must be between 1 and 2.',
+        'VALIDATION_ERROR'
+      );
+    }
+    params.repetition_penalty = rep;
+  }
   return params;
 }
 

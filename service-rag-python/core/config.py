@@ -39,7 +39,7 @@ INTERNAL_SERVICE_SECRET = os.getenv("INTERNAL_SERVICE_SECRET", "").strip()
 CREDENTIALS_ENCRYPTION_KEY = os.getenv("CREDENTIALS_ENCRYPTION_KEY", "").strip()
 ALLOWED_ORIGINS = [
     origin.strip()
-    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3010").split(",")
     if origin.strip()
 ]
 ALLOW_PRIVATE_MODEL_URLS = os.getenv("ALLOW_PRIVATE_MODEL_URLS", "false").strip().lower() == "true"

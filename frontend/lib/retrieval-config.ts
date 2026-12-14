@@ -1,4 +1,8 @@
 import type {
+  CompanionGraphConfig,
+  ExactMatchConfig,
+  ExactMatchPreset,
+  LexicalQueryMode,
   MetadataFilterExpr,
   MetadataFilterOperator,
   QueryRewriteConfig,
@@ -33,6 +37,145 @@ export const DEFAULT_SEMANTIC_CACHE_CONFIG: SemanticCacheConfig = {
   ttl_seconds: 3600,
   cache_multi_turn: false,
 };
+
+export const DEFAULT_EXACT_MATCH_CONFIG: ExactMatchConfig = {
+  enabled: false,
+  weight: 2.5,
+  presets: ["legal_citations", "codes_and_ids"],
+  metadata_keys: [
+    "identifier",
+    "article_id",
+    "article_number",
+    "gr_number",
+    "case_uid",
+    "code",
+  ],
+  custom_patterns: [],
+  max_terms: 12,
+};
+
+export const DEFAULT_COMPANION_GRAPH_CONFIG: CompanionGraphConfig = {
+  enabled: false,
+  id_metadata_keys: ["identifier", "article_id", "code"],
+  link_metadata_key: "related_ids",
+  edges: {},
+  seed_top_n: 4,
+  max_companions: 4,
+};
+
+export const LEXICAL_QUERY_MODE_OPTIONS: Array<{ value: LexicalQueryMode; label: string }> = [
+  { value: "websearch", label: "Websearch (Strict AND)" },
+  { value: "auto", label: "Auto Fallback (Strict -> Relaxed OR)" },
+  { value: "relaxed_or", label: "Relaxed OR (Stopwords Stripped)" },
+];
+
+export const EXACT_MATCH_PRESET_OPTIONS: Array<{ value: ExactMatchPreset; label: string }> = [
+  { value: "legal_citations", label: "Legal Citations (Art., Sec., R.A., G.R.)" },
+  { value: "codes_and_ids", label: "Codes & IDs (ISO-27001, RFC, ERR)" },
+];
+
+export function normalizeLexicalQueryMode(raw?: unknown): LexicalQueryMode {
+  const mode = String(raw || "").trim().toLowerCase();
+  if (mode === "relaxed_or" || mode === "auto") return mode;
+  return "websearch";
+}
+
+export function normalizeExactMatchConfig(raw?: Partial<ExactMatchConfig> | null): ExactMatchConfig {
+  const weight = Number(raw?.weight ?? DEFAULT_EXACT_MATCH_CONFIG.weight);
+  const maxTerms = Number(raw?.max_terms ?? DEFAULT_EXACT_MATCH_CONFIG.max_terms);
+  const presets = Array.isArray(raw?.presets)
+    ? raw.presets.filter(
+        (p): p is ExactMatchPreset => p === "legal_citations" || p === "codes_and_ids"
+      )
+    : [...DEFAULT_EXACT_MATCH_CONFIG.presets];
+  const metadataKeys = Array.isArray(raw?.metadata_keys)
+    ? raw.metadata_keys.map((k) => String(k || "").trim()).filter(Boolean)
+    : [...DEFAULT_EXACT_MATCH_CONFIG.metadata_keys];
+  const customPatterns = Array.isArray(raw?.custom_patterns)
+    ? raw.custom_patterns
+        .filter((r) => r && typeof r.label === "string" && typeof r.pattern === "string")
+        .map((r) => ({ label: r.label.trim(), pattern: r.pattern }))
+        .slice(0, 10)
+    : [];
+
+  return {
+    enabled: Boolean(raw?.enabled ?? false),
+    weight: Number.isFinite(weight) ? Math.max(0, Math.min(5, Number(weight.toFixed(2)))) : 2.5,
+    presets: [...new Set(presets)],
+    metadata_keys: [...new Set(metadataKeys)].slice(0, 16),
+    custom_patterns: customPatterns,
+    max_terms: Number.isFinite(maxTerms) ? Math.max(1, Math.min(30, Math.round(maxTerms))) : 12,
+  };
+}
+
+export function normalizeCompanionGraphConfig(
+  raw?: Partial<CompanionGraphConfig> | null
+): CompanionGraphConfig {
+  const seedTopN = Number(raw?.seed_top_n ?? DEFAULT_COMPANION_GRAPH_CONFIG.seed_top_n);
+  const maxCompanions = Number(
+    raw?.max_companions ?? DEFAULT_COMPANION_GRAPH_CONFIG.max_companions
+  );
+  const idKeys = Array.isArray(raw?.id_metadata_keys)
+    ? raw.id_metadata_keys.map((k) => String(k || "").trim()).filter(Boolean)
+    : [...DEFAULT_COMPANION_GRAPH_CONFIG.id_metadata_keys];
+  const linkKey =
+    typeof raw?.link_metadata_key === "string" && raw.link_metadata_key.trim()
+      ? raw.link_metadata_key.trim()
+      : DEFAULT_COMPANION_GRAPH_CONFIG.link_metadata_key;
+  const edges: Record<string, string[]> = {};
+  if (raw?.edges && typeof raw.edges === "object" && !Array.isArray(raw.edges)) {
+    for (const [src, targets] of Object.entries(raw.edges)) {
+      const cleanSrc = src.trim();
+      if (!cleanSrc || !Array.isArray(targets)) continue;
+      const cleanTargets = [
+        ...new Set(targets.map((t) => String(t || "").trim()).filter((t) => t && t !== cleanSrc)),
+      ].slice(0, 20);
+      if (cleanTargets.length > 0) {
+        edges[cleanSrc] = cleanTargets;
+      }
+    }
+  }
+
+  return {
+    enabled: Boolean(raw?.enabled ?? false),
+    id_metadata_keys: idKeys.length > 0 ? [...new Set(idKeys)].slice(0, 8) : ["identifier"],
+    link_metadata_key: linkKey,
+    edges,
+    seed_top_n: Number.isFinite(seedTopN) ? Math.max(1, Math.min(8, Math.round(seedTopN))) : 4,
+    max_companions: Number.isFinite(maxCompanions)
+      ? Math.max(1, Math.min(12, Math.round(maxCompanions)))
+      : 4,
+  };
+}
+
+export function parseCompanionEdgesForSave(jsonText: string): Record<string, string[]> {
+  const trimmed = jsonText.trim();
+  if (!trimmed) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error("Companion Graph Edges JSON syntax is invalid.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error('Companion Graph Edges JSON must be an object (e.g. { "RA386-ART1191": ["RA386-ART1170"] }).');
+  }
+  const out: Record<string, string[]> = {};
+  for (const [rawSrc, rawTargets] of Object.entries(parsed as Record<string, unknown>)) {
+    const src = rawSrc.trim();
+    if (!src) continue;
+    if (!Array.isArray(rawTargets)) {
+      throw new Error(`Companion targets for '${src}' must be a string array.`);
+    }
+    const cleanTargets = [
+      ...new Set(rawTargets.map((t) => String(t || "").trim()).filter((t) => t && t !== src)),
+    ];
+    if (cleanTargets.length > 0) {
+      out[src] = cleanTargets;
+    }
+  }
+  return out;
+}
 
 export function normalizeQueryRewriteConfig(raw?: Partial<QueryRewriteConfig> | null): QueryRewriteConfig {
   const count = Number(raw?.multi_query_count ?? 1);

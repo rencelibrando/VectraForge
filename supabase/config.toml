@@ -70,12 +70,12 @@ max_indexes = 5
 
 [auth]
 enabled = true
-site_url = "http://127.0.0.1:3000"
+site_url = "http://127.0.0.1:3010"
 additional_redirect_urls = [
-  "https://127.0.0.1:3000",
-  "http://localhost:3000",
-  "http://localhost:3000/**",
-  "http://127.0.0.1:3000/**",
+  "https://127.0.0.1:3010",
+  "http://localhost:3010",
+  "http://localhost:3010/**",
+  "http://127.0.0.1:3010/**",
   "https://vectraforge.vercel.app",
   "https://vectraforge.vercel.app/**",
   "https://vectraforge-civilex.vercel.app",

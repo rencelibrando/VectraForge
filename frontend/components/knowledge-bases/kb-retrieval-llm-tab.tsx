@@ -16,12 +16,18 @@ import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  EXACT_MATCH_PRESET_OPTIONS,
   FILTER_OPERATOR_OPTIONS,
+  LEXICAL_QUERY_MODE_OPTIONS,
   buildMetadataFilterFromRows,
   parseMetadataFilterToUiState,
   type MetadataFilterRowDraft,
 } from "@/lib/retrieval-config";
 import type {
+  CompanionGraphConfig,
+  ExactMatchConfig,
+  ExactMatchPreset,
+  LexicalQueryMode,
   LLMConnection,
   MetadataFilterOperator,
   QueryRewriteConfig,
@@ -67,6 +73,14 @@ interface KbRetrievalLlmTabProps {
   onDefaultFilterPairsChange: React.Dispatch<React.SetStateAction<MetadataFilterRowDraft[]>>;
   defaultFilterJson: string;
   onDefaultFilterJsonChange: (val: string) => void;
+  lexicalQueryMode: LexicalQueryMode;
+  onLexicalQueryModeChange: (val: LexicalQueryMode) => void;
+  exactMatchConfig: ExactMatchConfig;
+  onExactMatchConfigChange: (val: ExactMatchConfig) => void;
+  companionGraphConfig: CompanionGraphConfig;
+  onCompanionGraphConfigChange: (val: CompanionGraphConfig) => void;
+  companionEdgesJson: string;
+  onCompanionEdgesJsonChange: (val: string) => void;
   chatConnections: LLMConnection[];
   defaultLlmId: string;
   onDefaultLlmIdChange: (val: string) => void;
@@ -140,6 +154,14 @@ export function KbRetrievalLlmTab({
   onDefaultFilterPairsChange,
   defaultFilterJson,
   onDefaultFilterJsonChange,
+  lexicalQueryMode,
+  onLexicalQueryModeChange,
+  exactMatchConfig,
+  onExactMatchConfigChange,
+  companionGraphConfig,
+  onCompanionGraphConfigChange,
+  companionEdgesJson,
+  onCompanionEdgesJsonChange,
   chatConnections,
   defaultLlmId,
   onDefaultLlmIdChange,
@@ -265,7 +287,7 @@ export function KbRetrievalLlmTab({
                 type="number"
                 step="0.1"
                 min={0}
-                max={2}
+                max={5}
                 value={vectorWeight}
                 onChange={(e) => onVectorWeightChange(Number(e.target.value))}
                 disabled={!canEdit}
@@ -281,7 +303,7 @@ export function KbRetrievalLlmTab({
                 type="number"
                 step="0.1"
                 min={0}
-                max={2}
+                max={5}
                 value={ftsWeight}
                 onChange={(e) => onFtsWeightChange(Number(e.target.value))}
                 disabled={!canEdit}
@@ -361,6 +383,261 @@ export function KbRetrievalLlmTab({
                 />
               }
             />
+            <PropertyRow
+              label="Lexical FTS Query Mode"
+              description="Auto Fallback strips conversational stopwords when strict websearch finds zero matches (ideal for natural-language queries citing numbers or codes)."
+              control={
+                <div className="w-64">
+                  <SelectField
+                    aria-label="Lexical FTS query mode"
+                    size="sm"
+                    value={lexicalQueryMode}
+                    onValueChange={(val) => onLexicalQueryModeChange(val as LexicalQueryMode)}
+                    disabled={!canEdit}
+                    options={LEXICAL_QUERY_MODE_OPTIONS}
+                  />
+                </div>
+              }
+            />
+          </PropertyList>
+        </SectionRow>
+
+        <SectionRow
+          title="Exact Identifier Lookup & Companion Graph"
+          description="Boost exact citations, article numbers, docket codes, and expand cross-referenced companion chunks after retrieval."
+        >
+          <PropertyList>
+            <PropertyRow
+              label="Exact Identifier & Citation Lookup"
+              description="Extracts canonical statutory citations, section numbers, and ID codes into a dedicated RRF lookup lane."
+              control={
+                <Switch
+                  aria-label="Enable exact identifier lookup"
+                  checked={exactMatchConfig.enabled}
+                  onCheckedChange={(checked) =>
+                    onExactMatchConfigChange({ ...exactMatchConfig, enabled: checked })
+                  }
+                  disabled={!canEdit}
+                  size="sm"
+                />
+              }
+            />
+            {exactMatchConfig.enabled && (
+              <div className="space-y-3 bg-muted/15 px-4 py-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-exact-weight" className="text-[11px] text-muted-foreground">
+                      Exact Match RRF Weight (0-5)
+                    </Label>
+                    <Input
+                      id="kb-exact-weight"
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      max={5}
+                      value={exactMatchConfig.weight}
+                      onChange={(e) =>
+                        onExactMatchConfigChange({
+                          ...exactMatchConfig,
+                          weight: Number(e.target.value),
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-exact-max-terms" className="text-[11px] text-muted-foreground">
+                      Max Extracted Terms (1-30)
+                    </Label>
+                    <Input
+                      id="kb-exact-max-terms"
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={exactMatchConfig.max_terms}
+                      onChange={(e) =>
+                        onExactMatchConfigChange({
+                          ...exactMatchConfig,
+                          max_terms: Number(e.target.value) || 12,
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-muted-foreground">
+                    Built-in Extractor Presets
+                  </span>
+                  <div className="flex flex-wrap gap-4">
+                    {EXACT_MATCH_PRESET_OPTIONS.map((preset) => {
+                      const active = exactMatchConfig.presets.includes(preset.value);
+                      return (
+                        <label
+                          key={preset.value}
+                          className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                        >
+                          <Switch
+                            aria-label={`Toggle ${preset.label}`}
+                            checked={active}
+                            onCheckedChange={(checked) => {
+                              const nextPresets: ExactMatchPreset[] = checked
+                                ? [...new Set([...exactMatchConfig.presets, preset.value])]
+                                : exactMatchConfig.presets.filter((p) => p !== preset.value);
+                              onExactMatchConfigChange({
+                                ...exactMatchConfig,
+                                presets: nextPresets,
+                              });
+                            }}
+                            disabled={!canEdit}
+                            size="sm"
+                          />
+                          <span>{preset.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="kb-exact-meta-keys" className="text-[11px] text-muted-foreground">
+                    Target Metadata Keys (comma-separated)
+                  </Label>
+                  <Input
+                    id="kb-exact-meta-keys"
+                    value={exactMatchConfig.metadata_keys.join(", ")}
+                    onChange={(e) =>
+                      onExactMatchConfigChange({
+                        ...exactMatchConfig,
+                        metadata_keys: e.target.value
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    disabled={!canEdit}
+                    placeholder="identifier, article_id, article_number, gr_number, code"
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <PropertyRow
+              label="Companion Graph Expansion"
+              description="Automatically fetches cross-referenced provisions or documents via chunk metadata links or an adjacency map."
+              control={
+                <Switch
+                  aria-label="Enable companion graph expansion"
+                  checked={companionGraphConfig.enabled}
+                  onCheckedChange={(checked) =>
+                    onCompanionGraphConfigChange({ ...companionGraphConfig, enabled: checked })
+                  }
+                  disabled={!canEdit}
+                  size="sm"
+                />
+              }
+            />
+            {companionGraphConfig.enabled && (
+              <div className="space-y-3 bg-muted/15 px-4 py-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-cg-seed-n" className="text-[11px] text-muted-foreground">
+                      Seed Top-N (1-8)
+                    </Label>
+                    <Input
+                      id="kb-cg-seed-n"
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={companionGraphConfig.seed_top_n}
+                      onChange={(e) =>
+                        onCompanionGraphConfigChange({
+                          ...companionGraphConfig,
+                          seed_top_n: Number(e.target.value) || 4,
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-cg-max" className="text-[11px] text-muted-foreground">
+                      Max Companions (1-12)
+                    </Label>
+                    <Input
+                      id="kb-cg-max"
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={companionGraphConfig.max_companions}
+                      onChange={(e) =>
+                        onCompanionGraphConfigChange({
+                          ...companionGraphConfig,
+                          max_companions: Number(e.target.value) || 4,
+                        })
+                      }
+                      disabled={!canEdit}
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="kb-cg-link-key" className="text-[11px] text-muted-foreground">
+                      Chunk Link Metadata Key
+                    </Label>
+                    <Input
+                      id="kb-cg-link-key"
+                      value={companionGraphConfig.link_metadata_key}
+                      onChange={(e) =>
+                        onCompanionGraphConfigChange({
+                          ...companionGraphConfig,
+                          link_metadata_key: e.target.value.trim(),
+                        })
+                      }
+                      disabled={!canEdit}
+                      placeholder="related_ids"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="kb-cg-id-keys" className="text-[11px] text-muted-foreground">
+                    Identifier Metadata Keys (comma-separated)
+                  </Label>
+                  <Input
+                    id="kb-cg-id-keys"
+                    value={companionGraphConfig.id_metadata_keys.join(", ")}
+                    onChange={(e) =>
+                      onCompanionGraphConfigChange({
+                        ...companionGraphConfig,
+                        id_metadata_keys: e.target.value
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    disabled={!canEdit}
+                    placeholder="identifier, article_id, code"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="kb-cg-edges" className="text-[11px] text-muted-foreground">
+                    Adjacency Graph JSON (optional, max 500 keys)
+                  </Label>
+                  <Textarea
+                    id="kb-cg-edges"
+                    aria-label="Companion graph adjacency edges JSON"
+                    value={companionEdgesJson}
+                    onChange={(e) => onCompanionEdgesJsonChange(e.target.value)}
+                    disabled={!canEdit}
+                    placeholder='{"RA386-ART1191": ["RA386-ART1170", "RA386-ART1385"]}'
+                    className="min-h-[88px] font-mono text-xs"
+                  />
+                </div>
+              </div>
+            )}
           </PropertyList>
         </SectionRow>
 

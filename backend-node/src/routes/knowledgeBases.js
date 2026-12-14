@@ -61,6 +61,11 @@ const BACKREF_RE = /(?<!\\)\\[1-9]/;
 const BRACE_QUANT_RE = /^\{\s*\d+(?:\s*,\s*\d*)?\s*\}/;
 const MAX_CUSTOM_PII_RULES = 10;
 const MAX_CUSTOM_PII_PATTERN_LEN = 120;
+const LEXICAL_QUERY_MODES = new Set(['websearch', 'relaxed_or', 'auto']);
+const EXACT_MATCH_PRESETS = new Set(['legal_citations', 'codes_and_ids']);
+const METADATA_FIELD_KEY_RE = /^[a-zA-Z0-9_.\-]{1,64}$/;
+const MAX_COMPANION_GRAPH_KEYS = 500;
+const MAX_COMPANION_LINKS_PER_KEY = 20;
 
 export const DEFAULT_PROCESSING_CONFIG = Object.freeze({
   text_normalization: true,
@@ -101,6 +106,31 @@ const DEFAULT_SEMANTIC_CACHE_CONFIG = Object.freeze({
   cache_multi_turn: false,
 });
 
+const DEFAULT_EXACT_MATCH_CONFIG = Object.freeze({
+  enabled: false,
+  weight: 2.5,
+  presets: ['legal_citations', 'codes_and_ids'],
+  metadata_keys: [
+    'identifier',
+    'article_id',
+    'article_number',
+    'gr_number',
+    'case_uid',
+    'code',
+  ],
+  custom_patterns: [],
+  max_terms: 12,
+});
+
+const DEFAULT_COMPANION_GRAPH_CONFIG = Object.freeze({
+  enabled: false,
+  id_metadata_keys: ['identifier', 'article_id', 'code'],
+  link_metadata_key: 'related_ids',
+  edges: {},
+  seed_top_n: 4,
+  max_companions: 4,
+});
+
 const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   top_k: 8,
   vector_weight: 1.0,
@@ -117,6 +147,9 @@ const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
   mmr_enabled: false,
   mmr_lambda: 0.7,
   exclude_expired_documents: true,
+  lexical_query_mode: 'websearch',
+  exact_match: DEFAULT_EXACT_MATCH_CONFIG,
+  companion_graph: DEFAULT_COMPANION_GRAPH_CONFIG,
 });
 
 const DEFAULT_PROMPT_CONFIG = Object.freeze({
@@ -495,6 +528,58 @@ export function validateSystemPrompt(raw) {
   return trimmed;
 }
 
+function validateCustomRegexRules(rawRules, fieldPath) {
+  if (!Array.isArray(rawRules)) {
+    throw badRequest(`${fieldPath} must be an array.`);
+  }
+  if (rawRules.length > MAX_CUSTOM_PII_RULES) {
+    throw badRequest(`${fieldPath} cannot exceed ${MAX_CUSTOM_PII_RULES} rules.`);
+  }
+  const validatedRules = [];
+  for (const rule of rawRules) {
+    if (!isPlainObject(rule)) {
+      throw badRequest(`Each rule in ${fieldPath} must be an object { label, pattern }.`);
+    }
+    const label = String(rule.label || '').replace(/\s+/g, ' ').trim();
+    if (!CUSTOM_PII_LABEL_RE.test(label)) {
+      throw badRequest(
+        'Custom regex label must be 1-32 alphanumeric, space, underscore, or hyphen characters.'
+      );
+    }
+    assertSafeCustomRegex(rule.pattern);
+    validatedRules.push({ label, pattern: rule.pattern });
+  }
+  return validatedRules;
+}
+
+function validateMetadataFieldKeys(rawKeys, fieldPath, { maxItems = 16, minItems = 0 } = {}) {
+  if (!Array.isArray(rawKeys)) {
+    throw badRequest(`${fieldPath} must be an array of metadata keys.`);
+  }
+  if (rawKeys.length > maxItems) {
+    throw badRequest(`${fieldPath} cannot exceed ${maxItems} keys.`);
+  }
+  const cleaned = [];
+  const seen = new Set();
+  for (const raw of rawKeys) {
+    if (typeof raw !== 'string') {
+      throw badRequest(`${fieldPath} items must be strings.`);
+    }
+    const key = raw.trim();
+    if (!METADATA_FIELD_KEY_RE.test(key)) {
+      throw badRequest(`Invalid metadata field key '${raw}' in ${fieldPath}.`);
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleaned.push(key);
+    }
+  }
+  if (cleaned.length < minItems) {
+    throw badRequest(`${fieldPath} must include at least ${minItems} valid key.`);
+  }
+  return cleaned;
+}
+
 export function mergeAndValidateRetrievalConfig(current, patch) {
   if (patch === undefined) return current;
   if (!isPlainObject(patch)) {
@@ -508,11 +593,36 @@ export function mergeAndValidateRetrievalConfig(current, patch) {
     ...DEFAULT_SEMANTIC_CACHE_CONFIG,
     ...(isPlainObject(current?.semantic_cache) ? current.semantic_cache : {}),
   };
+  const baseExact = {
+    ...DEFAULT_EXACT_MATCH_CONFIG,
+    ...(isPlainObject(current?.exact_match) ? current.exact_match : {}),
+    presets: Array.isArray(current?.exact_match?.presets)
+      ? [...current.exact_match.presets]
+      : [...DEFAULT_EXACT_MATCH_CONFIG.presets],
+    metadata_keys: Array.isArray(current?.exact_match?.metadata_keys)
+      ? [...current.exact_match.metadata_keys]
+      : [...DEFAULT_EXACT_MATCH_CONFIG.metadata_keys],
+    custom_patterns: Array.isArray(current?.exact_match?.custom_patterns)
+      ? current.exact_match.custom_patterns.map((r) => ({ ...r }))
+      : [],
+  };
+  const baseCompanion = {
+    ...DEFAULT_COMPANION_GRAPH_CONFIG,
+    ...(isPlainObject(current?.companion_graph) ? current.companion_graph : {}),
+    id_metadata_keys: Array.isArray(current?.companion_graph?.id_metadata_keys)
+      ? [...current.companion_graph.id_metadata_keys]
+      : [...DEFAULT_COMPANION_GRAPH_CONFIG.id_metadata_keys],
+    edges: isPlainObject(current?.companion_graph?.edges)
+      ? { ...current.companion_graph.edges }
+      : {},
+  };
   const next = {
     ...DEFAULT_RETRIEVAL_CONFIG,
     ...(current || {}),
     query_rewrite: baseRewrite,
     semantic_cache: baseCache,
+    exact_match: baseExact,
+    companion_graph: baseCompanion,
   };
 
   if ('top_k' in patch) {
@@ -525,13 +635,13 @@ export function mergeAndValidateRetrievalConfig(current, patch) {
   if ('vector_weight' in patch) {
     next.vector_weight = assertFiniteNumber(patch.vector_weight, 'retrieval_config.vector_weight', {
       min: 0,
-      max: 2,
+      max: 5,
     });
   }
   if ('fts_weight' in patch) {
     next.fts_weight = assertFiniteNumber(patch.fts_weight, 'retrieval_config.fts_weight', {
       min: 0,
-      max: 2,
+      max: 5,
     });
   }
   if ('rrf_k' in patch) {
@@ -641,6 +751,150 @@ export function mergeAndValidateRetrievalConfig(current, patch) {
   }
   if ('exclude_expired_documents' in patch) {
     next.exclude_expired_documents = Boolean(patch.exclude_expired_documents);
+  }
+  if ('lexical_query_mode' in patch) {
+    const mode = String(patch.lexical_query_mode || '').trim().toLowerCase();
+    if (!LEXICAL_QUERY_MODES.has(mode)) {
+      throw badRequest(
+        `retrieval_config.lexical_query_mode must be one of: ${[...LEXICAL_QUERY_MODES].join(', ')}.`
+      );
+    }
+    next.lexical_query_mode = mode;
+  }
+  if ('exact_match' in patch) {
+    if (!isPlainObject(patch.exact_match)) {
+      throw badRequest('retrieval_config.exact_match must be a JSON object.');
+    }
+    const emPatch = patch.exact_match;
+    const emNext = { ...next.exact_match };
+    if ('enabled' in emPatch) emNext.enabled = Boolean(emPatch.enabled);
+    if ('weight' in emPatch) {
+      emNext.weight = assertFiniteNumber(emPatch.weight, 'retrieval_config.exact_match.weight', {
+        min: 0,
+        max: 5,
+      });
+    }
+    if ('max_terms' in emPatch) {
+      emNext.max_terms = assertFiniteNumber(
+        emPatch.max_terms,
+        'retrieval_config.exact_match.max_terms',
+        { min: 1, max: 30, integer: true }
+      );
+    }
+    if ('presets' in emPatch) {
+      if (!Array.isArray(emPatch.presets)) {
+        throw badRequest('retrieval_config.exact_match.presets must be an array.');
+      }
+      const validPresets = [];
+      for (const raw of emPatch.presets) {
+        const val = String(raw || '').trim().toLowerCase();
+        if (!EXACT_MATCH_PRESETS.has(val)) {
+          throw badRequest(
+            `Unsupported exact_match preset '${raw}'. Allowed: ${[...EXACT_MATCH_PRESETS].join(', ')}.`
+          );
+        }
+        if (!validPresets.includes(val)) validPresets.push(val);
+      }
+      emNext.presets = validPresets;
+    }
+    if ('metadata_keys' in emPatch) {
+      emNext.metadata_keys = validateMetadataFieldKeys(
+        emPatch.metadata_keys,
+        'retrieval_config.exact_match.metadata_keys',
+        { maxItems: 16 }
+      );
+    }
+    if ('custom_patterns' in emPatch) {
+      emNext.custom_patterns = validateCustomRegexRules(
+        emPatch.custom_patterns,
+        'retrieval_config.exact_match.custom_patterns'
+      );
+    }
+    next.exact_match = emNext;
+  }
+  if ('companion_graph' in patch) {
+    if (!isPlainObject(patch.companion_graph)) {
+      throw badRequest('retrieval_config.companion_graph must be a JSON object.');
+    }
+    const cgPatch = patch.companion_graph;
+    const cgNext = { ...next.companion_graph };
+    if ('enabled' in cgPatch) cgNext.enabled = Boolean(cgPatch.enabled);
+    if ('id_metadata_keys' in cgPatch) {
+      cgNext.id_metadata_keys = validateMetadataFieldKeys(
+        cgPatch.id_metadata_keys,
+        'retrieval_config.companion_graph.id_metadata_keys',
+        { maxItems: 8, minItems: 1 }
+      );
+    }
+    if ('link_metadata_key' in cgPatch) {
+      if (
+        typeof cgPatch.link_metadata_key !== 'string' ||
+        !METADATA_FIELD_KEY_RE.test(cgPatch.link_metadata_key.trim())
+      ) {
+        throw badRequest('retrieval_config.companion_graph.link_metadata_key is invalid.');
+      }
+      cgNext.link_metadata_key = cgPatch.link_metadata_key.trim();
+    }
+    if ('seed_top_n' in cgPatch) {
+      cgNext.seed_top_n = assertFiniteNumber(
+        cgPatch.seed_top_n,
+        'retrieval_config.companion_graph.seed_top_n',
+        { min: 1, max: 8, integer: true }
+      );
+    }
+    if ('max_companions' in cgPatch) {
+      cgNext.max_companions = assertFiniteNumber(
+        cgPatch.max_companions,
+        'retrieval_config.companion_graph.max_companions',
+        { min: 1, max: 12, integer: true }
+      );
+    }
+    if ('edges' in cgPatch) {
+      if (!isPlainObject(cgPatch.edges)) {
+        throw badRequest('retrieval_config.companion_graph.edges must be a JSON object.');
+      }
+      const entries = Object.entries(cgPatch.edges);
+      if (entries.length > MAX_COMPANION_GRAPH_KEYS) {
+        throw badRequest(
+          `retrieval_config.companion_graph.edges cannot exceed ${MAX_COMPANION_GRAPH_KEYS} source keys.`
+        );
+      }
+      const cleanedEdges = {};
+      for (const [rawSrc, rawTargets] of entries) {
+        const src = String(rawSrc || '').trim();
+        if (!src || src.length > 120) {
+          throw badRequest(`Invalid companion_graph source key '${rawSrc}'.`);
+        }
+        if (!Array.isArray(rawTargets)) {
+          throw badRequest(`companion_graph.edges['${src}'] must be an array of strings.`);
+        }
+        if (rawTargets.length > MAX_COMPANION_LINKS_PER_KEY) {
+          throw badRequest(
+            `companion_graph.edges['${src}'] cannot exceed ${MAX_COMPANION_LINKS_PER_KEY} targets.`
+          );
+        }
+        const targets = [];
+        const seen = new Set();
+        for (const rawTarget of rawTargets) {
+          if (typeof rawTarget !== 'string') {
+            throw badRequest(`companion_graph.edges['${src}'] items must be strings.`);
+          }
+          const t = rawTarget.trim();
+          if (!t || t.length > 120) {
+            throw badRequest(`Invalid companion target '${rawTarget}' for '${src}'.`);
+          }
+          if (t !== src && !seen.has(t)) {
+            seen.add(t);
+            targets.push(t);
+          }
+        }
+        if (targets.length > 0) {
+          cleanedEdges[src] = targets;
+        }
+      }
+      cgNext.edges = cleanedEdges;
+    }
+    next.companion_graph = cgNext;
   }
   return next;
 }
@@ -1097,31 +1351,10 @@ export function mergeAndValidateProcessingConfig(current, patch) {
       pii.entities = [...new Set(validEntities)];
     }
     if ('custom_patterns' in rawPii) {
-      if (!Array.isArray(rawPii.custom_patterns)) {
-        throw badRequest(
-          'processing_config.ingest_pii_redaction.custom_patterns must be an array.'
-        );
-      }
-      if (rawPii.custom_patterns.length > MAX_CUSTOM_PII_RULES) {
-        throw badRequest(
-          `processing_config.ingest_pii_redaction.custom_patterns cannot exceed ${MAX_CUSTOM_PII_RULES} rules.`
-        );
-      }
-      const validatedRules = [];
-      for (const rule of rawPii.custom_patterns) {
-        if (!isPlainObject(rule)) {
-          throw badRequest('Each custom PII rule must be an object { label, pattern }.');
-        }
-        const label = String(rule.label || '').replace(/\s+/g, ' ').trim();
-        if (!CUSTOM_PII_LABEL_RE.test(label)) {
-          throw badRequest(
-            'Custom PII label must be 1-32 alphanumeric, space, underscore, or hyphen characters.'
-          );
-        }
-        assertSafeCustomRegex(rule.pattern);
-        validatedRules.push({ label, pattern: rule.pattern });
-      }
-      pii.custom_patterns = validatedRules;
+      pii.custom_patterns = validateCustomRegexRules(
+        rawPii.custom_patterns,
+        'processing_config.ingest_pii_redaction.custom_patterns'
+      );
     }
   }
 

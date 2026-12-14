@@ -658,6 +658,10 @@ export async function ingestUploadedDocuments({
   }
 
   const userMetadata = parseOptionalMetadata(rawMetadata);
+  const externalUserId =
+    typeof userMetadata?.external_user_id === 'string' && userMetadata.external_user_id.trim()
+      ? userMetadata.external_user_id.trim()
+      : null;
   const results = [];
   let enqueuedAny = false;
 
@@ -673,18 +677,25 @@ export async function ingestUploadedDocuments({
     preparedFiles.push({ file, sha256, filename, ext, mimeType });
   }
 
-  // Batch duplicate SHA-256 lookup once per request instead of N+1 queries
+  // Batch duplicate SHA-256 lookup once per request, scoped by external_user_id when provided
   const uniqueHashes = [...new Set(preparedFiles.map((item) => item.sha256))];
   const existingByHash = new Map();
   if (uniqueHashes.length > 0) {
+    const dupParams = [workspaceId, kb.id, uniqueHashes];
+    const ownerFilter = externalUserId
+      ? ` AND COALESCE(metadata->>'external_user_id', '') = $4`
+      : '';
+    if (externalUserId) {
+      dupParams.push(externalUserId);
+    }
     const dupRes = await dbPool.query(
       `SELECT ${DOCUMENT_PUBLIC_COLUMNS}
          FROM public.kb_documents
         WHERE workspace_id = $1::uuid
           AND kb_id = $2::uuid
-          AND content_sha256 = ANY($3::text[])
+          AND content_sha256 = ANY($3::text[])${ownerFilter}
         ORDER BY created_at DESC`,
-      [workspaceId, kb.id, uniqueHashes]
+      dupParams
     );
     for (const row of dupRes.rows) {
       if (!existingByHash.has(row.content_sha256)) {

@@ -276,6 +276,32 @@ export interface SemanticCacheConfig {
   cache_multi_turn: boolean;
 }
 
+export type LexicalQueryMode = "websearch" | "relaxed_or" | "auto";
+export type ExactMatchPreset = "legal_citations" | "codes_and_ids";
+
+export interface ExactMatchRule {
+  label: string;
+  pattern: string;
+}
+
+export interface ExactMatchConfig {
+  enabled: boolean;
+  weight: number;
+  presets: ExactMatchPreset[];
+  metadata_keys: string[];
+  custom_patterns: ExactMatchRule[];
+  max_terms: number;
+}
+
+export interface CompanionGraphConfig {
+  enabled: boolean;
+  id_metadata_keys: string[];
+  link_metadata_key: string;
+  edges: Record<string, string[]>;
+  seed_top_n: number;
+  max_companions: number;
+}
+
 export interface RetrievalConfig {
   top_k: number;
   vector_weight: number;
@@ -292,6 +318,9 @@ export interface RetrievalConfig {
   mmr_enabled?: boolean;
   mmr_lambda?: number;
   exclude_expired_documents?: boolean;
+  lexical_query_mode?: LexicalQueryMode;
+  exact_match?: ExactMatchConfig;
+  companion_graph?: CompanionGraphConfig;
 }
 
 export type PromptTone = "professional" | "friendly" | "concise" | "technical" | "formal";
@@ -576,6 +605,7 @@ export interface RetrievedChunk {
   metadata: Record<string, unknown>;
   vector_similarity: number;
   fts_rank: number;
+  exact_match_score?: number;
   rrf_score: number;
   rerank_score: number | null;
 }

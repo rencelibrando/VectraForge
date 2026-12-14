@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from schemas.contracts import (
     CitationItem,
     ContextState,
+    LexicalQueryMode,
     MultiKbRetrieveRequest,
     RetrievedChunk,
 )
@@ -49,9 +50,10 @@ class RetrieveRequest(BaseModel):
     query: str = Field(..., min_length=1)
     top_k: Optional[int] = Field(default=None, ge=1, le=30)
     min_similarity: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    vector_weight: Optional[float] = Field(default=None, ge=0.0, le=2.0)
-    fts_weight: Optional[float] = Field(default=None, ge=0.0, le=2.0)
+    vector_weight: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    fts_weight: Optional[float] = Field(default=None, ge=0.0, le=5.0)
     rrf_k: Optional[int] = Field(default=None, ge=1, le=200)
+    lexical_query_mode: Optional[LexicalQueryMode] = None
     reranker: Optional[str] = None
     metadata_filter: Optional[Dict[str, Any]] = None
     acl_groups: Optional[List[str]] = Field(default=None, max_length=64)
@@ -136,6 +138,8 @@ async def retrieve_chunks(
         retrieval_cfg["fts_weight"] = payload.fts_weight
     if payload.rrf_k is not None:
         retrieval_cfg["rrf_k"] = payload.rrf_k
+    if payload.lexical_query_mode is not None:
+        retrieval_cfg["lexical_query_mode"] = payload.lexical_query_mode
     if payload.reranker is not None:
         retrieval_cfg["reranker"] = payload.reranker.strip().lower()
 

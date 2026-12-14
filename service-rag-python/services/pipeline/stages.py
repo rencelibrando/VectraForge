@@ -17,6 +17,7 @@ from schemas.contracts import (
     TextStreamEvent,
 )
 from services.context_budgeter import budget_context
+from services.exact_lookup import extract_exact_terms
 from services.memory import inject_summary_into_system_prompt, resolve_history
 from services.metadata_filter_dsl import (
     MetadataFilterError,
@@ -248,13 +249,17 @@ def _fuse_multi_query_rrf(
                     update={
                         "vector_similarity": max(prev.vector_similarity, chunk.vector_similarity),
                         "fts_rank": max(prev.fts_rank, chunk.fts_rank),
+                        "exact_match_score": max(prev.exact_match_score, chunk.exact_match_score),
                     }
                 )
     fused = [
         chunk.model_copy(update={"rrf_score": float(scores[cid])})
         for cid, chunk in best_by_id.items()
     ]
-    fused.sort(key=lambda c: (c.rrf_score, c.vector_similarity), reverse=True)
+    fused.sort(
+        key=lambda c: (c.rrf_score, c.exact_match_score, c.vector_similarity),
+        reverse=True,
+    )
     return fused[:limit]
 
 
@@ -291,40 +296,63 @@ class HybridSearchStage(PipelineStage):
         vector_weight = float(r_cfg.get("vector_weight", 1.0))
         fts_weight = float(r_cfg.get("fts_weight", 0.7))
         rrf_k = int(r_cfg.get("rrf_k", 60))
+        lexical_query_mode = str(r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
+        exact_cfg = r_cfg.get("exact_match")
+        exact_weight = (
+            float(exact_cfg.get("weight", 2.5))
+            if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
+            else 0.0
+        )
+        exact_meta_keys = (
+            list(exact_cfg.get("metadata_keys") or [])
+            if isinstance(exact_cfg, dict) and bool(exact_cfg.get("enabled", False))
+            else []
+        )
 
         if (
             len(state.expanded_queries) > 1
             and len(state.expanded_query_embeddings) == len(state.expanded_queries)
         ):
+            async def _run_sub_query(q_text: str, q_vec: List[float]) -> List[RetrievedChunk]:
+                terms = extract_exact_terms(q_text, exact_cfg)
+                return await runtime.vector_store.hybrid_search(
+                    workspace_id=state.workspace_id,
+                    kb_id=state.kb_id,
+                    index_version=state.index_version,
+                    embedding_dim=state.embedding_dim,
+                    query_embedding=q_vec,
+                    query_text=q_text,
+                    top_k=fetch_k,
+                    vector_weight=vector_weight,
+                    fts_weight=fts_weight,
+                    rrf_k=rrf_k,
+                    metadata_filter=merged_filter,
+                    acl_groups=acl_groups,
+                    exclude_expired_documents=state.exclude_expired_documents,
+                    lexical_query_mode=lexical_query_mode,
+                    exact_terms=terms.phrase_terms,
+                    exact_metadata_values=terms.metadata_values,
+                    exact_metadata_keys=exact_meta_keys,
+                    exact_match_weight=exact_weight,
+                )
+
             result_sets = await asyncio.gather(
                 *[
-                    runtime.vector_store.hybrid_search(
-                        workspace_id=state.workspace_id,
-                        kb_id=state.kb_id,
-                        index_version=state.index_version,
-                        embedding_dim=state.embedding_dim,
-                        query_embedding=q_vec,
-                        query_text=q_text,
-                        top_k=fetch_k,
-                        vector_weight=vector_weight,
-                        fts_weight=fts_weight,
-                        rrf_k=rrf_k,
-                        metadata_filter=merged_filter,
-                        acl_groups=acl_groups,
-                        exclude_expired_documents=state.exclude_expired_documents,
-                    )
+                    _run_sub_query(q_text, q_vec)
                     for q_text, q_vec in zip(state.expanded_queries, state.expanded_query_embeddings)
                 ]
             )
             candidates = _fuse_multi_query_rrf(result_sets, rrf_k=rrf_k, limit=fetch_k)
         else:
+            primary_text = state.rewritten_query or state.query
+            terms = extract_exact_terms(primary_text, exact_cfg)
             candidates = await runtime.vector_store.hybrid_search(
                 workspace_id=state.workspace_id,
                 kb_id=state.kb_id,
                 index_version=state.index_version,
                 embedding_dim=state.embedding_dim,
                 query_embedding=state.query_embedding,
-                query_text=state.rewritten_query or state.query,
+                query_text=primary_text,
                 top_k=fetch_k,
                 vector_weight=vector_weight,
                 fts_weight=fts_weight,
@@ -332,6 +360,11 @@ class HybridSearchStage(PipelineStage):
                 metadata_filter=merged_filter,
                 acl_groups=acl_groups,
                 exclude_expired_documents=state.exclude_expired_documents,
+                lexical_query_mode=lexical_query_mode,
+                exact_terms=terms.phrase_terms,
+                exact_metadata_values=terms.metadata_values,
+                exact_metadata_keys=exact_meta_keys,
+                exact_match_weight=exact_weight,
             )
         return state.model_copy(update={"candidates": candidates})
 
@@ -349,27 +382,44 @@ class SimilarityFilterAndAbstentionStage(PipelineStage):
         g_cfg = state.guardrail_config or {}
 
         min_similarity = float(r_cfg.get("min_similarity", 0.25))
+        fts_weight = float(r_cfg.get("fts_weight", 0.7))
+        lexical_mode = str(r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
+
         filtered = [
             chunk
             for chunk in state.candidates
             if min_similarity <= 0.0
             or float(chunk.vector_similarity) >= min_similarity
-            or (float(chunk.fts_rank) > 0.0 and float(chunk.vector_similarity) <= 0.0)
+            or float(chunk.exact_match_score) > 0.0
+            or (fts_weight > 0.0 and float(chunk.fts_rank) > 0.0)
         ]
 
         strict_only = bool(g_cfg.get("strict_context_only", True))
         abstention_min = float(g_cfg.get("abstention_min_similarity", 0.28))
 
         if state.mode == "chat" and strict_only:
+            vector_weight = float(r_cfg.get("vector_weight", 1.0))
             best_sim = max(
                 (float(chunk.vector_similarity) for chunk in filtered),
                 default=0.0,
             )
-            has_fts_only_hit = any(
-                float(chunk.fts_rank) > 0.0 and float(chunk.vector_similarity) <= 0.0
+            has_exact_hit = any(float(chunk.exact_match_score) > 0.0 for chunk in filtered)
+            has_strong_lexical_hit = any(
+                fts_weight > 0.0
+                and float(chunk.fts_rank) > 0.0
+                and (
+                    vector_weight <= 0.0
+                    or lexical_mode == "websearch"
+                    or (
+                        float(chunk.fts_rank) >= 0.05
+                        and float(chunk.vector_similarity) >= max(0.0, abstention_min - 0.12)
+                    )
+                )
                 for chunk in filtered
             )
-            if not filtered or (best_sim < abstention_min and not has_fts_only_hit):
+            if not filtered or (
+                best_sim < abstention_min and not has_exact_hit and not has_strong_lexical_hit
+            ):
                 fallback = str(
                     g_cfg.get("fallback_message")
                     or "I could not find sufficient information in the knowledge base to answer that question."
@@ -501,6 +551,8 @@ class ContextBudgetAndPromptStage(PipelineStage):
             kb_name=state.kb_name,
             company_name=state.company_name,
         )
+        if state.user_context and state.user_context.strip():
+            rendered_system = f"{rendered_system}\n\nActive Request Context:\n{state.user_context.strip()}"
         rendered_system = inject_summary_into_system_prompt(rendered_system, session_summary)
 
         requested_max_tokens = int(gen_cfg.get("max_tokens") or 2048)

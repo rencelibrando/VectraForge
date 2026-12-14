@@ -107,7 +107,7 @@ const DEFAULT_API_KEY_PLACEHOLDER = "rag_sk_live_YOUR_API_KEY";
 export function normalizeExternalApiBase(rawBase: string | undefined | null): string {
   const cleaned = String(rawBase || "").trim().replace(/\/+$/, "");
   if (!cleaned) {
-    return "http://localhost:4000";
+    return "http://localhost:4010";
   }
   return cleaned.replace(/\/v1$/i, "");
 }

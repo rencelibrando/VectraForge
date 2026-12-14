@@ -40,7 +40,7 @@ function resolveExternalApiBase(): string {
   if (typeof window !== "undefined") {
     return normalizeExternalApiBase(window.location.origin);
   }
-  return "http://localhost:4000";
+  return "http://localhost:4010";
 }
 
 function ApiKeysHubContent() {

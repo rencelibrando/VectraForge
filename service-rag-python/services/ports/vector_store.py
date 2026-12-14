@@ -33,8 +33,13 @@ class BaseVectorStore(ABC):
         metadata_filter: Optional[Dict[str, Any]] = None,
         acl_groups: Optional[List[str]] = None,
         exclude_expired_documents: bool = True,
+        lexical_query_mode: str = "websearch",
+        exact_terms: Optional[Sequence[str]] = None,
+        exact_metadata_values: Optional[Sequence[str]] = None,
+        exact_metadata_keys: Optional[Sequence[str]] = None,
+        exact_match_weight: float = 0.0,
     ) -> List[RetrievedChunk]:
-        """Run tenant-scoped hybrid semantic + lexical retrieval for an index version."""
+        """Run tenant-scoped hybrid semantic + lexical + exact-lookup retrieval for an index version."""
         ...
 
     @abstractmethod
@@ -86,6 +91,23 @@ class BaseVectorStore(ABC):
         pairs: Sequence[Tuple[str, int]],
     ) -> Dict[Tuple[str, int], DocumentChunk]:
         """Batch-fetch standard/child neighbor chunks keyed by ``(document_id, chunk_index)``."""
+        ...
+
+    @abstractmethod
+    async def fetch_chunks_by_metadata_values(
+        self,
+        *,
+        workspace_id: str,
+        kb_id: str,
+        index_version: int,
+        metadata_keys: Sequence[str],
+        values: Sequence[str],
+        limit: int = 12,
+        metadata_filter: Optional[Dict[str, Any]] = None,
+        acl_groups: Optional[List[str]] = None,
+        exclude_expired_documents: bool = True,
+    ) -> List[RetrievedChunk]:
+        """Fetch active chunks matching exact metadata values while enforcing tenant/ACL filters."""
         ...
 
     @abstractmethod

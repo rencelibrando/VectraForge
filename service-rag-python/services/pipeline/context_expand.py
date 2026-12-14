@@ -6,7 +6,17 @@ from collections import defaultdict
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from schemas.contracts import ContextState, DocumentChunk, RetrievedChunk
+from schemas.contracts import (
+    CompanionGraphConfig,
+    ContextState,
+    DocumentChunk,
+    RetrievedChunk,
+)
+from services.metadata_filter_dsl import (
+    MetadataFilterError,
+    merge_metadata_filters,
+    validate_acl_groups,
+)
 from services.pipeline.base import PipelineRuntime, PipelineStage
 from services.pipeline.prompt_builder import build_citations
 
@@ -275,8 +285,159 @@ def _apply_mmr_diversity(
     return [chunks[idx] for idx in selected_indices]
 
 
+async def _expand_companion_graph(
+    chunks: List[RetrievedChunk],
+    state: ContextState,
+    runtime: PipelineRuntime,
+) -> List[RetrievedChunk]:
+    raw_cfg = (state.retrieval_config or {}).get("companion_graph")
+    if not isinstance(raw_cfg, dict) or not bool(raw_cfg.get("enabled", False)):
+        return chunks
+    if not chunks:
+        return chunks
+
+    try:
+        cfg = CompanionGraphConfig.model_validate(raw_cfg)
+    except Exception:
+        return chunks
+
+    edges_lower: Dict[str, List[str]] = {
+        k.strip().lower(): list(v) for k, v in cfg.edges.items() if k.strip()
+    }
+    if not edges_lower and not cfg.link_metadata_key:
+        return chunks
+
+    existing_ids_lower: set[str] = set()
+    existing_chunk_ids: set[str] = {c.chunk_id for c in chunks}
+    for c in chunks:
+        meta = c.metadata or {}
+        for key in cfg.id_metadata_keys:
+            val = meta.get(key)
+            if val is not None and str(val).strip():
+                existing_ids_lower.add(str(val).strip().lower())
+
+    targets_by_scope: Dict[Tuple[str, int], List[Tuple[str, str]]] = defaultdict(list)
+    seen_targets: set[Tuple[str, str]] = set()
+    total_planned = 0
+
+    for seed in chunks[: cfg.seed_top_n]:
+        meta = seed.metadata or {}
+        kb_id = str(meta.get("kb_id") or state.kb_id)
+        ver = int(meta.get("index_version") or state.index_version)
+
+        seed_ids: List[str] = []
+        for key in cfg.id_metadata_keys:
+            val = meta.get(key)
+            if val is not None and str(val).strip():
+                seed_ids.append(str(val).strip())
+
+        candidate_targets: List[Tuple[str, str]] = []
+        for s_id in seed_ids:
+            for target_id in edges_lower.get(s_id.lower(), []):
+                candidate_targets.append((s_id, target_id))
+
+        raw_linked = meta.get(cfg.link_metadata_key)
+        linked_list: List[str] = []
+        if isinstance(raw_linked, list):
+            linked_list = [str(item).strip() for item in raw_linked if str(item or "").strip()]
+        elif isinstance(raw_linked, str) and raw_linked.strip():
+            linked_list = [raw_linked.strip()]
+        seed_label = seed_ids[0] if seed_ids else seed.chunk_id
+        for target_id in linked_list:
+            candidate_targets.append((seed_label, target_id))
+
+        for source_id, target_id in candidate_targets:
+            norm = target_id.strip().lower()
+            if not norm or norm in existing_ids_lower:
+                continue
+            scope_key = (kb_id, norm)
+            if scope_key in seen_targets:
+                continue
+            seen_targets.add(scope_key)
+            targets_by_scope[(kb_id, ver)].append((source_id, target_id))
+            total_planned += 1
+            if total_planned >= cfg.max_companions:
+                break
+        if total_planned >= cfg.max_companions:
+            break
+
+    if not targets_by_scope:
+        return chunks
+
+    try:
+        merged_filter = merge_metadata_filters(
+            (state.retrieval_config or {}).get("default_metadata_filter"),
+            state.metadata_filter,
+        )
+        acl_groups = validate_acl_groups(
+            state.acl_groups if state.acl_groups is not None else runtime.acl_groups
+        )
+    except MetadataFilterError:
+        return chunks
+
+    min_seed_score = min((_chunk_score(c) for c in chunks), default=0.0)
+    companion_score = round(min_seed_score * 0.85, 6) if min_seed_score > 0.0 else 0.015
+
+    fetched_companions: List[RetrievedChunk] = []
+    for (kb_id, ver), pairs in targets_by_scope.items():
+        target_vals = [t for _, t in pairs]
+        source_by_target_lower = {t.lower(): s for s, t in pairs}
+        rows = await runtime.vector_store.fetch_chunks_by_metadata_values(
+            workspace_id=state.workspace_id,
+            kb_id=kb_id,
+            index_version=ver,
+            metadata_keys=cfg.id_metadata_keys,
+            values=target_vals,
+            limit=cfg.max_companions,
+            metadata_filter=merged_filter,
+            acl_groups=acl_groups,
+            exclude_expired_documents=state.exclude_expired_documents,
+        )
+        for row in rows:
+            if row.chunk_id in existing_chunk_ids:
+                continue
+            existing_chunk_ids.add(row.chunk_id)
+            row_meta = dict(row.metadata or {})
+            row_meta.setdefault("kb_id", kb_id)
+            row_meta.setdefault("index_version", ver)
+            matched_source = None
+            for key in cfg.id_metadata_keys:
+                val = row_meta.get(key)
+                if val is not None:
+                    matched_source = source_by_target_lower.get(str(val).strip().lower())
+                    if matched_source:
+                        break
+            if matched_source:
+                row_meta["_companion_of"] = matched_source
+            fetched_companions.append(
+                row.model_copy(
+                    update={
+                        "metadata": row_meta,
+                        "rrf_score": companion_score,
+                    }
+                )
+            )
+            if len(fetched_companions) >= cfg.max_companions:
+                break
+        if len(fetched_companions) >= cfg.max_companions:
+            break
+
+    if not fetched_companions:
+        return chunks
+
+    hydrated_companions = await _hydrate_parents(fetched_companions, state, runtime)
+    deduped_companions: List[RetrievedChunk] = []
+    seen_after_hydrate = {c.chunk_id for c in chunks}
+    for comp in hydrated_companions:
+        if comp.chunk_id in seen_after_hydrate:
+            continue
+        seen_after_hydrate.add(comp.chunk_id)
+        deduped_companions.append(comp)
+    return [*chunks, *deduped_companions[: cfg.max_companions]]
+
+
 class ContextExpandAndDiversifyStage(PipelineStage):
-    """Hydrate parents, assemble windows/neighbors, and prune redundant chunks with MMR."""
+    """Hydrate parents, assemble windows/neighbors, diversify with MMR, and expand companions."""
 
     name = "context_expand"
 
@@ -297,6 +458,7 @@ class ContextExpandAndDiversifyStage(PipelineStage):
             chunks = await _expand_neighbors(chunks, state, runtime, neighbor_window)
         if mmr_enabled:
             chunks = _apply_mmr_diversity(chunks, top_k=top_k, mmr_lambda=mmr_lambda)
+        chunks = await _expand_companion_graph(chunks, state, runtime)
 
         if state.mode == "retrieve":
             citations = build_citations(chunks)

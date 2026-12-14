@@ -65,13 +65,30 @@ def _rank_normalize_rrf(
             scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + (1.0 / (rrf_k + rank))
             existing = best_by_id.get(chunk.chunk_id)
             if existing is None or annotated.vector_similarity > existing.vector_similarity:
-                best_by_id[chunk.chunk_id] = annotated
+                best_by_id[chunk.chunk_id] = (
+                    annotated
+                    if existing is None
+                    else annotated.model_copy(
+                        update={
+                            "exact_match_score": max(
+                                existing.exact_match_score, annotated.exact_match_score
+                            )
+                        }
+                    )
+                )
+            elif annotated.exact_match_score > existing.exact_match_score:
+                best_by_id[chunk.chunk_id] = existing.model_copy(
+                    update={"exact_match_score": annotated.exact_match_score}
+                )
 
     merged = [
         chunk.model_copy(update={"rrf_score": float(scores[cid])})
         for cid, chunk in best_by_id.items()
     ]
-    merged.sort(key=lambda c: (c.rrf_score, c.vector_similarity), reverse=True)
+    merged.sort(
+        key=lambda c: (c.rrf_score, c.exact_match_score, c.vector_similarity),
+        reverse=True,
+    )
     return merged
 
 
@@ -96,6 +113,7 @@ class FederatedRetrievalCoordinator:
         include_citations: bool = True,
         session_id: Optional[str] = None,
         client_history: Optional[List[Dict[str, str]]] = None,
+        user_context: Optional[str] = None,
         queue_manager: Any = None,
         session_context_loader: Any = None,
         user_id: str = "anon",
@@ -146,6 +164,7 @@ class FederatedRetrievalCoordinator:
             acl_groups=acl_groups,
             bypass_cache=True,
             exclude_expired_documents=bool(lead_r_cfg.get("exclude_expired_documents", True)),
+            user_context=user_context,
             system_prompt=str(lead_kb.get("system_prompt") or ""),
             retrieval_config=lead_r_cfg,
             prompt_config=dict(lead_kb.get("prompt_config") or {}),
@@ -311,12 +330,14 @@ class FederatedRetrievalCoordinator:
                 after_search = await search_stage.run(kb_state, kb_runtime)
 
             min_sim = float(r_cfg.get("min_similarity", 0.25))
+            fts_w = float(r_cfg.get("fts_weight", 0.7))
             filtered = [
                 c
                 for c in after_search.candidates
                 if min_sim <= 0.0
                 or float(c.vector_similarity) >= min_sim
-                or (float(c.fts_rank) > 0.0 and float(c.vector_similarity) <= 0.0)
+                or float(c.exact_match_score) > 0.0
+                or (fts_w > 0.0 and float(c.fts_rank) > 0.0)
             ]
             return ctx, filtered
 
@@ -329,14 +350,27 @@ class FederatedRetrievalCoordinator:
         g_cfg = dict(lead_kb.get("guardrail_config") or {})
         strict_only = bool(g_cfg.get("strict_context_only", True))
         abstention_min = float(g_cfg.get("abstention_min_similarity", 0.28))
+        lead_vec_w = float(lead_r_cfg.get("vector_weight", 1.0))
+        lead_fts_w = float(lead_r_cfg.get("fts_weight", 0.7))
+        lead_lex_mode = str(lead_r_cfg.get("lexical_query_mode") or "websearch").strip().lower()
 
         if mode == "chat" and strict_only:
             best_sim = max((float(c.vector_similarity) for c in merged), default=0.0)
-            has_fts_only = any(
-                float(c.fts_rank) > 0.0 and float(c.vector_similarity) <= 0.0
+            has_exact = any(float(c.exact_match_score) > 0.0 for c in merged)
+            has_strong_lexical = any(
+                lead_fts_w > 0.0
+                and float(c.fts_rank) > 0.0
+                and (
+                    lead_vec_w <= 0.0
+                    or lead_lex_mode == "websearch"
+                    or (
+                        float(c.fts_rank) >= 0.05
+                        and float(c.vector_similarity) >= max(0.0, abstention_min - 0.12)
+                    )
+                )
                 for c in merged
             )
-            if not merged or (best_sim < abstention_min and not has_fts_only):
+            if not merged or (best_sim < abstention_min and not has_exact and not has_strong_lexical):
                 fallback = str(
                     g_cfg.get("fallback_message")
                     or "I could not find sufficient information in the knowledge base to answer that question."
