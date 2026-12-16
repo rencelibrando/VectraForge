@@ -12,10 +12,10 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
 ARG BACKEND_URL=http://backend-node:4000
-ARG NEXT_PUBLIC_API_URL
-ARG NEXT_PUBLIC_BACKEND_URL
-ARG NEXT_PUBLIC_SUPABASE_URL
-ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ARG NEXT_PUBLIC_API_URL=""
+ARG NEXT_PUBLIC_BACKEND_URL=""
+ARG NEXT_PUBLIC_SUPABASE_URL=""
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY=""
 ENV BACKEND_URL=$BACKEND_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_BACKEND_URL=$NEXT_PUBLIC_BACKEND_URL
@@ -24,10 +24,13 @@ ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV BUILD_STANDALONE=true
 
-RUN npm run build
+RUN mkdir -p /app/public && npm run build
 
 FROM base AS runner
 WORKDIR /app
+
+LABEL org.opencontainers.image.source="https://github.com/rencelibrando/VectraForge" \
+      org.opencontainers.image.description="VectraForge Next.js Admin Console"
 
 ENV NODE_ENV=production
 ENV PORT=3000

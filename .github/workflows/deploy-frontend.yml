@@ -1,17 +1,6 @@
-name: Deploy Frontend to Vercel
+name: Deploy Frontend to Vercel (Manual)
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "frontend/**"
-      - ".github/workflows/deploy-frontend.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "frontend/**"
   workflow_dispatch:
 
 env:

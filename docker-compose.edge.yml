@@ -1,0 +1,34 @@
+# Edge and shared Supabase network overlay for Fedora home server deployment.
+# Combines with docker-compose.prod.yml to attach ingress services to edge-net
+# and backend services to vf-supabase_default without exposing internal ports.
+
+services:
+  frontend:
+    networks:
+      vectraforge-internal:
+      edge-net:
+        aliases:
+          - vf-frontend
+
+  backend-node:
+    networks:
+      vectraforge-internal:
+      edge-net:
+        aliases:
+          - vf-backend
+      vf-supabase_default:
+        aliases:
+          - vf-backend
+
+  rag-api:
+    networks:
+      vectraforge-internal:
+      vf-supabase_default:
+        aliases:
+          - vf-rag-api
+
+networks:
+  edge-net:
+    external: true
+  vf-supabase_default:
+    external: true

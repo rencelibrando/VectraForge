@@ -1,6 +1,9 @@
 # Production Dockerfile for VectraForge Node.js API Gateway
 FROM node:22.14-alpine
 
+LABEL org.opencontainers.image.source="https://github.com/rencelibrando/VectraForge" \
+      org.opencontainers.image.description="VectraForge Node.js API Gateway"
+
 RUN apk add --no-cache postgresql17-client
 
 WORKDIR /app

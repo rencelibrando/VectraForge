@@ -1,10 +1,12 @@
-# Two-stage production CPU-optimized Dockerfile for VectraForge RAG Python service (v1 single-node)
+# Two-stage production Dockerfile for VectraForge RAG Python service (v1 single-node)
 # Selectable OCR packaging via --build-arg OCR_BACKEND=onnx|paddle|both (default: onnx)
+# Selectable PyTorch build via --build-arg TORCH_VARIANT=cpu|cuda (default: cpu)
 FROM python:3.11.11-slim AS builder
 
 ARG OCR_BACKEND=onnx
 ARG OCR_LANGUAGES=en
 ARG OCR_MODEL_VARIANT=mobile
+ARG TORCH_VARIANT=cpu
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -16,17 +18,26 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 COPY requirements.txt requirements-ocr-paddle.txt ./
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r requirements.txt \
+RUN if [ "$TORCH_VARIANT" = "cuda" ]; then \
+        pip install --no-cache-dir "torch>=2.2.0" \
+        && pip install --no-cache-dir -r requirements.txt; \
+    else \
+        pip install --no-cache-dir "torch>=2.2.0" --index-url https://download.pytorch.org/whl/cpu \
+        && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt; \
+    fi \
     && if [ "$OCR_BACKEND" = "paddle" ] || [ "$OCR_BACKEND" = "both" ]; then \
         pip install --no-cache-dir -r requirements-ocr-paddle.txt; \
     fi
 
 FROM python:3.11.11-slim AS runner
 
+LABEL org.opencontainers.image.source="https://github.com/rencelibrando/VectraForge" \
+      org.opencontainers.image.description="VectraForge Python RAG and Ingestion Service"
+
 ARG OCR_BACKEND=onnx
 ARG OCR_LANGUAGES=en
 ARG OCR_MODEL_VARIANT=mobile
+ARG TORCH_VARIANT=cpu
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -39,7 +50,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MKL_NUM_THREADS=4 \
     TORCH_NUM_THREADS=4 \
     TORCH_NUM_INTEROP_THREADS=1 \
-    EMBEDDING_DEVICE=cpu \
+    EMBEDDING_DEVICE=${TORCH_VARIANT} \
     OCR_MODEL_DIR=/opt/ocr_models \
     OCR_LANGUAGES=${OCR_LANGUAGES} \
     OCR_MODEL_VARIANT=${OCR_MODEL_VARIANT} \

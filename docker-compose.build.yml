@@ -1,0 +1,32 @@
+# Optional Compose override for building images locally from source
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.build.yml --env-file .env.prod up -d --build
+
+services:
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/caddy/Dockerfile
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend-node:4000
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-${SUPABASE_URL:-}}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-${SUPABASE_ANON_KEY:-}}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.${DOMAIN}}
+        NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-https://api.${DOMAIN}}
+
+  backend-node:
+    build:
+      context: ./backend-node
+
+  rag-api:
+    build:
+      context: ./service-rag-python
+      args:
+        OCR_BACKEND: ${OCR_BACKEND:-onnx}
+        OCR_LANGUAGES: ${OCR_LANGUAGES:-en}
+        OCR_MODEL_VARIANT: ${OCR_MODEL_VARIANT:-mobile}
+        TORCH_VARIANT: ${TORCH_VARIANT:-cpu}

@@ -1,0 +1,350 @@
+name: Build and Deploy to Home Server
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - ".agents/**"
+      - "scripts/**"
+      - "supabase/templates/**"
+  workflow_dispatch:
+    inputs:
+      rebuild_all:
+        description: "Force rebuild and push all four container images"
+        required: false
+        type: boolean
+        default: false
+      deploy_only:
+        description: "Skip image builds and deploy the specified image_tag"
+        required: false
+        type: boolean
+        default: false
+      image_tag:
+        description: "Image tag to deploy (defaults to latest; use sha-<7chars> for rollback)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: homeserver-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build-matrix.outputs.matrix }}
+      has_builds: ${{ steps.build-matrix.outputs.has_builds }}
+      any_deploy_trigger: ${{ steps.build-matrix.outputs.any_deploy_trigger }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase owner and short SHA
+        id: meta
+        run: |
+          echo "short_sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Detect changed services
+        id: filter
+        if: ${{ inputs.deploy_only != true }}
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            frontend:
+              - 'frontend/**'
+              - '.github/workflows/deploy-homeserver.yml'
+            backend_node:
+              - 'backend-node/**'
+              - '.github/workflows/deploy-homeserver.yml'
+            rag_api:
+              - 'service-rag-python/**'
+              - '.github/workflows/deploy-homeserver.yml'
+            proxy:
+              - 'deploy/Caddyfile'
+              - 'deploy/caddy/**'
+              - '.github/workflows/deploy-homeserver.yml'
+            compose:
+              - 'docker-compose.prod.yml'
+              - 'docker-compose.edge.yml'
+              - 'docker-compose.gpu.yml'
+              - '.env.prod.example'
+
+      - name: Build service matrix
+        id: build-matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.deploy_only }}" = "true" ]; then
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "has_builds=false" >> "$GITHUB_OUTPUT"
+            echo "any_deploy_trigger=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          force_all="false"
+          if [ "${{ inputs.rebuild_all }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" -a "${{ inputs.rebuild_all }}" = "true" ]; then
+            force_all="true"
+          fi
+
+          services=()
+          if [ "$force_all" = "true" ] || [ "${{ steps.filter.outputs.frontend }}" = "true" ]; then
+            services+=('{"service":"frontend","image":"vectraforge-frontend","context":"./frontend","dockerfile":"./frontend/Dockerfile"}')
+          fi
+          if [ "$force_all" = "true" ] || [ "${{ steps.filter.outputs.backend_node }}" = "true" ]; then
+            services+=('{"service":"backend-node","image":"vectraforge-backend-node","context":"./backend-node","dockerfile":"./backend-node/Dockerfile"}')
+          fi
+          if [ "$force_all" = "true" ] || [ "${{ steps.filter.outputs.rag_api }}" = "true" ]; then
+            services+=('{"service":"rag-api","image":"vectraforge-rag-api","context":"./service-rag-python","dockerfile":"./service-rag-python/Dockerfile"}')
+          fi
+          if [ "$force_all" = "true" ] || [ "${{ steps.filter.outputs.proxy }}" = "true" ]; then
+            services+=('{"service":"proxy","image":"vectraforge-proxy","context":".","dockerfile":"./deploy/caddy/Dockerfile"}')
+          fi
+
+          if [ "${#services[@]}" -eq 0 ]; then
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "has_builds=false" >> "$GITHUB_OUTPUT"
+          else
+            joined=$(IFS=,; echo "[${services[*]}]")
+            echo "matrix=$joined" >> "$GITHUB_OUTPUT"
+            echo "has_builds=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "${#services[@]}" -gt 0 ] || [ "${{ steps.filter.outputs.compose }}" = "true" ]; then
+            echo "any_deploy_trigger=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any_deploy_trigger=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: changes
+    if: ${{ needs.changes.outputs.has_builds == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.changes.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space for Python ML build
+        if: ${{ matrix.target.service == 'rag-api' }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android || true
+          df -h
+
+      - name: Normalize GHCR owner
+        id: owner
+        run: |
+          echo "ghcr_owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare build args
+        id: args
+        run: |
+          {
+            echo "build_args<<EOF"
+            if [ "${{ matrix.target.service }}" = "frontend" ]; then
+              ANON_KEY="${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}"
+              if [ -z "${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" ] || [ -z "$ANON_KEY" ]; then
+                echo "Error: NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY must be set."
+                exit 1
+              fi
+              echo "BACKEND_URL=http://backend-node:4000"
+              echo "NEXT_PUBLIC_SUPABASE_URL=${{ vars.NEXT_PUBLIC_SUPABASE_URL }}"
+              echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY}"
+              echo "NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}"
+              echo "NEXT_PUBLIC_BACKEND_URL=${{ vars.NEXT_PUBLIC_BACKEND_URL || vars.NEXT_PUBLIC_API_URL }}"
+            elif [ "${{ matrix.target.service }}" = "rag-api" ]; then
+              echo "OCR_BACKEND=${{ vars.OCR_BACKEND || 'onnx' }}"
+              echo "OCR_LANGUAGES=${{ vars.OCR_LANGUAGES || 'en' }}"
+              echo "OCR_MODEL_VARIANT=${{ vars.OCR_MODEL_VARIANT || 'mobile' }}"
+              echo "TORCH_VARIANT=${{ vars.TORCH_VARIANT || 'cpu' }}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.target.context }}
+          file: ${{ matrix.target.dockerfile }}
+          platforms: ${{ vars.DOCKER_PLATFORMS || 'linux/amd64' }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.ghcr_owner }}/${{ matrix.target.image }}:latest
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.ghcr_owner }}/${{ matrix.target.image }}:${{ needs.changes.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: ${{ steps.args.outputs.build_args }}
+          cache-from: type=gha,scope=${{ matrix.target.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target.service }}
+
+  deploy:
+    needs: [changes, build]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.changes.outputs.any_deploy_trigger == 'true' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout deployment manifests only
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docker-compose.prod.yml
+            docker-compose.edge.yml
+            docker-compose.gpu.yml
+            .env.prod.example
+          sparse-checkout-cone-mode: false
+
+      - name: Validate home server connection secrets
+        run: |
+          if [ -z "${{ secrets.HOMESERVER_HOST }}" ] || [ -z "${{ secrets.HOMESERVER_USER }}" ] || [ -z "${{ secrets.HOMESERVER_SSH_KEY }}" ]; then
+            echo "Missing required secrets: HOMESERVER_HOST, HOMESERVER_USER, or HOMESERVER_SSH_KEY."
+            exit 1
+          fi
+
+      - name: Connect to Tailscale (optional)
+        if: ${{ vars.USE_TAILSCALE == 'true' }}
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: ${{ vars.TS_TAGS || 'tag:ci' }}
+
+      - name: Load SSH key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.HOMESERVER_SSH_KEY }}
+
+      - name: Configure Cloudflare Access SSH ProxyCommand
+        if: ${{ vars.USE_CLOUDFLARE_SSH == 'true' }}
+        env:
+          SSH_HOST: ${{ secrets.HOMESERVER_HOST }}
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
+          sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+          rm -f /tmp/cloudflared
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf 'Host %s\n  ProxyCommand /usr/local/bin/cloudflared access ssh --hostname %%h\n' "$SSH_HOST" >> ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Configure SSH known hosts
+        env:
+          SSH_HOST: ${{ secrets.HOMESERVER_HOST }}
+          SSH_PORT: ${{ vars.HOMESERVER_SSH_PORT || '22' }}
+          KNOWN_HOSTS: ${{ secrets.HOMESERVER_KNOWN_HOSTS }}
+          USE_CF_SSH: ${{ vars.USE_CLOUDFLARE_SSH || 'false' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          elif [ "$USE_CF_SSH" = "true" ]; then
+            echo "Error: HOMESERVER_KNOWN_HOSTS is required when USE_CLOUDFLARE_SSH=true."
+            exit 1
+          else
+            ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Sync Compose bundle and update containers on home server
+        env:
+          SSH_HOST: ${{ secrets.HOMESERVER_HOST }}
+          SSH_USER: ${{ secrets.HOMESERVER_USER }}
+          SSH_PORT: ${{ vars.HOMESERVER_SSH_PORT || '22' }}
+          DEPLOY_DIR: ${{ vars.HOMESERVER_DEPLOY_DIR || '/opt/vectraforge' }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          GHCR_READ_TOKEN: ${{ secrets.HOMESERVER_GHCR_TOKEN }}
+          GHCR_READ_USER: ${{ vars.HOMESERVER_GHCR_USER || github.actor }}
+          TARGET_IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+          USE_GPU_OVERRIDE: ${{ vars.HOMESERVER_USE_GPU || 'false' }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          REMOTE="${SSH_USER}@${SSH_HOST}"
+
+          ssh -p "$SSH_PORT" "$REMOTE" "mkdir -p '$DEPLOY_DIR'"
+          scp -P "$SSH_PORT" docker-compose.prod.yml docker-compose.edge.yml docker-compose.gpu.yml .env.prod.example "${REMOTE}:${DEPLOY_DIR}/"
+
+          if [ -n "$GHCR_READ_TOKEN" ]; then
+            printf '%s' "$GHCR_READ_TOKEN" | ssh -p "$SSH_PORT" "$REMOTE" \
+              "docker login ghcr.io -u '$GHCR_READ_USER' --password-stdin"
+          fi
+
+          ssh -p "$SSH_PORT" "$REMOTE" bash -s -- \
+            "$DEPLOY_DIR" \
+            "${GHCR_OWNER,,}" \
+            "$TARGET_IMAGE_TAG" \
+            "$USE_GPU_OVERRIDE" << 'REMOTE_SCRIPT'
+          set -euo pipefail
+          DEPLOY_DIR="$1"
+          GHCR_OWNER="$2"
+          TARGET_IMAGE_TAG="$3"
+          USE_GPU_OVERRIDE="$4"
+
+          cd "$DEPLOY_DIR"
+          if [ ! -f .env.prod ]; then
+            echo "Error: $DEPLOY_DIR/.env.prod does not exist on the home server."
+            exit 1
+          fi
+
+          COMPOSE_FILES="-f docker-compose.prod.yml"
+          if [ -f docker-compose.edge.yml ]; then
+            COMPOSE_FILES="$COMPOSE_FILES -f docker-compose.edge.yml"
+          fi
+          if [ "$USE_GPU_OVERRIDE" = "true" ]; then
+            COMPOSE_FILES="$COMPOSE_FILES -f docker-compose.gpu.yml"
+          fi
+
+          date -u +"%Y-%m-%dT%H:%M:%SZ deploy tag=$TARGET_IMAGE_TAG" >> .deploy_history
+          export GHCR_OWNER="$GHCR_OWNER"
+          export IMAGE_TAG="$TARGET_IMAGE_TAG"
+
+          docker compose $COMPOSE_FILES --env-file .env.prod pull
+          docker compose $COMPOSE_FILES --env-file .env.prod up -d --remove-orphans
+
+          # Wait up to 90s for core services to report healthy
+          for attempt in $(seq 1 18); do
+            unhealthy=$(docker compose $COMPOSE_FILES --env-file .env.prod ps --format json | grep -E '"Health":"(starting|unhealthy)"' || true)
+            if [ -z "$unhealthy" ]; then
+              break
+            fi
+            if [ "$attempt" -eq 18 ]; then
+              echo "One or more services failed to become healthy:"
+              docker compose $COMPOSE_FILES --env-file .env.prod ps
+              docker compose $COMPOSE_FILES --env-file .env.prod logs --tail=40
+              exit 1
+            fi
+            sleep 5
+          done
+
+          docker compose $COMPOSE_FILES --env-file .env.prod ps
+          docker image prune -af --filter "until=168h"
+          REMOTE_SCRIPT

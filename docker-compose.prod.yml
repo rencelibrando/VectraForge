@@ -1,7 +1,9 @@
-# Production single-node SaaS stack for VectraForge v1
+# Registry-based production stack for VectraForge home server deployment
+# No local Git checkout is required on the server; images are pulled from GHCR.
 # Usage:
-#   cp .env.example .env.prod   # populate real production secrets and DOMAIN
-#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#   cp .env.prod.example .env.prod   # populate production secrets, GHCR_OWNER, and DOMAIN
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod pull
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --remove-orphans
 
 x-default-logging: &default-logging
   driver: json-file
@@ -11,17 +13,21 @@ x-default-logging: &default-logging
 
 services:
   caddy:
-    image: caddy:2.9-alpine
+    image: ${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER:?GHCR_OWNER is required}/vectraforge-proxy:${PROXY_IMAGE_TAG:-${IMAGE_TAG:-latest}}
+    profiles: ["caddy"]
     restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
     environment:
-      DOMAIN: ${DOMAIN}
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
@@ -30,7 +36,7 @@ services:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
-      start_period: 10s
+      start_period: 15s
       retries: 3
     deploy:
       resources:
@@ -45,17 +51,45 @@ services:
       backend-node:
         condition: service_healthy
 
-  frontend:
-    build:
-      context: ./frontend
-      args:
-        BACKEND_URL: http://backend-node:4000
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
-        NEXT_PUBLIC_API_URL: https://api.${DOMAIN}
-        NEXT_PUBLIC_BACKEND_URL: https://api.${DOMAIN}
+  cloudflared:
+    image: cloudflare/cloudflared:${CLOUDFLARED_IMAGE_TAG:-2025.2.1}
+    profiles: ["tunnel"]
     restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      - vectraforge-internal
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+        reservations:
+          memory: 32M
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend-node:
+        condition: service_healthy
+
+  frontend:
+    image: ${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER:?GHCR_OWNER is required}/vectraforge-frontend:${FRONTEND_IMAGE_TAG:-${IMAGE_TAG:-latest}}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      - /app/.next/cache:rw,noexec,nosuid,size=128m,uid=1001,gid=1001
     environment:
       NODE_ENV: production
       BACKEND_URL: http://backend-node:4000
@@ -63,11 +97,23 @@ services:
       - "3000"
     networks:
       - vectraforge-internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     deploy:
       resources:
         limits:
-          cpus: "1.0"
-          memory: 512M
+          cpus: "${FRONTEND_CPU_LIMIT:-1.0}"
+          memory: ${FRONTEND_MEMORY_LIMIT:-512M}
         reservations:
           memory: 128M
     depends_on:
@@ -75,29 +121,49 @@ services:
         condition: service_healthy
 
   backend-node:
-    build:
-      context: ./backend-node
+    image: ${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER:?GHCR_OWNER is required}/vectraforge-backend-node:${BACKEND_IMAGE_TAG:-${IMAGE_TAG:-latest}}
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
     env_file:
-      - .env.prod
+      - ${ENV_FILE:-.env.prod}
     environment:
       NODE_ENV: production
       PORT: "4000"
       LOG_LEVEL: ${LOG_LEVEL:-info}
       NODE_DB_POOL_MAX: ${NODE_DB_POOL_MAX:-15}
       RAG_SERVICE_URL: http://rag-api:8000
-      ALLOWED_ORIGINS: https://app.${DOMAIN}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://app.${DOMAIN}}
       RATE_LIMIT_STORE: memory
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     expose:
       - "4000"
     networks:
       - vectraforge-internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     deploy:
       resources:
         limits:
-          cpus: "1.5"
-          memory: 512M
+          cpus: "${NODE_CPU_LIMIT:-1.5}"
+          memory: ${NODE_MEMORY_LIMIT:-512M}
         reservations:
           memory: 128M
     depends_on:
@@ -105,39 +171,49 @@ services:
         condition: service_healthy
 
   rag-api:
-    build:
-      context: ./service-rag-python
-      args:
-        OCR_BACKEND: ${OCR_BACKEND:-onnx}
-        OCR_LANGUAGES: ${OCR_LANGUAGES:-en}
-        OCR_MODEL_VARIANT: ${OCR_MODEL_VARIANT:-mobile}
+    image: ${GHCR_REGISTRY:-ghcr.io}/${GHCR_OWNER:?GHCR_OWNER is required}/vectraforge-rag-api:${RAG_IMAGE_TAG:-${IMAGE_TAG:-latest}}
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     env_file:
-      - .env.prod
+      - ${ENV_FILE:-.env.prod}
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHON_DB_POOL_MAX: ${PYTHON_DB_POOL_MAX:-15}
       EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+      MKL_NUM_THREADS: ${MKL_NUM_THREADS:-4}
+      TORCH_NUM_THREADS: ${TORCH_NUM_THREADS:-4}
       OCR_ENGINE: ${OCR_ENGINE:-paddleocr_onnx}
       OCR_LANGUAGES: ${OCR_LANGUAGES:-en}
       OCR_MODEL_VARIANT: ${OCR_MODEL_VARIANT:-mobile}
       OCR_ENABLE_MKLDNN: ${OCR_ENABLE_MKLDNN:-false}
-      ENABLE_INGESTION_WORKER: "true"
-      INGESTION_MAX_CONCURRENT: "2"
-      ALLOW_PRIVATE_MODEL_URLS: "false"
-      ALLOWED_ORIGINS: https://app.${DOMAIN},http://backend-node:4000
+      ENABLE_INGESTION_WORKER: ${ENABLE_INGESTION_WORKER:-true}
+      INGESTION_MAX_CONCURRENT: ${INGESTION_MAX_CONCURRENT:-2}
+      ALLOW_PRIVATE_MODEL_URLS: ${ALLOW_PRIVATE_MODEL_URLS:-false}
+      ALLOWED_ORIGINS: ${RAG_ALLOWED_ORIGINS:-https://app.${DOMAIN},http://backend-node:4000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - hf_cache:/data/hf_cache
     expose:
       - "8000"
     networks:
       - vectraforge-internal
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
     deploy:
       resources:
         limits:
-          cpus: "4.0"
-          memory: 3G
+          cpus: "${RAG_CPU_LIMIT:-4.0}"
+          memory: ${RAG_MEMORY_LIMIT:-3G}
         reservations:
           memory: 1G
 

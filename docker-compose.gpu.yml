@@ -1,0 +1,16 @@
+# Optional Compose override for NVIDIA GPU acceleration on a home server
+# Requires nvidia-container-toolkit and an image built with TORCH_VARIANT=cuda
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.gpu.yml --env-file .env.prod up -d
+
+services:
+  rag-api:
+    environment:
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cuda}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
