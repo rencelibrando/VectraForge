@@ -62,7 +62,9 @@ export function normalizeAvatarSrc(
   if (typeof window !== "undefined") {
     const match = trimmed.match(/\/avatars\/([^/?#]+)/);
     if (match && match[1]) {
-      return apiUrl(`/api/profiles/avatar/${match[1]}`);
+      const qIndex = trimmed.indexOf("?");
+      const query = qIndex !== -1 ? trimmed.slice(qIndex).split("#")[0] : "";
+      return apiUrl(`/api/profiles/avatar/${match[1]}${query}`);
     }
 
     if (

@@ -8,6 +8,13 @@ import { invalidateApiKeyCache } from '../middleware/apiKeyAuth.js';
 import { invalidateWorkspaceRoleCache } from '../middleware/workspaceAuth.js';
 import { dbPool } from '../services/db.js';
 import { purgeWorkspaceStorageBlobs } from '../services/workspaceCleanup.js';
+import {
+  detectImageContentType,
+  isSafeExternalRedirectUrl,
+  pickAvatarCandidates,
+  resolveAvatarExtension,
+  rewriteToPublicUrl as rewriteUrlToPublic,
+} from '../utils/avatarHelpers.js';
 
 dotenv.config({ quiet: true });
 
@@ -145,14 +152,7 @@ function getPublicSupabaseUrl() {
  * the public URL is also localhost.
  */
 function rewriteToPublicUrl(url) {
-  if (!url) return url;
-  const publicUrl = getPublicSupabaseUrl();
-  if (publicUrl.includes('localhost') || publicUrl.includes('127.0.0.1')) {
-    return url; // No useful rewrite target available
-  }
-  return url
-    .replace(/https?:\/\/localhost:54421/g, publicUrl.replace(/\/+$/, ''))
-    .replace(/https?:\/\/127\.0\.0\.1:54421/g, publicUrl.replace(/\/+$/, ''));
+  return rewriteUrlToPublic(url, getPublicSupabaseUrl(), process.env.SUPABASE_URL || '');
 }
 
 // Ensure 'avatars' storage bucket exists and is public
@@ -190,69 +190,72 @@ router.get('/avatar/:userId', async (req, res) => {
       return res.status(400).send('Invalid user ID');
     }
 
+    const internalSupabaseUrl = process.env.SUPABASE_URL || '';
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
     // Step 1: Check high-speed in-memory avatar cache (<1ms response time)
     const cached = getCachedAvatar(userId);
     if (cached) {
       if (req.headers['if-none-match'] === cached.etag) {
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
         return res.status(304).end();
       }
       res.setHeader('Content-Type', cached.contentType);
       res.setHeader('ETag', cached.etag);
-      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
       return res.send(cached.buffer);
     }
 
-    // Step 2: Try finding the file in Supabase storage via service-role
-    const { data: files } = await supabaseAdmin.storage
-      .from('avatars')
-      .list(userId, { limit: 5 });
-
-    if (files && files.length > 0) {
-      const avatarFile = files.find(f => f.name.startsWith('avatar.')) || files[0];
-      if (avatarFile) {
-        const filePath = `${userId}/${avatarFile.name}`;
-        const { data: blob, error: downloadError } = await supabaseAdmin.storage
-          .from('avatars')
-          .download(filePath);
-
-        if (!downloadError && blob) {
-          const buffer = Buffer.from(await blob.arrayBuffer());
-          const contentType = blob.type || 'image/png';
-          const etag = `"${crypto.createHash('md5').update(buffer).digest('hex')}"`;
-
-          // Store in fast memory cache
-          setCachedAvatar(userId, buffer, contentType, etag);
-
-          if (req.headers['if-none-match'] === etag) {
-            return res.status(304).end();
-          }
-
-          res.setHeader('Content-Type', contentType);
-          res.setHeader('ETag', etag);
-          res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
-          return res.send(buffer);
-        }
-      }
-    }
-
-    // Check profiles table for external avatar URL (e.g. Google OAuth)
+    // Fetch profile row early so we know which filename extension is active
     const { data: profile } = await supabaseAdmin
       .from('profiles')
       .select('avatar_url')
       .eq('id', userId)
       .maybeSingle();
 
-    if (profile?.avatar_url && !profile.avatar_url.includes('localhost') && !profile.avatar_url.includes('127.0.0.1')) {
-      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    // Step 2: Try finding the file in Supabase storage via service-role (newest first)
+    const { data: files } = await supabaseAdmin.storage
+      .from('avatars')
+      .list(userId, { limit: 20, sortBy: { column: 'updated_at', order: 'desc' } });
+
+    const candidates = pickAvatarCandidates(files, profile?.avatar_url);
+    for (const avatarFile of candidates) {
+      const filePath = `${userId}/${avatarFile.name}`;
+      const { data: blob, error: downloadError } = await supabaseAdmin.storage
+        .from('avatars')
+        .download(filePath);
+
+      if (!downloadError && blob) {
+        const buffer = Buffer.from(await blob.arrayBuffer());
+        const contentType = detectImageContentType(buffer, avatarFile.name, blob.type);
+        const etag = `"${crypto.createHash('md5').update(buffer).digest('hex')}"`;
+
+        setCachedAvatar(userId, buffer, contentType, etag);
+
+        if (req.headers['if-none-match'] === etag) {
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          return res.status(304).end();
+        }
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        return res.send(buffer);
+      }
+    }
+
+    // Check profiles table for external OAuth avatar URL (never redirect to internal Docker URLs)
+    if (isSafeExternalRedirectUrl(profile?.avatar_url, internalSupabaseUrl)) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.redirect(302, profile.avatar_url);
     }
 
-    // Check auth user metadata
+    // Check auth user metadata for external OAuth avatar URL
     try {
       const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(userId);
       const metaUrl = authUser?.user?.user_metadata?.avatar_url || authUser?.user?.user_metadata?.picture;
-      if (metaUrl && !metaUrl.includes('localhost') && !metaUrl.includes('127.0.0.1')) {
-        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      if (isSafeExternalRedirectUrl(metaUrl, internalSupabaseUrl)) {
+        res.setHeader('Cache-Control', 'no-store');
         return res.redirect(302, metaUrl);
       }
     } catch (_) { }
@@ -327,8 +330,8 @@ router.get('/me', requireAuth, async (req, res) => {
       data.avatar_url = metaAvatar;
     }
 
-    // If avatar_url points to localhost:54421, rewrite using SUPABASE_PUBLIC_URL (tunnel)
-    if (data?.avatar_url && (data.avatar_url.includes('localhost:54421') || data.avatar_url.includes('127.0.0.1:54421'))) {
+    // Rewrite local or internal Docker Supabase origins to SUPABASE_PUBLIC_URL (tunnel)
+    if (data?.avatar_url) {
       data.avatar_url = rewriteToPublicUrl(data.avatar_url);
     }
 
@@ -355,8 +358,9 @@ router.post('/me/avatar', requireAuth, avatarUpload.single('avatar'), async (req
     }
 
     const userId = req.user.id;
-    const ext = req.file.originalname.split('.').pop() || 'png';
-    const filePath = `${userId}/avatar.${ext}`;
+    const ext = resolveAvatarExtension(req.file.originalname, req.file.mimetype);
+    const fileName = `avatar.${ext}`;
+    const filePath = `${userId}/${fileName}`;
 
     // Invalidate any existing cached avatar in memory
     invalidateCachedAvatar(userId);
@@ -384,16 +388,26 @@ router.post('/me/avatar', requireAuth, avatarUpload.single('avatar'), async (req
       return res.status(500).json({ error: uploadError.message });
     }
 
+    // Remove stale avatar files with older extensions so Storage only keeps the active avatar
+    try {
+      const { data: existingFiles } = await supabaseAdmin.storage
+        .from('avatars')
+        .list(userId, { limit: 20 });
+      const stalePaths = (existingFiles || [])
+        .filter((f) => f.name && f.name !== fileName && f.name !== '.emptyFolderPlaceholder')
+        .map((f) => `${userId}/${f.name}`);
+      if (stalePaths.length > 0) {
+        await supabaseAdmin.storage.from('avatars').remove(stalePaths);
+      }
+    } catch (cleanupErr) {
+      console.warn('Could not clean up stale avatar extensions:', cleanupErr.message);
+    }
+
     const { data: urlData } = supabaseAdmin.storage
       .from('avatars')
       .getPublicUrl(filePath);
 
-    let newAvatarUrl = `${urlData.publicUrl}?t=${Date.now()}`;
-
-    // Rewrite localhost URLs to use SUPABASE_PUBLIC_URL (tunnel) for production accessibility
-    if (newAvatarUrl.includes('localhost:54421') || newAvatarUrl.includes('127.0.0.1:54421')) {
-      newAvatarUrl = rewriteToPublicUrl(newAvatarUrl);
-    }
+    const newAvatarUrl = rewriteToPublicUrl(`${urlData.publicUrl}?t=${Date.now()}`);
 
     // Upsert into profiles table
     const { data: profile, error: profileError } = await supabaseAdmin
