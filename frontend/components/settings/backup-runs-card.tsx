@@ -117,7 +117,7 @@ export function BackupRunsCard({ runs }: { runs: BackupRun[] }) {
                   {run.trigger_type}
                 </td>
                 <td className="px-3 py-2.5 align-top font-mono text-[11px] tabular-nums">
-                  {formatBackupBytes(run.schema_bytes)} / {formatBackupBytes(run.data_bytes)} /{" "}
+                  {formatBackupBytes(run.schema_bytes ?? 0)} / {formatBackupBytes(run.data_bytes)} /{" "}
                   {formatBackupBytes(run.storage_bytes)}
                   <div className="text-muted-foreground">
                     Total: {formatBackupBytes(run.total_bytes)}

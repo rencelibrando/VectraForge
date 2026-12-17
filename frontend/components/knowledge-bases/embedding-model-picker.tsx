@@ -125,7 +125,7 @@ export function EmbeddingModelPicker({
         />
       </div>
 
-      <div className="max-h-60 overflow-y-auto rounded-lg border border-border bg-card">
+      <div className="custom-scrollbar max-h-64 overflow-y-auto rounded-lg border border-border bg-card">
         {loading ? (
           <div className="py-8 text-center text-xs text-muted-foreground">
             Loading embedding models catalog…
@@ -139,7 +139,7 @@ export function EmbeddingModelPicker({
             aria-label="Embedding models"
             value={selectedKey}
             onValueChange={(next) => handleSelectKey(next)}
-            className="divide-y divide-border outline-none"
+            className="w-full max-w-none divide-y divide-border rounded-none border-0 bg-transparent p-0 outline-none"
           >
             {filtered.map((model) => {
               const key = modelKey(model);
@@ -156,9 +156,9 @@ export function EmbeddingModelPicker({
                 <ListboxItem
                   key={key}
                   value={key}
-                  className="relative block w-full cursor-pointer px-3.5 py-2.5 text-left transition-colors outline-none hover:bg-muted/35 data-highlighted:bg-muted/45 data-selected:bg-muted/60 data-selected:before:absolute data-selected:before:inset-y-0 data-selected:before:left-0 data-selected:before:w-0.5 data-selected:before:bg-primary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+                  className="relative block w-full cursor-pointer rounded-none px-3.5 py-3 text-left transition-colors outline-none hover:bg-muted/35 data-highlighted:bg-muted/45 data-selected:bg-muted/60 data-selected:before:absolute data-selected:before:inset-y-0 data-selected:before:left-0 data-selected:before:w-0.5 data-selected:before:bg-primary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <DeploymentIcon

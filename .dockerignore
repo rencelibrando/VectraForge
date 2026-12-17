@@ -4,6 +4,9 @@ docs/
 .agents/
 .env
 .env.*
+**/.env
+**/.env.*
+server-envs/
 !.env.example
 node_modules/
 **/node_modules/

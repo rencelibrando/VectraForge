@@ -44,6 +44,9 @@ EmbeddingComputeProviderType = Literal[
     "custom_http",
 ]
 EmbeddingComputeMode = Literal["local_only", "offload_all_local", "offload_selected"]
+WorkspaceEmbeddingComputeMode = Literal[
+    "inherit_platform", "local_only", "offload_all_local", "offload_selected"
+]
 EmbeddingComputeFallbackPolicy = Literal["fail_closed", "fallback_to_local"]
 EmbeddingExecutionMode = Literal["local", "remote_compute"]
 
@@ -879,6 +882,7 @@ class EmbeddingComputeProbeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    workspace_id: Optional[str] = None
     target_id: Optional[str] = None
     name: Optional[str] = None
     provider: EmbeddingComputeProviderType
@@ -936,7 +940,8 @@ class EmbeddingComputeStatusResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: EmbeddingComputeMode = "local_only"
+    workspace_id: Optional[str] = None
+    mode: WorkspaceEmbeddingComputeMode = "local_only"
     default_target_id: Optional[str] = None
     fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
     targets_count: int = Field(default=0, ge=0)

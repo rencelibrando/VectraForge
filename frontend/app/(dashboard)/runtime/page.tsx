@@ -1,13 +1,12 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense } from "react";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Cloud, Cpu, SlidersHorizontal } from "lucide-react";
 import { PageHeader, PageShell, StatusBanner } from "@/components/layout/page-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/context/workspace-context";
-import { apiFetch } from "@/lib/api-client";
 
 const RuntimeQueueSettingsTab = dynamic(
   () =>
@@ -54,38 +53,7 @@ function RuntimePageContent() {
   const pathname = usePathname();
   const { activeWorkspaceId, isOwner, isLoading: workspaceLoading } = useWorkspace();
 
-  const [isPlatformOwner, setIsPlatformOwner] = useState(false);
-  const [checkedOwner, setCheckedOwner] = useState(false);
-
   const activeTab = normalizeRuntimeTab(searchParams.get("tab"));
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function verifyOwnerAccess() {
-      try {
-        const res = await apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
-          workspaceId: activeWorkspaceId,
-        });
-        if (!cancelled) {
-          setIsPlatformOwner(Boolean(res?.is_platform_owner));
-        }
-      } catch {
-        if (!cancelled) {
-          setIsPlatformOwner(false);
-        }
-      } finally {
-        if (!cancelled) {
-          setCheckedOwner(true);
-        }
-      }
-    }
-
-    void verifyOwnerAccess();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeWorkspaceId]);
 
   const handleTabChange = (nextTab: string) => {
     const normalized = normalizeRuntimeTab(nextTab);
@@ -99,7 +67,7 @@ function RuntimePageContent() {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
 
-  const canManageRuntime = isOwner || isPlatformOwner;
+  const canManageRuntime = isOwner;
   const workspaceKey = activeWorkspaceId ?? "default";
 
   return (
@@ -107,14 +75,14 @@ function RuntimePageContent() {
       <div className="space-y-6">
         <PageHeader
           title="Runtime & Backups"
-          description="Configure live worker concurrency, remote embedding compute offload, and encrypted cloud snapshot destinations for your workspace."
+          description="Configure workspace concurrency quotas, dedicated embedding compute offload, and encrypted workspace-only cloud snapshot destinations."
         />
 
-        {!workspaceLoading && checkedOwner && !canManageRuntime ? (
+        {!workspaceLoading && !canManageRuntime ? (
           <StatusBanner variant="warning" title="Workspace Owner Access Required">
-            Only the active workspace owner or a platform administrator can manage Runtime & Queue,
-            Embedding Compute, and Cloud Backups. Switch to a workspace you own or ask your workspace
-            owner for assistance.
+            Only the active workspace owner can manage Workspace Runtime Quotas, Embedding Compute,
+            and Cloud Backups. Switch to a workspace you own or ask your workspace owner for
+            assistance.
           </StatusBanner>
         ) : (
           <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">

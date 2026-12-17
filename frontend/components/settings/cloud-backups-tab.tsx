@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { DataTableShell, StatusBanner } from "@/components/layout/page-shell";
+import { useWorkspace } from "@/context/workspace-context";
 import { BackupRunsCard } from "@/components/settings/backup-runs-card";
 import {
   BackupTargetModal,
@@ -42,6 +43,7 @@ import type {
 } from "@/types/rag-contracts";
 
 export function CloudBackupsTab() {
+  const { activeWorkspaceId } = useWorkspace();
   const [providers, setProviders] = useState<BackupProviderCatalogItem[]>([]);
   const [targets, setTargets] = useState<BackupTarget[]>([]);
   const [runs, setRuns] = useState<BackupRun[]>([]);
@@ -66,37 +68,56 @@ export function CloudBackupsTab() {
   const [deletingSnapshotId, setDeletingSnapshotId] = useState<string | null>(null);
   const snapshotsAbortRef = useRef<AbortController | null>(null);
 
-  const loadAll = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const [provRes, tgtRes, runRes] = await Promise.all([
-        apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers"),
-        apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets"),
-        apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25"),
-      ]);
-      setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
-      setTargets(Array.isArray(tgtRes?.targets) ? tgtRes.targets : []);
-      setRuns(Array.isArray(runRes?.runs) ? runRes.runs : []);
-    } catch (err) {
-      if (!silent) {
-        setFeedback({
-          type: "error",
-          message: err instanceof Error ? err.message : "Failed to load cloud backup targets.",
-        });
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (!activeWorkspaceId) return;
+      if (!silent) setLoading(true);
+      const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
+      try {
+        const [provRes, tgtRes, runRes] = await Promise.all([
+          apiFetch<{ providers: BackupProviderCatalogItem[] }>(`${base}/providers`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<{ targets: BackupTarget[] }>(`${base}/targets`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<{ runs: BackupRun[] }>(`${base}/runs?limit=25`, {
+            workspaceId: activeWorkspaceId,
+          }),
+        ]);
+        setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
+        setTargets(Array.isArray(tgtRes?.targets) ? tgtRes.targets : []);
+        setRuns(Array.isArray(runRes?.runs) ? runRes.runs : []);
+      } catch (err) {
+        if (!silent) {
+          setFeedback({
+            type: "error",
+            message: err instanceof Error ? err.message : "Failed to load cloud backup targets.",
+          });
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, []);
+    },
+    [activeWorkspaceId]
+  );
 
   useEffect(() => {
+    if (!activeWorkspaceId) return;
     let cancelled = false;
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
     async function init() {
       try {
         const [provRes, tgtRes, runRes] = await Promise.all([
-          apiFetch<{ providers: BackupProviderCatalogItem[] }>("/api/admin/backups/providers"),
-          apiFetch<{ targets: BackupTarget[] }>("/api/admin/backups/targets"),
-          apiFetch<{ runs: BackupRun[] }>("/api/admin/backups/runs?limit=25"),
+          apiFetch<{ providers: BackupProviderCatalogItem[] }>(`${base}/providers`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<{ targets: BackupTarget[] }>(`${base}/targets`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<{ runs: BackupRun[] }>(`${base}/runs?limit=25`, {
+            workspaceId: activeWorkspaceId,
+          }),
         ]);
         if (cancelled) return;
         setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
@@ -118,7 +139,7 @@ export function CloudBackupsTab() {
       cancelled = true;
       snapshotsAbortRef.current?.abort();
     };
-  }, []);
+  }, [activeWorkspaceId]);
 
   const hasRunningBackup = runs.some((r) => r.status === "running");
   useEffect(() => {
@@ -185,13 +206,14 @@ export function CloudBackupsTab() {
         }
       }
 
+      const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId || "")}/backups`;
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
         provider: form.provider,
         bucket: form.bucket.trim(),
         region: form.region.trim() || "auto",
         endpoint_url: form.endpoint_url.trim() || null,
-        path_prefix: form.path_prefix.trim() || "vectraforge-backups",
+        path_prefix: form.path_prefix.trim() || "vectraforge-workspace-backups",
         force_path_style: form.force_path_style,
         retention_max_backups: form.retention_max_backups,
         include_storage_files: form.include_storage_files,
@@ -204,14 +226,16 @@ export function CloudBackupsTab() {
       }
 
       if (form.id) {
-        await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(form.id)}`, {
+        await apiFetch(`${base}/targets/${encodeURIComponent(form.id)}`, {
           method: "PATCH",
+          workspaceId: activeWorkspaceId,
           json: payload,
         });
         setFeedback({ type: "success", message: `Updated backup target "${form.name}".` });
       } else {
-        await apiFetch("/api/admin/backups/targets", {
+        await apiFetch(`${base}/targets`, {
           method: "POST",
+          workspaceId: activeWorkspaceId,
           json: payload,
         });
         setFeedback({
@@ -230,16 +254,19 @@ export function CloudBackupsTab() {
   };
 
   const handleTestConnection = async (target: BackupTarget) => {
+    if (!activeWorkspaceId) return;
     setTestingTargetId(target.id);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
     try {
       const res = await apiFetch<{
         ok: boolean;
         latency_ms: number;
         message?: string;
         error?: string;
-      }>(`/api/admin/backups/targets/${encodeURIComponent(target.id)}/test`, {
+      }>(`${base}/targets/${encodeURIComponent(target.id)}/test`, {
         method: "POST",
+        workspaceId: activeWorkspaceId,
       });
       setFeedback({
         type: res.ok ? "success" : "error",
@@ -259,15 +286,18 @@ export function CloudBackupsTab() {
   };
 
   const handleTriggerRun = async (target: BackupTarget) => {
+    if (!activeWorkspaceId) return;
     setRunningTargetId(target.id);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
     try {
-      await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(target.id)}/run`, {
+      await apiFetch(`${base}/targets/${encodeURIComponent(target.id)}/run`, {
         method: "POST",
+        workspaceId: activeWorkspaceId,
       });
       setFeedback({
         type: "success",
-        message: `Backup snapshot started for "${target.name}". Status updates automatically.`,
+        message: `Workspace backup snapshot started for "${target.name}". Status updates automatically.`,
       });
       await loadAll(true);
     } catch (err) {
@@ -281,12 +311,14 @@ export function CloudBackupsTab() {
   };
 
   const handleConfirmDeleteTarget = async () => {
-    if (!confirmDeleteTarget) return;
+    if (!confirmDeleteTarget || !activeWorkspaceId) return;
     setDeletingTargetId(confirmDeleteTarget.id);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
     try {
-      await apiFetch(`/api/admin/backups/targets/${encodeURIComponent(confirmDeleteTarget.id)}`, {
+      await apiFetch(`${base}/targets/${encodeURIComponent(confirmDeleteTarget.id)}`, {
         method: "DELETE",
+        workspaceId: activeWorkspaceId,
       });
       if (snapshotsTarget?.id === confirmDeleteTarget.id) {
         snapshotsAbortRef.current?.abort();
@@ -309,17 +341,19 @@ export function CloudBackupsTab() {
   };
 
   const handleLoadSnapshots = async (target: BackupTarget) => {
+    if (!activeWorkspaceId) return;
     snapshotsAbortRef.current?.abort();
     const controller = new AbortController();
     snapshotsAbortRef.current = controller;
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
 
     setSnapshotsTarget(target);
     setLoadingSnapshots(true);
     setSnapshots([]);
     try {
       const res = await apiFetch<{ snapshots: BackupSnapshot[] }>(
-        `/api/admin/backups/targets/${encodeURIComponent(target.id)}/snapshots`,
-        { signal: controller.signal }
+        `${base}/targets/${encodeURIComponent(target.id)}/snapshots`,
+        { signal: controller.signal, workspaceId: activeWorkspaceId }
       );
       if (controller.signal.aborted) return;
       setSnapshots(Array.isArray(res?.snapshots) ? res.snapshots : []);
@@ -337,12 +371,13 @@ export function CloudBackupsTab() {
   };
 
   const handleDeleteSnapshot = async (snapshotId: string) => {
-    if (!snapshotsTarget) return;
+    if (!snapshotsTarget || !activeWorkspaceId) return;
     setDeletingSnapshotId(snapshotId);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/backups`;
     try {
       await apiFetch(
-        `/api/admin/backups/targets/${encodeURIComponent(snapshotsTarget.id)}/snapshots/${encodeURIComponent(snapshotId)}`,
-        { method: "DELETE" }
+        `${base}/targets/${encodeURIComponent(snapshotsTarget.id)}/snapshots/${encodeURIComponent(snapshotId)}`,
+        { method: "DELETE", workspaceId: activeWorkspaceId }
       );
       setSnapshots((prev) => prev.filter((s) => s.snapshot_id !== snapshotId));
       setFeedback({ type: "success", message: `Deleted remote snapshot "${snapshotId}".` });
@@ -358,13 +393,12 @@ export function CloudBackupsTab() {
 
   return (
     <div className="space-y-5">
-      <StatusBanner variant="info" title="Encrypted Multi-Cloud Snapshots (BYOB)">
-        Cloud credentials are encrypted at rest with AES-256-GCM bound to each target ID and are
-        never re-exposed. When restoring a snapshot via{" "}
-        <code className="font-mono">scripts/restore-from-r2.sh</code> or{" "}
-        <code className="font-mono">psql</code>, restore{" "}
-        <code className="font-mono">CREDENTIALS_ENCRYPTION_KEY</code> as well so stored workspace
-        LLM credentials remain decryptable.
+      <StatusBanner variant="info" title="Workspace-Scoped Encrypted Snapshots (BYOB)">
+        Workspace Cloud Backups export only the active workspace&apos;s knowledge bases, document
+        chunks, chat sessions, evaluations, non-secret settings, and uploaded documents. Other
+        workspaces, user accounts, and encrypted API keys are never included. Target credentials are
+        encrypted with AES-256-GCM bound to your workspace and target ID, and custom endpoints must
+        use public HTTPS URLs.
       </StatusBanner>
 
       {feedback && (

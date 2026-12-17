@@ -4,8 +4,6 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { setupProxies } from './src/routes/proxy.js';
-import adminBackupRoutes from './src/routes/adminBackups.js';
-import adminEmbeddingComputeRoutes from './src/routes/adminEmbeddingCompute.js';
 import adminRuntimeRoutes from './src/routes/adminRuntime.js';
 import alertRoutes from './src/routes/alerts.js';
 import analyticsRoutes from './src/routes/analytics.js';
@@ -27,12 +25,18 @@ import systemRoutes from './src/routes/system.js';
 import tracesRoutes from './src/routes/traces.js';
 import v1Routes from './src/routes/v1.js';
 import webhookRoutes from './src/routes/webhooks.js';
+import workspaceBackupRoutes from './src/routes/workspaceBackups.js';
+import workspaceEmbeddingComputeRoutes from './src/routes/workspaceEmbeddingCompute.js';
+import workspaceRuntimeRoutes from './src/routes/workspaceRuntime.js';
 import workspaceRoutes from './src/routes/workspaces.js';
 import {
   startUsageRestrictionListener,
   stopUsageRestrictionListener,
 } from './src/middleware/usageRestrictionGuard.js';
-import { startBackupScheduler, stopBackupScheduler } from './src/services/backups/backupRunner.js';
+import {
+  startWorkspaceBackupScheduler,
+  stopWorkspaceBackupScheduler,
+} from './src/services/backups/workspaceBackupRunner.js';
 import { closeDbPool } from './src/services/db.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -178,6 +182,9 @@ setupProxies(app);
 
 // Apply internal routes
 app.use('/api/workspaces/:workspaceId/audit-logs', auditLogRoutes);
+app.use('/api/workspaces/:workspaceId/runtime', workspaceRuntimeRoutes);
+app.use('/api/workspaces/:workspaceId/embedding-compute', workspaceEmbeddingComputeRoutes);
+app.use('/api/workspaces/:workspaceId/backups', workspaceBackupRoutes);
 app.use('/api/workspaces', workspaceRoutes);
 app.use('/api/kbs', knowledgeBaseRoutes);
 app.use('/api/kbs/:kbId/versions', kbVersionRoutes);
@@ -199,8 +206,6 @@ app.use('/api/profiles', profileRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/api/admin', adminRuntimeRoutes);
-app.use('/api/admin/backups', adminBackupRoutes);
-app.use('/api/admin/embedding-compute', adminEmbeddingComputeRoutes);
 app.use('/v1', v1Routes);
 
 app.get('/', (_req, res) => {
@@ -283,7 +288,7 @@ export { app };
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isDirectRun) {
-  startBackupScheduler();
+  startWorkspaceBackupScheduler();
   void startUsageRestrictionListener();
   const server = app.listen(port, () => {
     console.log(
@@ -300,7 +305,7 @@ if (isDirectRun) {
   const gracefulShutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    stopBackupScheduler();
+    stopWorkspaceBackupScheduler();
     void stopUsageRestrictionListener();
     console.log(`[SYSTEM] Received ${signal}; draining connections and closing DB pool...`);
     const forceTimer = setTimeout(() => {

@@ -85,18 +85,31 @@ const DEFAULT_PLATFORM_GUARDRAIL_LIMITS = Object.freeze({
   max_ocr_pages_ceiling: 500,
 });
 
-async function loadPlatformGuardrailLimits() {
+async function loadPlatformGuardrailLimits(workspaceId = null) {
   try {
-    const { rows } = await dbPool.query(
-      `SELECT default_max_chunks_per_document,
-              max_chunks_per_document_ceiling,
-              default_max_ocr_pages,
-              max_ocr_pages_ceiling
-         FROM public.platform_runtime_settings
-        WHERE id = 'default'
-        LIMIT 1`
-    );
-    const row = rows[0] || {};
+    const [platformRes, wsRes] = await Promise.all([
+      dbPool.query(
+        `SELECT default_max_chunks_per_document,
+                max_chunks_per_document_ceiling,
+                default_max_ocr_pages,
+                max_ocr_pages_ceiling
+           FROM public.platform_runtime_settings
+          WHERE id = 'default'
+          LIMIT 1`
+      ),
+      workspaceId
+        ? dbPool.query(
+            `SELECT default_max_chunks_per_document,
+                    default_max_ocr_pages
+               FROM public.workspace_runtime_settings
+              WHERE workspace_id = $1::uuid
+              LIMIT 1`,
+            [workspaceId]
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
+    const row = platformRes.rows[0] || {};
+    const wsRow = wsRes.rows[0] || {};
     const chunksCeiling = Number(
       row.max_chunks_per_document_ceiling ??
         DEFAULT_PLATFORM_GUARDRAIL_LIMITS.max_chunks_per_document_ceiling
@@ -104,23 +117,19 @@ async function loadPlatformGuardrailLimits() {
     const ocrCeiling = Number(
       row.max_ocr_pages_ceiling ?? DEFAULT_PLATFORM_GUARDRAIL_LIMITS.max_ocr_pages_ceiling
     );
-    const defaultChunks = Math.min(
-      chunksCeiling,
-      Number(
-        row.default_max_chunks_per_document ??
-          DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_chunks_per_document
-      )
-    );
-    const defaultOcr = Math.min(
-      ocrCeiling,
-      Number(
-        row.default_max_ocr_pages ?? DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_ocr_pages
-      )
-    );
+    const rawDefaultChunks =
+      wsRow.default_max_chunks_per_document ??
+      row.default_max_chunks_per_document ??
+      DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_chunks_per_document;
+    const rawDefaultOcr =
+      wsRow.default_max_ocr_pages ??
+      row.default_max_ocr_pages ??
+      DEFAULT_PLATFORM_GUARDRAIL_LIMITS.default_max_ocr_pages;
+
     return {
-      default_max_chunks_per_document: defaultChunks,
+      default_max_chunks_per_document: Math.min(chunksCeiling, Number(rawDefaultChunks)),
       max_chunks_per_document_ceiling: chunksCeiling,
-      default_max_ocr_pages: defaultOcr,
+      default_max_ocr_pages: Math.min(ocrCeiling, Number(rawDefaultOcr)),
       max_ocr_pages_ceiling: ocrCeiling,
     };
   } catch {
@@ -532,7 +541,7 @@ export async function createWorkspaceKb({
       err.code = 'INGESTION_CONFIG_ADMIN_ONLY';
       throw err;
     }
-    const platformLimits = await loadPlatformGuardrailLimits();
+    const platformLimits = await loadPlatformGuardrailLimits(workspaceId);
     const validatedIngestion = mergeAndValidateIngestionConfig(
       {},
       payload.ingestion_config,

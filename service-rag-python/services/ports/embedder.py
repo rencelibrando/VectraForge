@@ -11,7 +11,12 @@ from schemas.contracts import EmbeddingExecutionPolicy, EmbeddingModelSpec
 class BaseEmbedder(ABC):
     """Hexagonal port decoupling ingestion and retrieval from embedding providers."""
 
-    def resolve_execution_policy(self, spec: EmbeddingModelSpec) -> EmbeddingExecutionPolicy:
+    def resolve_execution_policy(
+        self,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> EmbeddingExecutionPolicy:
         """Describe whether ``spec`` runs locally or remotely and its batching concurrency."""
         is_remote = spec.deployment_type != "local"
         return EmbeddingExecutionPolicy(
@@ -28,6 +33,7 @@ class BaseEmbedder(ABC):
         spec: EmbeddingModelSpec,
         *,
         mode: Literal["query", "passage"] = "passage",
+        workspace_id: Optional[str] = None,
         target_dim: Optional[int] = None,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
@@ -56,6 +62,7 @@ class BaseEmbedder(ABC):
             [text],
             spec,
             mode="query",
+            workspace_id=workspace_id,
             target_dim=target_dim,
             api_key=api_key,
             base_url=base_url,

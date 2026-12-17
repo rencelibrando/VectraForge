@@ -1,7 +1,7 @@
 /**
  * Pure Node.js streaming POSIX ustar .tar.gz writer (zero shell invocations).
  *
- * Used by backupRunner.js to archive private Supabase Storage objects safely on
+ * Used by workspaceBackupRunner.js to archive private Supabase Storage objects safely on
  * any platform without spawning external tar binaries.
  */
 

@@ -991,6 +991,9 @@ class IngestionWorker:
                 FROM public.ingestion_jobs j
                 JOIN candidates c ON c.id = j.id
                 LEFT JOIN running_counts rc ON rc.workspace_id = j.workspace_id
+                LEFT JOIN public.workspace_runtime_settings wrs ON wrs.workspace_id = j.workspace_id
+                WHERE wrs.max_concurrent_ingestion_jobs IS NULL
+                   OR COALESCE(rc.active_count, 0) < wrs.max_concurrent_ingestion_jobs
                 ORDER BY COALESCE(rc.active_count, 0) ASC, j.created_at ASC
                 FOR UPDATE OF j SKIP LOCKED
                 LIMIT 1
@@ -1691,6 +1694,7 @@ class IngestionWorker:
         chunks: List[DocumentChunk],
         embed_ctx: Dict[str, Any],
         *,
+        workspace_id: Optional[str] = None,
         on_progress: Optional[Callable[[int, int], Awaitable[None]]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> List[DocumentChunk]:
@@ -1699,7 +1703,7 @@ class IngestionWorker:
         spec: EmbeddingModelSpec = embed_ctx["spec"]
         target_dim: int = embed_ctx["target_dim"]
         total = len(chunks)
-        policy = self._embedder.resolve_execution_policy(spec)
+        policy = self._embedder.resolve_execution_policy(spec, workspace_id=workspace_id)
 
         if not policy.is_remote:
             batch_size = LOCAL_EMBED_BATCH_SIZE
@@ -1711,6 +1715,7 @@ class IngestionWorker:
                     [c.embed_content or c.content for c in batch],
                     spec,
                     mode="passage",
+                    workspace_id=workspace_id,
                     target_dim=target_dim,
                     api_key=embed_ctx["api_key"],
                     base_url=embed_ctx["base_url"],
@@ -1743,6 +1748,7 @@ class IngestionWorker:
                     [c.embed_content or c.content for c in batch],
                     spec,
                     mode="passage",
+                    workspace_id=workspace_id,
                     target_dim=target_dim,
                     api_key=embed_ctx["api_key"],
                     base_url=embed_ctx["base_url"],
@@ -1833,6 +1839,7 @@ class IngestionWorker:
                 await self._embed_chunks_in_batches(
                     miss_rows,
                     embed_ctx,
+                    workspace_id=workspace_id,
                     on_progress=_on_batch_progress if on_progress is not None else None,
                     cancel_event=cancel_event,
                 )
@@ -1934,6 +1941,7 @@ class IngestionWorker:
         embed_ctx: Optional[Dict[str, Any]] = None,
         llm_provider: Optional[BaseLLMProvider] = None,
         enrich_llm_provider: Optional[BaseLLMProvider] = None,
+        workspace_id: Optional[str] = None,
     ) -> tuple[NormalizedDocument, DocumentQualityMetrics, List[DocumentChunk], List[str]]:
         processed_doc, quality_metrics = await run_cpu(
             self._preprocessing_pipeline.process,
@@ -1966,6 +1974,7 @@ class IngestionWorker:
             embed_custom_headers=embed_ctx["custom_headers"] if embed_ctx is not None else None,
             llm_provider=llm_provider,
             cpu_gate=self._cpu_gate,
+            workspace_id=workspace_id,
         )
 
         chunks = await chunker.achunk(
@@ -2175,6 +2184,7 @@ class IngestionWorker:
             embed_ctx=embed_ctx,
             llm_provider=prop_llm,
             enrich_llm_provider=enrich_llm,
+            workspace_id=workspace_id,
         )
         if chunk_size > spec.max_tokens:
             warnings.append(
@@ -2709,6 +2719,7 @@ class IngestionWorker:
                     embed_ctx=embed_ctx,
                     llm_provider=doc_prop_llm,
                     enrich_llm_provider=doc_enrich_llm,
+                    workspace_id=workspace_id,
                 )
             )
 

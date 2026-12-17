@@ -24,6 +24,7 @@ from schemas.contracts import (
     EmbeddingComputeTargetConfig,
     EmbeddingExecutionPolicy,
     EmbeddingModelSpec,
+    WorkspaceEmbeddingComputeMode,
 )
 from services.adapters.embedding_compute import build_default_embedding_compute_registry
 from services.adapters.llm_providers.base import redact_secret
@@ -40,6 +41,7 @@ from services.ssrf import SSRFError, resolve_and_validate_url_async
 logger = logging.getLogger(__name__)
 
 EMBEDDING_COMPUTE_AAD_PREFIX = "platform_embedding_compute_target:"
+WORKSPACE_EMBEDDING_COMPUTE_AAD_PREFIX = "workspace_embedding_compute_target:"
 
 
 def _l2_normalize(vec: Sequence[float]) -> List[float]:
@@ -69,10 +71,29 @@ class OffloadResolution:
     remote_model_id: Optional[str] = None
     unavailable_reason: Optional[str] = None
     target_id_hint: Optional[str] = None
+    circuit_scope_key: Optional[str] = None
+    fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
+
+
+@dataclass
+class _WorkspaceComputeSnapshot:
+    """In-memory snapshot of one workspace's embedding compute policy, targets, and routes."""
+
+    mode: WorkspaceEmbeddingComputeMode = "inherit_platform"
+    default_target_id: Optional[str] = None
+    fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
+    targets: Dict[str, EmbeddingComputeTargetConfig] = None  # type: ignore[assignment]
+    routes: Dict[str, EmbeddingComputeRouteConfig] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.targets is None:
+            self.targets = {}
+        if self.routes is None:
+            self.routes = {}
 
 
 class EmbeddingComputeManager:
-    """Loads Platform Owner compute targets/routes and dispatches offloaded embeddings."""
+    """Loads platform and per-workspace compute targets/routes and dispatches embeddings."""
 
     def __init__(
         self,
@@ -97,6 +118,7 @@ class EmbeddingComputeManager:
         self._fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed"
         self._targets: Dict[str, EmbeddingComputeTargetConfig] = {}
         self._routes: Dict[str, EmbeddingComputeRouteConfig] = {}
+        self._workspaces: Dict[str, _WorkspaceComputeSnapshot] = {}
         self._fallback_activations: int = 0
 
     @property
@@ -131,7 +153,7 @@ class EmbeddingComputeManager:
         targets: Optional[Sequence[EmbeddingComputeTargetConfig]] = None,
         routes: Optional[Sequence[EmbeddingComputeRouteConfig]] = None,
     ) -> None:
-        """Replace in-memory compute state atomically (used by tests and DB loader)."""
+        """Replace in-memory platform compute state atomically (used by tests and DB loader)."""
         target_map = {t.id: t for t in (targets or [])}
         route_map = {r.model_id: r for r in (routes or [])}
         with self._lock:
@@ -141,18 +163,50 @@ class EmbeddingComputeManager:
             self._targets = target_map
             self._routes = route_map
 
+    def set_workspace_snapshot(
+        self,
+        workspace_id: str,
+        *,
+        mode: WorkspaceEmbeddingComputeMode = "inherit_platform",
+        default_target_id: Optional[str] = None,
+        fallback_policy: EmbeddingComputeFallbackPolicy = "fail_closed",
+        targets: Optional[Sequence[EmbeddingComputeTargetConfig]] = None,
+        routes: Optional[Sequence[EmbeddingComputeRouteConfig]] = None,
+    ) -> None:
+        """Replace in-memory compute state for a single workspace atomically."""
+        ws = str(workspace_id or "").strip()
+        if not ws:
+            return
+        snap = _WorkspaceComputeSnapshot(
+            mode=mode,
+            default_target_id=default_target_id,
+            fallback_policy=fallback_policy,
+            targets={t.id: t for t in (targets or [])},
+            routes={r.model_id: r for r in (routes or [])},
+        )
+        with self._lock:
+            self._workspaces[ws] = snap
+
     def record_fallback_activation(self) -> None:
         with self._lock:
             self._fallback_activations += 1
 
-    def _decrypt_target_key(self, target_id: str, ciphertext: Optional[str]) -> Optional[str]:
+    def _decrypt_target_key(
+        self,
+        target_id: str,
+        ciphertext: Optional[str],
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> Optional[str]:
         if not ciphertext or not str(ciphertext).strip():
             return None
+        aad = (
+            f"{WORKSPACE_EMBEDDING_COMPUTE_AAD_PREFIX}{workspace_id}:{target_id}"
+            if workspace_id
+            else f"{EMBEDDING_COMPUTE_AAD_PREFIX}{target_id}"
+        )
         try:
-            return decrypt_secret(
-                str(ciphertext).strip(),
-                f"{EMBEDDING_COMPUTE_AAD_PREFIX}{target_id}",
-            )
+            return decrypt_secret(str(ciphertext).strip(), aad)
         except CryptoError as exc:
             logger.warning(
                 "Failed to decrypt credentials for embedding compute target %s: %s",
@@ -161,8 +215,45 @@ class EmbeddingComputeManager:
             )
             return None
 
+    def _row_to_target_config(
+        self,
+        row: Dict[str, Any],
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> EmbeddingComputeTargetConfig:
+        tid = str(row["id"])
+        api_key = self._decrypt_target_key(
+            tid,
+            row.get("encrypted_credentials"),
+            workspace_id=workspace_id,
+        )
+        return EmbeddingComputeTargetConfig(
+            id=tid,
+            name=str(row["name"]),
+            provider=str(row["provider"]),  # type: ignore[arg-type]
+            endpoint_url=str(row["endpoint_url"]),
+            api_key=api_key,
+            credentials_hint=row.get("credentials_hint"),
+            auth_header_name=str(row.get("auth_header_name") or "Authorization"),
+            auth_header_prefix=str(
+                row["auth_header_prefix"] if row.get("auth_header_prefix") is not None else "Bearer "
+            ),
+            custom_headers=_coerce_str_dict(row.get("custom_headers")),
+            provider_config=_coerce_dict(row.get("provider_config")),
+            model_overrides=_coerce_str_dict(row.get("model_overrides")),
+            max_batch_size=int(row.get("max_batch_size") or 64),
+            max_concurrent_requests=int(row.get("max_concurrent_requests") or 4),
+            connect_timeout_seconds=float(row.get("connect_timeout_seconds") or 10.0),
+            read_timeout_seconds=float(row.get("read_timeout_seconds") or 120.0),
+            is_enabled=bool(row.get("is_enabled", True)),
+            last_test_status=str(row.get("last_test_status") or "untested"),  # type: ignore[arg-type]
+        )
+
     def load_from_db_sync(self) -> None:
-        """Load compute mode, targets, and per-model routes from PostgreSQL."""
+        """Load platform and per-workspace compute modes, targets, and routes from PostgreSQL."""
+        ws_settings_rows: List[Dict[str, Any]] = []
+        ws_target_rows: List[Dict[str, Any]] = []
+        ws_route_rows: List[Dict[str, Any]] = []
         try:
             with get_db_connection(self._pool) as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -215,6 +306,66 @@ class EmbeddingComputeManager:
                         """
                     )
                     route_rows = cur.fetchall()
+
+                    cur.execute(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1 FROM information_schema.tables
+                            WHERE table_schema = 'public'
+                              AND table_name = 'workspace_embedding_compute_settings'
+                        ) AS ws_tables_exist
+                        """
+                    )
+                    has_ws_tables = bool((cur.fetchone() or {}).get("ws_tables_exist"))
+                    if has_ws_tables:
+                        cur.execute(
+                            """
+                            SELECT
+                                workspace_id::text AS workspace_id,
+                                embedding_compute_mode,
+                                default_embedding_compute_target_id::text AS default_embedding_compute_target_id,
+                                embedding_compute_fallback_policy
+                            FROM public.workspace_embedding_compute_settings
+                            """
+                        )
+                        ws_settings_rows = cur.fetchall()
+                        cur.execute(
+                            """
+                            SELECT
+                                id::text AS id,
+                                workspace_id::text AS workspace_id,
+                                name,
+                                provider,
+                                endpoint_url,
+                                encrypted_credentials,
+                                credentials_hint,
+                                auth_header_name,
+                                auth_header_prefix,
+                                custom_headers,
+                                provider_config,
+                                model_overrides,
+                                max_batch_size,
+                                max_concurrent_requests,
+                                connect_timeout_seconds,
+                                read_timeout_seconds,
+                                is_enabled,
+                                last_test_status
+                            FROM public.workspace_embedding_compute_targets
+                            ORDER BY created_at ASC
+                            """
+                        )
+                        ws_target_rows = cur.fetchall()
+                        cur.execute(
+                            """
+                            SELECT
+                                workspace_id::text AS workspace_id,
+                                model_id,
+                                target_id::text AS target_id,
+                                remote_model_id
+                            FROM public.workspace_embedding_compute_routes
+                            """
+                        )
+                        ws_route_rows = cur.fetchall()
                 conn.commit()
         except Exception as exc:
             logger.warning("Could not load embedding compute config from DB: %s", exc)
@@ -233,34 +384,7 @@ class EmbeddingComputeManager:
             if raw_fb in ("fail_closed", "fallback_to_local"):
                 fallback_policy = raw_fb  # type: ignore[assignment]
 
-        targets: List[EmbeddingComputeTargetConfig] = []
-        for row in target_rows:
-            tid = str(row["id"])
-            api_key = self._decrypt_target_key(tid, row.get("encrypted_credentials"))
-            targets.append(
-                EmbeddingComputeTargetConfig(
-                    id=tid,
-                    name=str(row["name"]),
-                    provider=str(row["provider"]),  # type: ignore[arg-type]
-                    endpoint_url=str(row["endpoint_url"]),
-                    api_key=api_key,
-                    credentials_hint=row.get("credentials_hint"),
-                    auth_header_name=str(row.get("auth_header_name") or "Authorization"),
-                    auth_header_prefix=str(
-                        row["auth_header_prefix"] if row.get("auth_header_prefix") is not None else "Bearer "
-                    ),
-                    custom_headers=_coerce_str_dict(row.get("custom_headers")),
-                    provider_config=_coerce_dict(row.get("provider_config")),
-                    model_overrides=_coerce_str_dict(row.get("model_overrides")),
-                    max_batch_size=int(row.get("max_batch_size") or 64),
-                    max_concurrent_requests=int(row.get("max_concurrent_requests") or 4),
-                    connect_timeout_seconds=float(row.get("connect_timeout_seconds") or 10.0),
-                    read_timeout_seconds=float(row.get("read_timeout_seconds") or 120.0),
-                    is_enabled=bool(row.get("is_enabled", True)),
-                    last_test_status=str(row.get("last_test_status") or "untested"),  # type: ignore[arg-type]
-                )
-            )
-
+        targets = [self._row_to_target_config(row) for row in target_rows]
         routes: List[EmbeddingComputeRouteConfig] = [
             EmbeddingComputeRouteConfig(
                 model_id=str(row["model_id"]),
@@ -270,6 +394,39 @@ class EmbeddingComputeManager:
             for row in route_rows
         ]
 
+        workspace_map: Dict[str, _WorkspaceComputeSnapshot] = {}
+        for row in ws_settings_rows:
+            ws_id = str(row["workspace_id"])
+            ws_mode: WorkspaceEmbeddingComputeMode = "inherit_platform"
+            raw_ws_mode = str(row.get("embedding_compute_mode") or "inherit_platform")
+            if raw_ws_mode in ("inherit_platform", "local_only", "offload_all_local", "offload_selected"):
+                ws_mode = raw_ws_mode  # type: ignore[assignment]
+            ws_fb: EmbeddingComputeFallbackPolicy = "fail_closed"
+            raw_ws_fb = str(row.get("embedding_compute_fallback_policy") or "fail_closed")
+            if raw_ws_fb in ("fail_closed", "fallback_to_local"):
+                ws_fb = raw_ws_fb  # type: ignore[assignment]
+            workspace_map[ws_id] = _WorkspaceComputeSnapshot(
+                mode=ws_mode,
+                default_target_id=row.get("default_embedding_compute_target_id"),
+                fallback_policy=ws_fb,
+            )
+
+        for row in ws_target_rows:
+            ws_id = str(row["workspace_id"])
+            snap = workspace_map.setdefault(ws_id, _WorkspaceComputeSnapshot())
+            target_cfg = self._row_to_target_config(row, workspace_id=ws_id)
+            snap.targets[target_cfg.id] = target_cfg
+
+        for row in ws_route_rows:
+            ws_id = str(row["workspace_id"])
+            snap = workspace_map.setdefault(ws_id, _WorkspaceComputeSnapshot())
+            route_cfg = EmbeddingComputeRouteConfig(
+                model_id=str(row["model_id"]),
+                target_id=str(row["target_id"]),
+                remote_model_id=(str(row["remote_model_id"]).strip() if row.get("remote_model_id") else None),
+            )
+            snap.routes[route_cfg.model_id] = route_cfg
+
         self.set_snapshot(
             mode=mode,
             default_target_id=default_target_id,
@@ -277,11 +434,13 @@ class EmbeddingComputeManager:
             targets=targets,
             routes=routes,
         )
+        with self._lock:
+            self._workspaces = workspace_map
 
-    async def reload(self) -> EmbeddingComputeStatusResponse:
+    async def reload(self, workspace_id: Optional[str] = None) -> EmbeddingComputeStatusResponse:
         """Reload compute targets, routes, and policy from PostgreSQL off the event loop."""
         await run_db(self.load_from_db_sync)
-        return self.get_status_snapshot()
+        return self.get_status_snapshot(workspace_id=workspace_id)
 
     def _resolve_remote_model_id(
         self,
@@ -296,24 +455,42 @@ class EmbeddingComputeManager:
             return override.strip()
         return spec.model_name
 
-    def resolve_offload_plan(self, spec: EmbeddingModelSpec) -> OffloadResolution:
-        """Determine whether ``spec`` should run locally or offload to a remote compute target."""
+    def resolve_offload_plan(
+        self,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> OffloadResolution:
+        """Determine whether ``spec`` should run locally or offload for a workspace/platform."""
         if spec.deployment_type != "local":
             return OffloadResolution(should_offload=False)
 
+        ws = (workspace_id or "").strip()
         with self._lock:
-            mode = self._mode
-            default_target_id = self._default_target_id
-            targets = dict(self._targets)
-            routes = dict(self._routes)
+            ws_snap = self._workspaces.get(ws) if ws else None
+            use_ws = ws_snap is not None and ws_snap.mode != "inherit_platform"
+            if use_ws and ws_snap is not None:
+                mode: str = ws_snap.mode
+                default_target_id = ws_snap.default_target_id
+                fallback_policy = ws_snap.fallback_policy
+                targets = dict(ws_snap.targets)
+                routes = dict(ws_snap.routes)
+                scope_prefix = f"ws:{ws}"
+            else:
+                mode = self._mode
+                default_target_id = self._default_target_id
+                fallback_policy = self._fallback_policy
+                targets = dict(self._targets)
+                routes = dict(self._routes)
+                scope_prefix = "platform"
 
         if mode == "local_only":
-            return OffloadResolution(should_offload=False)
+            return OffloadResolution(should_offload=False, fallback_policy=fallback_policy)
 
         route = routes.get(spec.id)
         if mode == "offload_selected":
             if route is None:
-                return OffloadResolution(should_offload=False)
+                return OffloadResolution(should_offload=False, fallback_policy=fallback_policy)
             target_id = route.target_id
         else:
             # offload_all_local: explicit per-model route overrides default target.
@@ -321,6 +498,7 @@ class EmbeddingComputeManager:
             if not target_id:
                 return OffloadResolution(
                     should_offload=True,
+                    fallback_policy=fallback_policy,
                     unavailable_reason=(
                         "embedding_compute_mode is 'offload_all_local' but no default compute target is configured."
                     ),
@@ -331,12 +509,14 @@ class EmbeddingComputeManager:
             return OffloadResolution(
                 should_offload=True,
                 target_id_hint=target_id,
+                fallback_policy=fallback_policy,
                 unavailable_reason=f"Assigned embedding compute target '{target_id}' no longer exists.",
             )
         if not target.is_enabled:
             return OffloadResolution(
                 should_offload=True,
                 target_id_hint=target.id,
+                fallback_policy=fallback_policy,
                 unavailable_reason=f"Assigned embedding compute target '{target.name}' is disabled.",
             )
 
@@ -346,22 +526,32 @@ class EmbeddingComputeManager:
             target=target,
             remote_model_id=remote_model_id,
             target_id_hint=target.id,
+            circuit_scope_key=f"{scope_prefix}:{target.id}",
+            fallback_policy=fallback_policy,
         )
 
     def resolve_target(
-        self, spec: EmbeddingModelSpec
+        self,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
     ) -> Optional[Tuple[EmbeddingComputeTargetConfig, str]]:
         """Return ``(target, remote_model_id)`` when ``spec`` resolves to an active remote target."""
-        plan = self.resolve_offload_plan(spec)
+        plan = self.resolve_offload_plan(spec, workspace_id=workspace_id)
         if plan.should_offload and plan.target is not None and plan.remote_model_id is not None:
             return plan.target, plan.remote_model_id
         return None
 
-    def resolve_execution_policy(self, spec: EmbeddingModelSpec) -> EmbeddingExecutionPolicy:
+    def resolve_execution_policy(
+        self,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> EmbeddingExecutionPolicy:
         """Return batching and CPU-gate bypass policy for ``spec``."""
         if spec.deployment_type != "local":
             return EmbeddingExecutionPolicy(is_remote=True, execution_mode="local")
-        plan = self.resolve_offload_plan(spec)
+        plan = self.resolve_offload_plan(spec, workspace_id=workspace_id)
         if plan.should_offload and plan.target is not None:
             return EmbeddingExecutionPolicy(
                 is_remote=True,
@@ -371,7 +561,7 @@ class EmbeddingComputeManager:
                 max_batch_size=plan.target.max_batch_size,
                 max_concurrent_requests=plan.target.max_concurrent_requests,
             )
-        if plan.should_offload and self.fallback_policy == "fail_closed":
+        if plan.should_offload and plan.fallback_policy == "fail_closed":
             return EmbeddingExecutionPolicy(
                 is_remote=True,
                 execution_mode="remote_compute",
@@ -384,8 +574,19 @@ class EmbeddingComputeManager:
             max_concurrent_requests=1,
         )
 
-    def _get_target_by_id(self, target_id: str) -> Optional[EmbeddingComputeTargetConfig]:
+    def _get_target_by_id(
+        self,
+        target_id: str,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> Optional[EmbeddingComputeTargetConfig]:
+        ws = (workspace_id or "").strip()
         with self._lock:
+            if ws:
+                ws_snap = self._workspaces.get(ws)
+                if ws_snap is not None and target_id in ws_snap.targets:
+                    return ws_snap.targets.get(target_id)
+                return None
             return self._targets.get(target_id)
 
     async def _validate_target_url(self, target: EmbeddingComputeTargetConfig) -> None:
@@ -440,6 +641,7 @@ class EmbeddingComputeManager:
         dim: int,
         target: EmbeddingComputeTargetConfig,
         remote_model_id: str,
+        circuit_scope_key: Optional[str] = None,
     ) -> List[List[float]]:
         """Dispatch ``texts`` to ``target`` with SSRF check, circuit breaker, and dim parity."""
         if not texts:
@@ -447,7 +649,8 @@ class EmbeddingComputeManager:
 
         await self._validate_target_url(target)
 
-        if not self._circuit_breaker.allow_request(target.id):
+        breaker_key = circuit_scope_key or target.id
+        if not self._circuit_breaker.allow_request(breaker_key):
             raise EmbeddingComputeUnavailableError(
                 f"Circuit breaker is open for embedding compute target '{target.name}'.",
                 target_id=target.id,
@@ -490,20 +693,20 @@ class EmbeddingComputeManager:
                 result = [vec for group in nested for vec in group]
         except EmbeddingComputeError as exc:
             self._circuit_breaker.record_failure(
-                target.id,
+                breaker_key,
                 redact_secret(exc.message, target.api_key),
                 retryable=exc.retryable,
             )
             raise
         except Exception as exc:
             safe_msg = redact_secret(str(exc), target.api_key)
-            self._circuit_breaker.record_failure(target.id, safe_msg, retryable=True)
+            self._circuit_breaker.record_failure(breaker_key, safe_msg, retryable=True)
             raise EmbeddingComputeUnavailableError(
                 f"Compute target '{target.name}' failed: {safe_msg}",
                 target_id=target.id,
             ) from exc
 
-        self._circuit_breaker.record_success(target.id)
+        self._circuit_breaker.record_success(breaker_key)
         return result
 
     async def probe_target(
@@ -520,13 +723,16 @@ class EmbeddingComputeManager:
             except Exception:
                 spec = None
 
+        ws = (req.workspace_id or "").strip() or None
         api_key = req.api_key
-        saved_target = self._get_target_by_id(req.target_id) if req.target_id else None
+        saved_target = (
+            self._get_target_by_id(req.target_id, workspace_id=ws) if req.target_id else None
+        )
         if not api_key and saved_target is not None:
             api_key = saved_target.api_key
         elif not api_key and req.target_id:
-            await self.reload()
-            saved_target = self._get_target_by_id(req.target_id)
+            await self.reload(workspace_id=ws)
+            saved_target = self._get_target_by_id(req.target_id, workspace_id=ws)
             if saved_target is not None:
                 api_key = saved_target.api_key
 
@@ -599,29 +805,55 @@ class EmbeddingComputeManager:
                 }
             )
 
-        if req.target_id:
+        probe_breaker_key = (
+            f"ws:{ws}:{req.target_id}" if (ws and req.target_id) else (f"platform:{req.target_id}" if req.target_id else None)
+        )
+        if probe_breaker_key:
             if response.ok:
-                self._circuit_breaker.record_success(req.target_id)
+                self._circuit_breaker.record_success(probe_breaker_key)
             elif response.error_code not in ("SSRF_BLOCKED", "PROVIDER_AUTH_FAILED", "EMBEDDING_DIMENSION_MISMATCH"):
                 self._circuit_breaker.record_failure(
-                    req.target_id,
+                    probe_breaker_key,
                     response.error or "Probe failed",
                     retryable=True,
                 )
         return response
 
-    def get_status_snapshot(self) -> EmbeddingComputeStatusResponse:
+    def get_status_snapshot(
+        self,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> EmbeddingComputeStatusResponse:
         """Return non-sensitive live status and circuit-breaker telemetry."""
+        ws = (workspace_id or "").strip() or None
         with self._lock:
-            mode = self._mode
-            default_id = self._default_target_id
-            fallback_policy = self._fallback_policy
-            target_ids = list(self._targets.keys())
-            enabled_count = sum(1 for t in self._targets.values() if t.is_enabled)
-            routes_count = len(self._routes)
             fallback_activations = self._fallback_activations
+            if ws is not None:
+                ws_snap = self._workspaces.get(ws)
+                mode: WorkspaceEmbeddingComputeMode = ws_snap.mode if ws_snap else "inherit_platform"
+                default_id = ws_snap.default_target_id if ws_snap else None
+                fallback_policy = ws_snap.fallback_policy if ws_snap else "fail_closed"
+                targets_dict = dict(ws_snap.targets) if ws_snap else {}
+                routes_count = len(ws_snap.routes) if ws_snap else 0
+                scope_prefix = f"ws:{ws}"
+            else:
+                mode = self._mode
+                default_id = self._default_target_id
+                fallback_policy = self._fallback_policy
+                targets_dict = dict(self._targets)
+                routes_count = len(self._routes)
+                scope_prefix = "platform"
+
+        target_ids = list(targets_dict.keys())
+        enabled_count = sum(1 for t in targets_dict.values() if t.is_enabled)
+        scoped_keys = [f"{scope_prefix}:{tid}" for tid in target_ids]
+        circuits = [
+            c.model_copy(update={"target_id": tid})
+            for tid, c in zip(target_ids, self._circuit_breaker.list_statuses(scoped_keys))
+        ]
 
         return EmbeddingComputeStatusResponse(
+            workspace_id=ws,
             mode=mode,
             default_target_id=default_id,
             fallback_policy=fallback_policy,
@@ -629,5 +861,5 @@ class EmbeddingComputeManager:
             enabled_targets_count=enabled_count,
             routes_count=routes_count,
             fallback_activations=fallback_activations,
-            circuits=self._circuit_breaker.list_statuses(target_ids),
+            circuits=circuits,
         )

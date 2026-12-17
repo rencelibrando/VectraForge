@@ -58,8 +58,10 @@ yarn-error.log*
 .env
 .env.*
 **/.env
+**/.env.*
 **/.env.local
 **/.env.*.local
+server-envs/
 !.env.example
 !.env.*.example
 !**/env.example

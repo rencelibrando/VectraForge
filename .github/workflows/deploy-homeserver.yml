@@ -327,7 +327,13 @@ jobs:
           export GHCR_OWNER="$GHCR_OWNER"
           export IMAGE_TAG="$TARGET_IMAGE_TAG"
 
-          docker compose $COMPOSE_FILES --env-file .env.prod pull
+          for svc in $(docker compose $COMPOSE_FILES --env-file .env.prod config --services); do
+            docker compose $COMPOSE_FILES --env-file .env.prod pull "$svc" || {
+              sleep 3
+              docker image prune -f >/dev/null 2>&1 || true
+              docker compose $COMPOSE_FILES --env-file .env.prod pull "$svc"
+            }
+          done
           docker compose $COMPOSE_FILES --env-file .env.prod up -d --remove-orphans
 
           # Wait up to 90s for core services to report healthy
@@ -346,5 +352,6 @@ jobs:
           done
 
           docker compose $COMPOSE_FILES --env-file .env.prod ps
-          docker image prune -af --filter "until=168h"
+          docker image prune -f
+          docker image prune -af --filter "until=24h"
           REMOTE_SCRIPT

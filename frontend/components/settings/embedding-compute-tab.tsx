@@ -44,10 +44,11 @@ import { SegmentedControlField } from "@/components/ui/segmented-control";
 import { SelectField } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch } from "@/lib/api-client";
+import { useWorkspace } from "@/context/workspace-context";
 import {
   COMPUTE_PROVIDER_LABELS,
   EMBEDDING_COMPUTE_FALLBACK_OPTIONS,
-  EMBEDDING_COMPUTE_MODE_OPTIONS,
+  WORKSPACE_EMBEDDING_COMPUTE_MODE_OPTIONS,
   createEmptyTargetDraft,
   formatComputeModeLabel,
   formatEndpointHost,
@@ -58,12 +59,12 @@ import {
 } from "@/lib/embedding-compute";
 import type {
   EmbeddingComputeFallbackPolicy,
-  EmbeddingComputeMode,
   EmbeddingComputeProbeResult,
   EmbeddingComputeProviderCatalogItem,
   EmbeddingComputeStateResponse,
   EmbeddingComputeTarget,
   EmbeddingModel,
+  WorkspaceEmbeddingComputeMode,
 } from "@/types/rag-contracts";
 
 const EmbeddingComputeTargetModal = dynamic(
@@ -88,10 +89,11 @@ interface RouteDraftRow {
 }
 
 export function EmbeddingComputeTab() {
+  const { activeWorkspaceId } = useWorkspace();
   const [loading, setLoading] = useState(true);
   const [providers, setProviders] = useState<EmbeddingComputeProviderCatalogItem[]>([]);
   const [stateData, setStateData] = useState<EmbeddingComputeStateResponse | null>(null);
-  const [modeDraft, setModeDraft] = useState<EmbeddingComputeMode>("local_only");
+  const [modeDraft, setModeDraft] = useState<WorkspaceEmbeddingComputeMode>("inherit_platform");
   const [defaultTargetDraft, setDefaultTargetDraft] = useState<string>("");
   const [fallbackDraft, setFallbackDraft] =
     useState<EmbeddingComputeFallbackPolicy>("fail_closed");
@@ -136,13 +138,17 @@ export function EmbeddingComputeTab() {
 
   const loadAll = useCallback(
     async (silent = false) => {
+      if (!activeWorkspaceId) return;
       if (!silent) setLoading(true);
+      const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
       try {
         const [provRes, stRes] = await Promise.all([
-          apiFetch<{ providers: EmbeddingComputeProviderCatalogItem[] }>(
-            "/api/admin/embedding-compute/providers"
-          ),
-          apiFetch<EmbeddingComputeStateResponse>("/api/admin/embedding-compute/state"),
+          apiFetch<{ providers: EmbeddingComputeProviderCatalogItem[] }>(`${base}/providers`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<EmbeddingComputeStateResponse>(`${base}/state`, {
+            workspaceId: activeWorkspaceId,
+          }),
         ]);
         setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
         applyStateSnapshot(stRes);
@@ -160,18 +166,22 @@ export function EmbeddingComputeTab() {
         if (!silent) setLoading(false);
       }
     },
-    [applyStateSnapshot]
+    [activeWorkspaceId, applyStateSnapshot]
   );
 
   useEffect(() => {
+    if (!activeWorkspaceId) return;
     let cancelled = false;
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     async function init() {
       try {
         const [provRes, stRes] = await Promise.all([
-          apiFetch<{ providers: EmbeddingComputeProviderCatalogItem[] }>(
-            "/api/admin/embedding-compute/providers"
-          ),
-          apiFetch<EmbeddingComputeStateResponse>("/api/admin/embedding-compute/state"),
+          apiFetch<{ providers: EmbeddingComputeProviderCatalogItem[] }>(`${base}/providers`, {
+            workspaceId: activeWorkspaceId,
+          }),
+          apiFetch<EmbeddingComputeStateResponse>(`${base}/state`, {
+            workspaceId: activeWorkspaceId,
+          }),
         ]);
         if (cancelled) return;
         setProviders(Array.isArray(provRes?.providers) ? provRes.providers : []);
@@ -193,7 +203,7 @@ export function EmbeddingComputeTab() {
     return () => {
       cancelled = true;
     };
-  }, [applyStateSnapshot]);
+  }, [activeWorkspaceId, applyStateSnapshot]);
 
   const targets = useMemo(() => stateData?.targets ?? [], [stateData]);
   const localModels: EmbeddingModel[] = useMemo(
@@ -215,11 +225,14 @@ export function EmbeddingComputeTab() {
   }, [targets]);
 
   const handleSavePolicy = async () => {
+    if (!activeWorkspaceId) return;
     setSavingPolicy(true);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
-      await apiFetch("/api/admin/embedding-compute/policy", {
+      await apiFetch(`${base}/policy`, {
         method: "PATCH",
+        workspaceId: activeWorkspaceId,
         json: {
           embedding_compute_mode: modeDraft,
           default_embedding_compute_target_id: defaultTargetDraft || null,
@@ -228,7 +241,7 @@ export function EmbeddingComputeTab() {
       });
       setFeedback({
         type: "success",
-        message: "Embedding compute offload policy saved and applied live.",
+        message: "Workspace embedding compute offload policy saved and applied live.",
       });
       await loadAll(true);
     } catch (err) {
@@ -286,19 +299,22 @@ export function EmbeddingComputeTab() {
   };
 
   const handleModalTest = async (catalogModelId: string) => {
+    if (!activeWorkspaceId) return;
     setModalTesting(true);
     setModalError(null);
     setModalProbe(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
       const payload = {
         ...buildTargetPayload(),
         catalog_model_id: catalogModelId,
       };
       const path = targetDraft.id
-        ? `/api/admin/embedding-compute/targets/${targetDraft.id}/test`
-        : "/api/admin/embedding-compute/targets/test";
+        ? `${base}/targets/${targetDraft.id}/test`
+        : `${base}/targets/test`;
       const res = await apiFetch<EmbeddingComputeProbeResult>(path, {
         method: "POST",
+        workspaceId: activeWorkspaceId,
         json: payload,
       });
       setModalProbe(res);
@@ -313,19 +329,23 @@ export function EmbeddingComputeTab() {
   };
 
   const handleModalSave = async () => {
+    if (!activeWorkspaceId) return;
     setModalSaving(true);
     setModalError(null);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
       const payload = buildTargetPayload();
       if (targetDraft.id) {
-        await apiFetch(`/api/admin/embedding-compute/targets/${targetDraft.id}`, {
+        await apiFetch(`${base}/targets/${targetDraft.id}`, {
           method: "PATCH",
+          workspaceId: activeWorkspaceId,
           json: payload,
         });
       } else {
-        await apiFetch("/api/admin/embedding-compute/targets", {
+        await apiFetch(`${base}/targets`, {
           method: "POST",
+          workspaceId: activeWorkspaceId,
           json: payload,
         });
       }
@@ -345,13 +365,16 @@ export function EmbeddingComputeTab() {
   };
 
   const handleQuickTestTarget = async (target: EmbeddingComputeTarget) => {
+    if (!activeWorkspaceId) return;
     setTestingTargetId(target.id);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
       const res = await apiFetch<EmbeddingComputeProbeResult>(
-        `/api/admin/embedding-compute/targets/${target.id}/test`,
+        `${base}/targets/${target.id}/test`,
         {
           method: "POST",
+          workspaceId: activeWorkspaceId,
           json: { catalog_model_id: localModels[0]?.id || "BAAI/bge-m3" },
         }
       );
@@ -373,12 +396,14 @@ export function EmbeddingComputeTab() {
   };
 
   const handleConfirmDeleteTarget = async () => {
-    if (!deletingTarget) return;
+    if (!deletingTarget || !activeWorkspaceId) return;
     setDeletingBusy(true);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
-      await apiFetch(`/api/admin/embedding-compute/targets/${deletingTarget.id}`, {
+      await apiFetch(`${base}/targets/${deletingTarget.id}`, {
         method: "DELETE",
+        workspaceId: activeWorkspaceId,
       });
       setDeletingTarget(null);
       setFeedback({
@@ -398,8 +423,10 @@ export function EmbeddingComputeTab() {
   };
 
   const handleSaveRoutes = async () => {
+    if (!activeWorkspaceId) return;
     setSavingRoutes(true);
     setFeedback(null);
+    const base = `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/embedding-compute`;
     try {
       const routesPayload = Object.entries(routeDrafts)
         .filter(([, row]) => Boolean(row.target_id))
@@ -408,8 +435,9 @@ export function EmbeddingComputeTab() {
           target_id: row.target_id,
           ...(row.remote_model_id.trim() ? { remote_model_id: row.remote_model_id.trim() } : {}),
         }));
-      await apiFetch("/api/admin/embedding-compute/routes", {
+      await apiFetch(`${base}/routes`, {
         method: "PUT",
+        workspaceId: activeWorkspaceId,
         json: { routes: routesPayload },
       });
       setFeedback({
@@ -539,17 +567,24 @@ export function EmbeddingComputeTab() {
 
       <SectionGroup>
         <SectionRow
-          title="Host-Wide Offload Policy"
-          description="Controls where catalog models with deployment_type='local' execute without changing existing Knowledge Bases."
+          title="Workspace Offload Policy"
+          description="Controls where local catalog embedding models execute for this workspace without affecting other workspaces."
         >
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <Label className="text-xs font-medium">Execution Mode</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-xs font-medium">Execution Mode</Label>
+                {stateData?.platform_default_mode && (
+                  <Badge variant="outline" className="text-[10px]">
+                    Platform Default: {formatComputeModeLabel(stateData.platform_default_mode)}
+                  </Badge>
+                )}
+              </div>
               <SegmentedControlField
                 ariaLabel="Embedding compute offload mode"
                 value={modeDraft}
                 onValueChange={setModeDraft}
-                options={EMBEDDING_COMPUTE_MODE_OPTIONS}
+                options={WORKSPACE_EMBEDDING_COMPUTE_MODE_OPTIONS}
               />
             </div>
 

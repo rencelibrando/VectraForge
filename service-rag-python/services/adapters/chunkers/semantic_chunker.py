@@ -107,7 +107,7 @@ class SemanticChunker(BaseChunker):
 
         all_vectors: List[List[float]] = []
         target_dim = context.target_dim or embedding_dim
-        policy = embedder.resolve_execution_policy(spec)
+        policy = embedder.resolve_execution_policy(spec, workspace_id=context.workspace_id)
         batch_size = max(1, policy.max_batch_size) if policy.is_remote else _EMBED_WINDOW_BATCH
 
         for start in range(0, len(windows), batch_size):
@@ -118,6 +118,7 @@ class SemanticChunker(BaseChunker):
                         batch,
                         spec,
                         mode="passage",
+                        workspace_id=context.workspace_id,
                         target_dim=target_dim,
                         api_key=context.embed_api_key,
                         base_url=context.embed_base_url,
@@ -130,6 +131,7 @@ class SemanticChunker(BaseChunker):
                     batch,
                     spec,
                     mode="passage",
+                    workspace_id=context.workspace_id,
                     target_dim=target_dim,
                     api_key=context.embed_api_key,
                     base_url=context.embed_base_url,

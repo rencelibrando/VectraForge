@@ -273,6 +273,7 @@ class FederatedRetrievalCoordinator:
                     search_queries[1:],
                     ctx.embedding_spec,
                     mode="query",
+                    workspace_id=str(ctx.kb["workspace_id"]),
                     target_dim=int(ctx.kb["embedding_dim"]),
                     api_key=ctx.embedding_api_key,
                     base_url=ctx.embedding_base_url,

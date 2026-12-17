@@ -1,24 +1,15 @@
 /**
- * Platform Owner Multi-Cloud Backup Management API (/api/admin/backups/*).
+ * Workspace-Scoped Cloud Backup Management API (/api/workspaces/:workspaceId/backups/*).
  *
- * Strictly protected by requireAuth + requirePlatformOwner + rate limiting.
+ * Strictly gated by requireAuth + requireWorkspaceRole(['owner']) + rate limiting.
  * Never returns decrypted credentials or raw encrypted_credentials ciphertext.
  */
 
 import crypto from 'node:crypto';
 import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import {
-  recordPlatformAuditLog,
-  requirePlatformOwner,
-} from '../middleware/platformOwnerAuth.js';
-import { isValidUuid } from '../middleware/workspaceAuth.js';
-import {
-  buildBackupCredentialAad,
-  claimBackupRunLock,
-  executeClaimedBackupRun,
-  instantiateProviderForTarget,
-} from '../services/backups/backupRunner.js';
+import { isValidUuid, requireWorkspaceRole } from '../middleware/workspaceAuth.js';
+import { extractAuditActor, recordWorkspaceAuditEvent } from '../services/auditLogger.js';
 import {
   SNAPSHOT_ID_REGEX,
   normalizePathPrefix,
@@ -27,19 +18,28 @@ import {
   BACKUP_PROVIDERS_CATALOG,
   defaultBackupProviderRegistry,
 } from '../services/backups/providers/registry.js';
+import { validateBackupEndpointUrl } from '../services/backups/ssrfGuard.js';
+import {
+  buildWorkspaceBackupCredentialAad,
+  buildWorkspaceSnapshotPrefix,
+  claimWorkspaceBackupRunLock,
+  executeClaimedWorkspaceBackupRun,
+  instantiateProviderForWorkspaceTarget,
+  sanitizeBackupError,
+} from '../services/backups/workspaceBackupRunner.js';
 import { dbPool } from '../services/db.js';
 import { createInternalRateLimiter } from '../services/rateLimitStore.js';
 import { encryptSecret } from '../utils/crypto.js';
 
-const router = express.Router();
+const router = express.Router({ mergeParams: true });
 
 const backupActionLimiter = createInternalRateLimiter({
-  routeKey: 'admin-backup-actions',
+  routeKey: 'workspace-backup-actions',
   limitRpm: 20,
 });
 
 const PUBLIC_TARGET_COLUMNS = `
-  id, name, provider, bucket, region, endpoint_url, path_prefix,
+  id, workspace_id, name, provider, bucket, region, endpoint_url, path_prefix,
   force_path_style, credentials_hint, retention_max_backups,
   include_storage_files, schedule_enabled, schedule_interval_hours,
   next_scheduled_run_at, is_default, last_tested_at, last_test_status,
@@ -87,18 +87,38 @@ function validateScheduleInterval(enabled, intervalHours) {
   return num;
 }
 
-// GET /api/admin/backups/providers: Supported cloud backup provider metadata.
-router.get('/providers', requireAuth, requirePlatformOwner, (_req, res) => {
+async function auditWorkspaceBackup(req, action, resourceId, summary, diffMetadata = {}) {
+  const actor = extractAuditActor(req);
+  await recordWorkspaceAuditEvent({
+    workspaceId: req.workspaceId,
+    actorUserId: actor.actorUserId,
+    actorEmail: actor.actorEmail,
+    actorType: actor.actorType,
+    apiKeyId: actor.apiKeyId,
+    action,
+    resourceType: 'workspace_backup_target',
+    resourceId,
+    summary,
+    diffMetadata,
+    ipAddress: actor.ipAddress,
+    requestId: actor.requestId,
+  }).catch(() => {});
+}
+
+// GET /api/workspaces/:workspaceId/backups/providers
+router.get('/providers', requireAuth, requireWorkspaceRole(['owner']), (_req, res) => {
   return res.json({ providers: BACKUP_PROVIDERS_CATALOG });
 });
 
-// GET /api/admin/backups/targets: List configured backup targets (safe fields only).
-router.get('/targets', requireAuth, requirePlatformOwner, async (_req, res, next) => {
+// GET /api/workspaces/:workspaceId/backups/targets
+router.get('/targets', requireAuth, requireWorkspaceRole(['owner']), async (req, res, next) => {
   try {
     const { rows } = await dbPool.query(
       `SELECT ${PUBLIC_TARGET_COLUMNS}
-         FROM public.backup_targets
-        ORDER BY is_default DESC, created_at DESC`
+         FROM public.workspace_backup_targets
+        WHERE workspace_id = $1::uuid
+        ORDER BY is_default DESC, created_at DESC`,
+      [req.workspaceId]
     );
     return res.json({ targets: rows });
   } catch (err) {
@@ -106,11 +126,11 @@ router.get('/targets', requireAuth, requirePlatformOwner, async (_req, res, next
   }
 });
 
-// POST /api/admin/backups/targets: Create and encrypt a new cloud backup target.
+// POST /api/workspaces/:workspaceId/backups/targets
 router.post(
   '/targets',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -129,11 +149,10 @@ router.post(
         body.schedule_interval_hours
       );
       const isDefault = Boolean(body.is_default);
+      const credentials =
+        body.credentials && typeof body.credentials === 'object' ? body.credentials : {};
 
-      const credentials = body.credentials && typeof body.credentials === 'object'
-        ? body.credentials
-        : {};
-
+      // Enforce public-only SSRF on all tenant backup endpoints.
       const normalized = await ProviderClass.validateAndNormalize(
         {
           bucket,
@@ -141,13 +160,14 @@ router.post(
           endpoint_url: body.endpoint_url,
           force_path_style: body.force_path_style,
         },
-        credentials
+        credentials,
+        { allowPrivate: false }
       );
 
       const targetId = crypto.randomUUID();
       const encryptedCredentials = encryptSecret(
         JSON.stringify(credentials),
-        buildBackupCredentialAad(targetId)
+        buildWorkspaceBackupCredentialAad(req.workspaceId, targetId)
       );
 
       const client = await dbPool.connect();
@@ -155,27 +175,34 @@ router.post(
       try {
         await client.query('BEGIN');
         if (isDefault) {
-          await client.query('UPDATE public.backup_targets SET is_default = FALSE WHERE is_default = TRUE');
+          await client.query(
+            `UPDATE public.workspace_backup_targets
+                SET is_default = FALSE
+              WHERE workspace_id = $1::uuid
+                AND is_default = TRUE`,
+            [req.workspaceId]
+          );
         }
         const { rows } = await client.query(
-          `INSERT INTO public.backup_targets (
-             id, name, provider, bucket, region, endpoint_url, path_prefix,
+          `INSERT INTO public.workspace_backup_targets (
+             id, workspace_id, name, provider, bucket, region, endpoint_url, path_prefix,
              force_path_style, encrypted_credentials, credentials_hint,
              retention_max_backups, include_storage_files,
              schedule_enabled, schedule_interval_hours, next_scheduled_run_at,
              is_default, created_by
            )
            VALUES (
-             $1::uuid, $2, $3, $4, $5, $6, $7,
-             $8, $9, $10,
-             $11, $12,
-             $13, $14,
-             CASE WHEN $13 THEN NOW() + make_interval(hours => COALESCE($14, 24)) ELSE NULL END,
-             $15, $16::uuid
+             $1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8,
+             $9, $10, $11,
+             $12, $13,
+             $14, $15,
+             CASE WHEN $14 THEN NOW() + make_interval(hours => COALESCE($15, 24)) ELSE NULL END,
+             $16, $17::uuid
            )
            RETURNING ${PUBLIC_TARGET_COLUMNS}`,
           [
             targetId,
+            req.workspaceId,
             name,
             providerKey,
             bucket,
@@ -202,14 +229,13 @@ router.post(
         client.release();
       }
 
-      await recordPlatformAuditLog({
-        userId: req.user.id,
-        email: req.user.email,
-        action: 'backup_target.create',
-        resourceType: 'backup_target',
-        resourceId: created.id,
-        details: { provider: providerKey, bucket, name },
-      });
+      await auditWorkspaceBackup(
+        req,
+        'workspace_backup_target.create',
+        created.id,
+        `Added workspace backup target "${name}"`,
+        { provider: providerKey, bucket }
+      );
 
       return res.status(201).json({ target: created });
     } catch (err) {
@@ -218,11 +244,11 @@ router.post(
   }
 );
 
-// PATCH /api/admin/backups/targets/:id: Update backup target config and optionally rotate credentials.
+// PATCH /api/workspaces/:workspaceId/backups/targets/:id
 router.patch(
   '/targets/:id',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -232,8 +258,12 @@ router.patch(
       }
 
       const existingRes = await dbPool.query(
-        `SELECT * FROM public.backup_targets WHERE id = $1::uuid LIMIT 1`,
-        [targetId]
+        `SELECT *
+           FROM public.workspace_backup_targets
+          WHERE id = $1::uuid
+            AND workspace_id = $2::uuid
+          LIMIT 1`,
+        [targetId, req.workspaceId]
       );
       if (existingRes.rows.length === 0) {
         return res.status(404).json({ error: 'Backup target not found.', code: 'BACKUP_TARGET_NOT_FOUND' });
@@ -289,7 +319,8 @@ router.patch(
             endpoint_url: nextEndpoint,
             force_path_style: nextForcePathStyle,
           },
-          body.credentials
+          body.credentials,
+          { allowPrivate: false }
         );
         nextRegion = normalized.region;
         nextEndpoint = normalized.endpointUrl;
@@ -297,11 +328,10 @@ router.patch(
         nextCredentialsHint = normalized.credentialsHint;
         nextEncryptedCredentials = encryptSecret(
           JSON.stringify(body.credentials),
-          buildBackupCredentialAad(targetId)
+          buildWorkspaceBackupCredentialAad(req.workspaceId, targetId)
         );
       } else if ('endpoint_url' in body && nextEndpoint) {
-        const { validateBackupEndpointUrl } = await import('../services/backups/ssrfGuard.js');
-        nextEndpoint = await validateBackupEndpointUrl(nextEndpoint);
+        nextEndpoint = await validateBackupEndpointUrl(nextEndpoint, { allowPrivate: false });
       }
 
       const client = await dbPool.connect();
@@ -310,34 +340,40 @@ router.patch(
         await client.query('BEGIN');
         if (nextIsDefault) {
           await client.query(
-            'UPDATE public.backup_targets SET is_default = FALSE WHERE is_default = TRUE AND id <> $1::uuid',
-            [targetId]
+            `UPDATE public.workspace_backup_targets
+                SET is_default = FALSE
+              WHERE workspace_id = $1::uuid
+                AND is_default = TRUE
+                AND id <> $2::uuid`,
+            [req.workspaceId, targetId]
           );
         }
         const { rows } = await client.query(
-          `UPDATE public.backup_targets
-              SET name = $2,
-                  bucket = $3,
-                  region = $4,
-                  endpoint_url = $5,
-                  path_prefix = $6,
-                  force_path_style = $7,
-                  encrypted_credentials = $8,
-                  credentials_hint = $9,
-                  retention_max_backups = $10,
-                  include_storage_files = $11,
-                  schedule_enabled = $12,
-                  schedule_interval_hours = $13,
+          `UPDATE public.workspace_backup_targets
+              SET name = $3,
+                  bucket = $4,
+                  region = $5,
+                  endpoint_url = $6,
+                  path_prefix = $7,
+                  force_path_style = $8,
+                  encrypted_credentials = $9,
+                  credentials_hint = $10,
+                  retention_max_backups = $11,
+                  include_storage_files = $12,
+                  schedule_enabled = $13,
+                  schedule_interval_hours = $14,
                   next_scheduled_run_at = CASE
-                    WHEN $12 THEN NOW() + make_interval(hours => COALESCE($13, 24))
+                    WHEN $13 THEN COALESCE(next_scheduled_run_at, NOW() + make_interval(hours => COALESCE($14, 24)))
                     ELSE NULL
                   END,
-                  is_default = $14,
+                  is_default = $15,
                   updated_at = NOW()
             WHERE id = $1::uuid
+              AND workspace_id = $2::uuid
             RETURNING ${PUBLIC_TARGET_COLUMNS}`,
           [
             targetId,
+            req.workspaceId,
             nextName,
             nextBucket,
             nextRegion,
@@ -362,14 +398,13 @@ router.patch(
         client.release();
       }
 
-      await recordPlatformAuditLog({
-        userId: req.user.id,
-        email: req.user.email,
-        action: 'backup_target.update',
-        resourceType: 'backup_target',
-        resourceId: targetId,
-        details: { rotated_credentials: hasNewCredentials, bucket: nextBucket },
-      });
+      await auditWorkspaceBackup(
+        req,
+        'workspace_backup_target.update',
+        targetId,
+        `Updated workspace backup target "${nextName}"`,
+        { bucket: nextBucket, credentials_rotated: Boolean(hasNewCredentials) }
+      );
 
       return res.json({ target: updated });
     } catch (err) {
@@ -378,11 +413,11 @@ router.patch(
   }
 );
 
-// DELETE /api/admin/backups/targets/:id: Remove a configured backup target.
+// DELETE /api/workspaces/:workspaceId/backups/targets/:id
 router.delete(
   '/targets/:id',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -391,20 +426,24 @@ router.delete(
         return res.status(400).json({ error: 'Invalid backup target ID.', code: 'INVALID_TARGET_ID' });
       }
       const { rows } = await dbPool.query(
-        `DELETE FROM public.backup_targets WHERE id = $1::uuid RETURNING id, name, provider`,
-        [targetId]
+        `DELETE FROM public.workspace_backup_targets
+          WHERE id = $1::uuid
+            AND workspace_id = $2::uuid
+          RETURNING id, name, bucket`,
+        [targetId, req.workspaceId]
       );
       if (rows.length === 0) {
         return res.status(404).json({ error: 'Backup target not found.', code: 'BACKUP_TARGET_NOT_FOUND' });
       }
-      await recordPlatformAuditLog({
-        userId: req.user.id,
-        email: req.user.email,
-        action: 'backup_target.delete',
-        resourceType: 'backup_target',
-        resourceId: targetId,
-        details: { name: rows[0].name, provider: rows[0].provider },
-      });
+
+      await auditWorkspaceBackup(
+        req,
+        'workspace_backup_target.delete',
+        targetId,
+        `Deleted workspace backup target "${rows[0].name}"`,
+        { bucket: rows[0].bucket }
+      );
+
       return res.json({ deleted: true, id: targetId });
     } catch (err) {
       return next(err);
@@ -412,11 +451,11 @@ router.delete(
   }
 );
 
-// POST /api/admin/backups/targets/:id/test: Live connectivity test against the cloud bucket.
+// POST /api/workspaces/:workspaceId/backups/targets/:id/test
 router.post(
   '/targets/:id/test',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -425,42 +464,43 @@ router.post(
         return res.status(400).json({ error: 'Invalid backup target ID.', code: 'INVALID_TARGET_ID' });
       }
 
-      const { provider } = await instantiateProviderForTarget(targetId);
+      const { target, provider } = await instantiateProviderForWorkspaceTarget(
+        req.workspaceId,
+        targetId
+      );
       try {
         const result = await provider.testConnection();
-        const { rows } = await dbPool.query(
-          `UPDATE public.backup_targets
+        await dbPool.query(
+          `UPDATE public.workspace_backup_targets
               SET last_tested_at = NOW(),
                   last_test_status = 'ok',
                   last_test_error = NULL,
                   updated_at = NOW()
             WHERE id = $1::uuid
-            RETURNING ${PUBLIC_TARGET_COLUMNS}`,
-          [targetId]
+              AND workspace_id = $2::uuid`,
+          [target.id, req.workspaceId]
         );
-        return res.json({
+        return res.status(200).json({
           ok: true,
           latency_ms: result.latency_ms,
           message: result.message,
-          target: rows[0],
         });
       } catch (connErr) {
-        const safeErr = String(connErr?.message || 'Connection test failed').slice(0, 400);
-        const { rows } = await dbPool.query(
-          `UPDATE public.backup_targets
+        const errText = sanitizeBackupError(connErr).slice(0, 400);
+        await dbPool.query(
+          `UPDATE public.workspace_backup_targets
               SET last_tested_at = NOW(),
                   last_test_status = 'error',
-                  last_test_error = $2,
+                  last_test_error = $3,
                   updated_at = NOW()
             WHERE id = $1::uuid
-            RETURNING ${PUBLIC_TARGET_COLUMNS}`,
-          [targetId, safeErr]
+              AND workspace_id = $2::uuid`,
+          [target.id, req.workspaceId, errText]
         );
         return res.status(200).json({
           ok: false,
           latency_ms: 0,
-          error: safeErr,
-          target: rows[0],
+          error: errText,
         });
       }
     } catch (err) {
@@ -469,11 +509,11 @@ router.post(
   }
 );
 
-// POST /api/admin/backups/targets/:id/run: Trigger a live backup (returns 409 if already running).
+// POST /api/workspaces/:workspaceId/backups/targets/:id/run
 router.post(
   '/targets/:id/run',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -482,35 +522,28 @@ router.post(
         return res.status(400).json({ error: 'Invalid backup target ID.', code: 'INVALID_TARGET_ID' });
       }
 
-      // Validate target exists and passes SSRF before claiming the global backup lock.
-      const { target, provider } = await instantiateProviderForTarget(targetId);
-      const run = await claimBackupRunLock({
-        targetId,
+      const { target, provider } = await instantiateProviderForWorkspaceTarget(
+        req.workspaceId,
+        targetId
+      );
+      const run = await claimWorkspaceBackupRunLock({
+        workspaceId: req.workspaceId,
+        targetId: target.id,
         triggerType: 'manual',
         triggeredBy: req.user.id,
       });
 
-      await recordPlatformAuditLog({
-        userId: req.user.id,
-        email: req.user.email,
-        action: 'backup_run.trigger',
-        resourceType: 'backup_run',
-        resourceId: run.id,
-        details: { target_id: targetId, provider: target.provider, bucket: target.bucket },
-      });
+      await auditWorkspaceBackup(
+        req,
+        'workspace_backup_run.start',
+        run.id,
+        `Started workspace backup run on "${target.name}"`,
+        { target_id: target.id, bucket: target.bucket }
+      );
 
-      const waitForCompletion =
-        String(req.query.wait || '').toLowerCase() === 'true' || req.body?.wait === true;
-
-      if (waitForCompletion) {
-        const finished = await executeClaimedBackupRun({ run, target, provider });
-        return res.status(200).json({ run: finished });
-      }
-
-      // Execute asynchronously so the UI can poll /api/admin/backups/runs smoothly.
       setImmediate(() => {
-        executeClaimedBackupRun({ run, target, provider }).catch((err) => {
-          console.error('[AdminBackups] Unhandled async backup execution error:', err);
+        executeClaimedWorkspaceBackupRun({ run, target, provider }).catch((err) => {
+          console.error('[WorkspaceBackupRun] Async execution failure:', sanitizeBackupError(err));
         });
       });
 
@@ -521,33 +554,23 @@ router.post(
   }
 );
 
-// GET /api/admin/backups/runs: Paginated backup execution history.
-router.get('/runs', requireAuth, requirePlatformOwner, async (req, res, next) => {
+// GET /api/workspaces/:workspaceId/backups/runs
+router.get('/runs', requireAuth, requireWorkspaceRole(['owner']), async (req, res, next) => {
   try {
-    const limit = Math.max(1, Math.min(100, Number.parseInt(String(req.query.limit || '25'), 10) || 25));
-    const targetId = typeof req.query.target_id === 'string' ? req.query.target_id.trim() : '';
-
-    const params = [limit];
-    let whereSql = '';
-    if (targetId) {
-      if (!isValidUuid(targetId)) {
-        return res.status(400).json({ error: 'Invalid target_id filter.', code: 'INVALID_TARGET_ID' });
-      }
-      params.push(targetId);
-      whereSql = 'WHERE r.target_id = $2::uuid';
-    }
-
+    const rawLimit = Number.parseInt(String(req.query?.limit || '20'), 10);
+    const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(100, rawLimit)) : 20;
     const { rows } = await dbPool.query(
       `SELECT r.*,
               t.name AS target_name,
               t.provider AS target_provider,
               t.bucket AS target_bucket
-         FROM public.backup_runs r
-         JOIN public.backup_targets t ON t.id = r.target_id
-         ${whereSql}
+         FROM public.workspace_backup_runs r
+         LEFT JOIN public.workspace_backup_targets t
+           ON t.id = r.target_id AND t.workspace_id = r.workspace_id
+        WHERE r.workspace_id = $1::uuid
         ORDER BY r.started_at DESC
-        LIMIT $1`,
-      params
+        LIMIT $2`,
+      [req.workspaceId, limit]
     );
     return res.json({ runs: rows });
   } catch (err) {
@@ -555,31 +578,35 @@ router.get('/runs', requireAuth, requirePlatformOwner, async (req, res, next) =>
   }
 });
 
-// GET /api/admin/backups/targets/:id/snapshots: List remote snapshots stored on the cloud provider.
-router.get('/targets/:id/snapshots', requireAuth, requirePlatformOwner, async (req, res, next) => {
-  try {
-    const targetId = String(req.params.id || '').trim();
-    if (!isValidUuid(targetId)) {
-      return res.status(400).json({ error: 'Invalid backup target ID.', code: 'INVALID_TARGET_ID' });
+// GET /api/workspaces/:workspaceId/backups/targets/:id/snapshots
+router.get(
+  '/targets/:id/snapshots',
+  requireAuth,
+  requireWorkspaceRole(['owner']),
+  async (req, res, next) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      if (!isValidUuid(targetId)) {
+        return res.status(400).json({ error: 'Invalid backup target ID.', code: 'INVALID_TARGET_ID' });
+      }
+      const { target, provider } = await instantiateProviderForWorkspaceTarget(
+        req.workspaceId,
+        targetId
+      );
+      const basePrefix = buildWorkspaceSnapshotPrefix(target.path_prefix, req.workspaceId);
+      const snapshots = await provider.listSnapshots(basePrefix);
+      return res.json({ snapshots });
+    } catch (err) {
+      return next(err);
     }
-    const { target, provider } = await instantiateProviderForTarget(targetId);
-    const snapshots = await provider.listSnapshots(target.path_prefix);
-    return res.json({
-      target_id: targetId,
-      bucket: target.bucket,
-      path_prefix: target.path_prefix,
-      snapshots,
-    });
-  } catch (err) {
-    return next(err);
   }
-});
+);
 
-// DELETE /api/admin/backups/targets/:id/snapshots/:snapshotId: Delete a remote snapshot prefix.
+// DELETE /api/workspaces/:workspaceId/backups/targets/:id/snapshots/:snapshotId
 router.delete(
   '/targets/:id/snapshots/:snapshotId',
   requireAuth,
-  requirePlatformOwner,
+  requireWorkspaceRole(['owner']),
   backupActionLimiter,
   async (req, res, next) => {
     try {
@@ -590,22 +617,25 @@ router.delete(
       }
       if (!SNAPSHOT_ID_REGEX.test(snapshotId)) {
         return res.status(400).json({
-          error: 'Invalid snapshotId format. Expected YYYYMMDD_HHMMSS.',
+          error: 'snapshotId must match YYYYMMDD_HHMMSS format.',
           code: 'INVALID_SNAPSHOT_ID',
         });
       }
 
-      const { target, provider } = await instantiateProviderForTarget(targetId);
-      const result = await provider.deleteSnapshot(target.path_prefix, snapshotId);
+      const { target, provider } = await instantiateProviderForWorkspaceTarget(
+        req.workspaceId,
+        targetId
+      );
+      const basePrefix = buildWorkspaceSnapshotPrefix(target.path_prefix, req.workspaceId);
+      const result = await provider.deleteSnapshot(basePrefix, snapshotId);
 
-      await recordPlatformAuditLog({
-        userId: req.user.id,
-        email: req.user.email,
-        action: 'backup_snapshot.delete',
-        resourceType: 'backup_snapshot',
-        resourceId: `${targetId}/${snapshotId}`,
-        details: { deleted_count: result.deleted_count, bucket: target.bucket },
-      });
+      await auditWorkspaceBackup(
+        req,
+        'workspace_backup_snapshot.delete',
+        snapshotId,
+        `Deleted workspace backup snapshot ${snapshotId}`,
+        { target_id: targetId, deleted_count: result.deleted_count }
+      );
 
       return res.json({
         deleted: true,

@@ -55,7 +55,7 @@ export const EMPTY_BACKUP_FORM: TargetFormState = {
   bucket: "",
   region: "auto",
   endpoint_url: "",
-  path_prefix: "vectraforge-backups",
+  path_prefix: "vectraforge-workspace-backups",
   force_path_style: true,
   retention_max_backups: 14,
   include_storage_files: true,

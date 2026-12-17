@@ -35,6 +35,7 @@ class ChunkingContext:
     llm_provider: Optional["BaseLLMProvider"] = None
     cpu_gate: Optional[Any] = None
     chunk_id_prefix: Optional[str] = None
+    workspace_id: Optional[str] = None
 
 
 class BaseChunker(ABC):

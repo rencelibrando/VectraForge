@@ -139,24 +139,61 @@ async function fetchLiveRuntimeOverrides() {
   }
 }
 
-async function fetchComputeRoutingSnapshot() {
+async function fetchComputeRoutingSnapshot(workspaceId = null) {
   try {
-    const [targetsRes, routesRes] = await Promise.all([
-      dbPool.query(
-        `SELECT id, name, is_enabled, last_test_status
-           FROM public.embedding_compute_targets`
-      ),
-      dbPool.query(
-        `SELECT model_id, target_id
-           FROM public.embedding_compute_routes`
-      ),
-    ]);
+    const [platformTargetsRes, platformRoutesRes, wsSettingsRes, wsTargetsRes, wsRoutesRes] =
+      await Promise.all([
+        dbPool.query(
+          `SELECT id, name, is_enabled, last_test_status
+             FROM public.embedding_compute_targets`
+        ),
+        dbPool.query(
+          `SELECT model_id, target_id
+             FROM public.embedding_compute_routes`
+        ),
+        workspaceId
+          ? dbPool.query(
+              `SELECT embedding_compute_mode,
+                      default_embedding_compute_target_id,
+                      embedding_compute_fallback_policy
+                 FROM public.workspace_embedding_compute_settings
+                WHERE workspace_id = $1::uuid
+                LIMIT 1`,
+              [workspaceId]
+            )
+          : Promise.resolve({ rows: [] }),
+        workspaceId
+          ? dbPool.query(
+              `SELECT id, name, is_enabled, last_test_status
+                 FROM public.workspace_embedding_compute_targets
+                WHERE workspace_id = $1::uuid`,
+              [workspaceId]
+            )
+          : Promise.resolve({ rows: [] }),
+        workspaceId
+          ? dbPool.query(
+              `SELECT model_id, target_id
+                 FROM public.workspace_embedding_compute_routes
+                WHERE workspace_id = $1::uuid`,
+              [workspaceId]
+            )
+          : Promise.resolve({ rows: [] }),
+      ]);
     return {
-      targets: targetsRes.rows || [],
-      routes: routesRes.rows || [],
+      platformTargets: platformTargetsRes.rows || [],
+      platformRoutes: platformRoutesRes.rows || [],
+      wsSettings: wsSettingsRes.rows[0] || null,
+      wsTargets: wsTargetsRes.rows || [],
+      wsRoutes: wsRoutesRes.rows || [],
     };
   } catch {
-    return { targets: [], routes: [] };
+    return {
+      platformTargets: [],
+      platformRoutes: [],
+      wsSettings: null,
+      wsTargets: [],
+      wsRoutes: [],
+    };
   }
 }
 
@@ -266,7 +303,7 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       [workspaceId]
     ),
     fetchLiveRuntimeOverrides(),
-    fetchComputeRoutingSnapshot(),
+    fetchComputeRoutingSnapshot(workspaceId),
     options.skipPythonProbe
       ? Promise.resolve(null)
       : fetchPythonLocalCacheStatus(workspaceId, options.requestId),
@@ -285,24 +322,36 @@ export async function listWorkspaceEmbeddingModels(workspaceId, options = {}) {
       ? wsSettings.default_embedding_connection_id
       : null;
 
-  const computeMode =
-    pySnapshot?.runtime?.embedding_compute_mode ||
-    runtimeRow?.embedding_compute_mode ||
-    'local_only';
-  const defaultComputeTargetId =
-    pySnapshot?.runtime?.default_embedding_compute_target_id ??
-    runtimeRow?.default_embedding_compute_target_id ??
-    null;
-  const computeFallbackPolicy =
-    pySnapshot?.runtime?.embedding_compute_fallback_policy ||
-    runtimeRow?.embedding_compute_fallback_policy ||
-    'fail_closed';
+  const wsComputeSettings = computeSnapshot?.wsSettings || null;
+  const wsMode = wsComputeSettings?.embedding_compute_mode || 'inherit_platform';
+  const useWorkspaceCompute = Boolean(wsComputeSettings && wsMode !== 'inherit_platform');
 
-  const computeTargetMap = new Map(
-    (computeSnapshot?.targets || []).map((t) => [String(t.id), t])
-  );
+  const computeMode = useWorkspaceCompute
+    ? wsMode
+    : pySnapshot?.runtime?.embedding_compute_mode ||
+      runtimeRow?.embedding_compute_mode ||
+      'local_only';
+  const defaultComputeTargetId = useWorkspaceCompute
+    ? wsComputeSettings?.default_embedding_compute_target_id ?? null
+    : pySnapshot?.runtime?.default_embedding_compute_target_id ??
+      runtimeRow?.default_embedding_compute_target_id ??
+      null;
+  const computeFallbackPolicy = useWorkspaceCompute
+    ? wsComputeSettings?.embedding_compute_fallback_policy || 'fail_closed'
+    : pySnapshot?.runtime?.embedding_compute_fallback_policy ||
+      runtimeRow?.embedding_compute_fallback_policy ||
+      'fail_closed';
+
+  const activeTargets = useWorkspaceCompute
+    ? computeSnapshot?.wsTargets || []
+    : computeSnapshot?.platformTargets || [];
+  const activeRoutes = useWorkspaceCompute
+    ? computeSnapshot?.wsRoutes || []
+    : computeSnapshot?.platformRoutes || [];
+
+  const computeTargetMap = new Map(activeTargets.map((t) => [String(t.id), t]));
   const computeRouteMap = new Map(
-    (computeSnapshot?.routes || []).map((r) => [String(r.model_id), String(r.target_id)])
+    activeRoutes.map((r) => [String(r.model_id), String(r.target_id)])
   );
 
   const embeddingDevice = (

@@ -22,7 +22,6 @@ import {
   SectionRow,
   StatusBanner,
 } from "@/components/layout/page-shell";
-import { RuntimeLogsPanel } from "@/components/settings/runtime-logs-panel";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -36,55 +35,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SelectField } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { useWorkspace } from "@/context/workspace-context";
 import { apiFetch } from "@/lib/api-client";
 import { formatComputeModeLabel } from "@/lib/embedding-compute";
 import type {
-  EmbeddingDeviceOption,
-  PlatformAuditLogRecord,
-  PlatformRuntimeSettings,
-  PlatformRuntimeSettingsResponse,
+  WorkspaceRuntimeSettings,
+  WorkspaceRuntimeSettingsResponse,
 } from "@/types/rag-contracts";
 
 interface FormDraft {
-  embedding_device: EmbeddingDeviceOption;
-  allow_trust_remote_code_models: boolean;
-  hf_hub_offline: boolean;
-  transformers_offline: boolean;
-  enable_ingestion_worker: boolean;
-  ingestion_max_concurrent: number;
+  max_concurrent_ingestion_jobs: number;
   default_max_chunks_per_document: number;
-  max_chunks_per_document_ceiling: number;
   default_max_ocr_pages: number;
-  max_ocr_pages_ceiling: number;
-  max_local_gpu_concurrent: number;
-  max_queue_size: number;
-  queue_timeout_seconds: number;
+  query_queue_timeout_seconds: number;
 }
 
-const DEVICE_OPTIONS: Array<{ value: EmbeddingDeviceOption; label: string }> = [
-  { value: "auto", label: "Auto (CUDA / MPS / CPU)" },
-  { value: "cpu", label: "CPU" },
-  { value: "cuda", label: "CUDA GPU" },
-  { value: "mps", label: "Apple Silicon (MPS)" },
-];
-
-function toDraft(settings: PlatformRuntimeSettings): FormDraft {
+function toDraft(settings: WorkspaceRuntimeSettings): FormDraft {
   return {
-    embedding_device: settings.embedding_device,
-    allow_trust_remote_code_models: settings.allow_trust_remote_code_models,
-    hf_hub_offline: settings.hf_hub_offline,
-    transformers_offline: settings.transformers_offline,
-    enable_ingestion_worker: settings.enable_ingestion_worker,
-    ingestion_max_concurrent: settings.ingestion_max_concurrent,
+    max_concurrent_ingestion_jobs: settings.max_concurrent_ingestion_jobs,
     default_max_chunks_per_document: settings.default_max_chunks_per_document,
-    max_chunks_per_document_ceiling: settings.max_chunks_per_document_ceiling,
     default_max_ocr_pages: settings.default_max_ocr_pages,
-    max_ocr_pages_ceiling: settings.max_ocr_pages_ceiling,
-    max_local_gpu_concurrent: settings.max_local_gpu_concurrent,
-    max_queue_size: settings.max_queue_size,
-    queue_timeout_seconds: settings.queue_timeout_seconds,
+    query_queue_timeout_seconds: settings.query_queue_timeout_seconds,
   };
 }
 
@@ -95,56 +66,60 @@ function clampInt(raw: string, min: number, max: number, fallback: number): numb
 }
 
 export function RuntimeQueueSettingsTab() {
+  const { activeWorkspaceId } = useWorkspace();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [pythonReachable, setPythonReachable] = useState(false);
-  const [settings, setSettings] = useState<PlatformRuntimeSettings | null>(null);
+  const [settings, setSettings] = useState<WorkspaceRuntimeSettings | null>(null);
+  const [telemetry, setTelemetry] = useState<
+    WorkspaceRuntimeSettingsResponse["workspace_telemetry"] | null
+  >(null);
   const [draft, setDraft] = useState<FormDraft | null>(null);
-  const [liveTelemetry, setLiveTelemetry] = useState<Record<string, unknown> | null>(null);
-  const [auditLogs, setAuditLogs] = useState<PlatformAuditLogRecord[]>([]);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(
     null
   );
-  const [trustDialogOpen, setTrustDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
 
-  const loadRuntimeSettings = useCallback(async () => {
+  const loadWorkspaceRuntime = useCallback(async () => {
+    if (!activeWorkspaceId) return;
     setLoading(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings");
+      const res = await apiFetch<WorkspaceRuntimeSettingsResponse>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/runtime`,
+        { workspaceId: activeWorkspaceId }
+      );
       setSettings(res.settings);
+      setTelemetry(res.workspace_telemetry);
       setDraft(toDraft(res.settings));
-      setPythonReachable(Boolean(res.python_reachable));
-      setLiveTelemetry(res.live_telemetry || null);
-      setAuditLogs(Array.isArray(res.recent_audit_logs) ? res.recent_audit_logs : []);
     } catch (err) {
       setFeedback({
         type: "error",
-        message: err instanceof Error ? err.message : "Failed to load platform runtime settings.",
+        message: err instanceof Error ? err.message : "Failed to load workspace runtime settings.",
       });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
+    if (!activeWorkspaceId) return;
     let cancelled = false;
     async function init() {
       try {
-        const res = await apiFetch<PlatformRuntimeSettingsResponse>("/api/admin/runtime-settings");
+        const res = await apiFetch<WorkspaceRuntimeSettingsResponse>(
+          `/api/workspaces/${encodeURIComponent(activeWorkspaceId!)}/runtime`,
+          { workspaceId: activeWorkspaceId! }
+        );
         if (cancelled) return;
         setSettings(res.settings);
+        setTelemetry(res.workspace_telemetry);
         setDraft(toDraft(res.settings));
-        setPythonReachable(Boolean(res.python_reachable));
-        setLiveTelemetry(res.live_telemetry || null);
-        setAuditLogs(Array.isArray(res.recent_audit_logs) ? res.recent_audit_logs : []);
       } catch (err) {
         if (cancelled) return;
         setFeedback({
           type: "error",
-          message: err instanceof Error ? err.message : "Failed to load platform runtime settings.",
+          message: err instanceof Error ? err.message : "Failed to load workspace runtime settings.",
         });
       } finally {
         if (!cancelled) setLoading(false);
@@ -154,98 +129,79 @@ export function RuntimeQueueSettingsTab() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeWorkspaceId]);
 
-  const submitPatch = async (confirmTrustRemoteCode = false) => {
-    if (!draft) return;
+  const handleSave = async () => {
+    if (!draft || !settings || !activeWorkspaceId) return;
     setSaving(true);
     setFeedback(null);
+    const ceilings = settings.host_ceilings;
     try {
       const normalized: FormDraft = {
-        ...draft,
-        ingestion_max_concurrent: Math.max(1, Math.min(8, draft.ingestion_max_concurrent || 1)),
-        max_chunks_per_document_ceiling: Math.max(
-          100,
-          Math.min(250000, draft.max_chunks_per_document_ceiling || 100)
+        max_concurrent_ingestion_jobs: Math.max(
+          1,
+          Math.min(ceilings.ingestion_max_concurrent_ceiling, draft.max_concurrent_ingestion_jobs || 1)
         ),
         default_max_chunks_per_document: Math.max(
           1,
-          Math.min(
-            Math.max(100, draft.max_chunks_per_document_ceiling || 100),
-            draft.default_max_chunks_per_document || 1
-          )
+          Math.min(ceilings.max_chunks_per_document_ceiling, draft.default_max_chunks_per_document || 1)
         ),
-        max_ocr_pages_ceiling: Math.max(1, Math.min(1000, draft.max_ocr_pages_ceiling || 1)),
         default_max_ocr_pages: Math.max(
           0,
-          Math.min(Math.max(1, draft.max_ocr_pages_ceiling || 1), draft.default_max_ocr_pages || 0)
+          Math.min(ceilings.max_ocr_pages_ceiling, draft.default_max_ocr_pages || 0)
         ),
-        max_local_gpu_concurrent: Math.max(1, Math.min(32, draft.max_local_gpu_concurrent || 1)),
-        max_queue_size: Math.max(1, Math.min(500, draft.max_queue_size || 1)),
-        queue_timeout_seconds: Math.max(10, Math.min(600, draft.queue_timeout_seconds || 10)),
+        query_queue_timeout_seconds: Math.max(
+          10,
+          Math.min(ceilings.queue_timeout_seconds_ceiling, draft.query_queue_timeout_seconds || 10)
+        ),
       };
-      const res = await apiFetch<{
-        settings: PlatformRuntimeSettings;
-        live_applied: boolean;
-      }>("/api/admin/runtime-settings", {
-        method: "PATCH",
-        json: {
-          ...normalized,
-          ...(confirmTrustRemoteCode ? { confirm_trust_remote_code: true } : {}),
-        },
-      });
+      const res = await apiFetch<{ settings: WorkspaceRuntimeSettings }>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/runtime`,
+        {
+          method: "PATCH",
+          workspaceId: activeWorkspaceId,
+          json: normalized,
+        }
+      );
       setSettings(res.settings);
       setDraft(toDraft(res.settings));
       setFeedback({
         type: "success",
-        message: res.live_applied
-          ? "Runtime settings saved and hot-applied to the Python RAG engine."
-          : "Runtime settings saved to PostgreSQL (Python engine offline; applies on boot).",
+        message: "Workspace runtime quotas saved and enforced.",
       });
-      void loadRuntimeSettings();
     } catch (err) {
       setFeedback({
         type: "error",
-        message: err instanceof Error ? err.message : "Failed to apply runtime settings.",
+        message: err instanceof Error ? err.message : "Failed to save workspace runtime settings.",
       });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveClick = () => {
-    if (!draft || !settings) return;
-    if (draft.allow_trust_remote_code_models && !settings.allow_trust_remote_code_models) {
-      setTrustDialogOpen(true);
-      return;
-    }
-    void submitPatch(false);
-  };
-
   const handleReset = async () => {
+    if (!activeWorkspaceId) return;
     setResetting(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{
-        settings: PlatformRuntimeSettings;
-        live_applied: boolean;
-      }>("/api/admin/runtime-settings/reset", {
-        method: "POST",
-      });
+      const res = await apiFetch<{ settings: WorkspaceRuntimeSettings }>(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/runtime/reset`,
+        {
+          method: "POST",
+          workspaceId: activeWorkspaceId,
+        }
+      );
       setSettings(res.settings);
       setDraft(toDraft(res.settings));
       setResetDialogOpen(false);
       setFeedback({
         type: "success",
-        message: res.live_applied
-          ? "Cleared all overrides and restored process .env defaults live."
-          : "Cleared DB overrides back to .env defaults.",
+        message: "Workspace runtime quotas restored to host defaults.",
       });
-      void loadRuntimeSettings();
     } catch (err) {
       setFeedback({
         type: "error",
-        message: err instanceof Error ? err.message : "Failed to reset runtime settings.",
+        message: err instanceof Error ? err.message : "Failed to reset workspace runtime settings.",
       });
     } finally {
       setResetting(false);
@@ -256,7 +212,7 @@ export function RuntimeQueueSettingsTab() {
     return (
       <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-12 text-xs text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-        Loading live Python runtime telemetry…
+        Loading workspace runtime quotas…
       </div>
     );
   }
@@ -266,14 +222,9 @@ export function RuntimeQueueSettingsTab() {
       <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-card px-6 py-10 text-center">
         <AlertTriangle className="size-5 text-destructive" aria-hidden="true" />
         <p className="text-sm font-medium text-foreground">
-          {feedback?.message || "Platform runtime controls unavailable."}
+          {feedback?.message || "Workspace runtime settings unavailable."}
         </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void loadRuntimeSettings()}
-        >
+        <Button type="button" variant="outline" size="sm" onClick={() => void loadWorkspaceRuntime()}>
           <RefreshCw className="size-3.5" aria-hidden="true" />
           Retry
         </Button>
@@ -281,23 +232,25 @@ export function RuntimeQueueSettingsTab() {
     );
   }
 
+  const ceilings = settings.host_ceilings;
+
   return (
     <div className="space-y-6">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              Live Python RAG Runtime Status
+              Workspace Runtime &amp; Ingestion Quotas
             </h2>
             <p className="text-xs text-muted-foreground">
-              Changes persist to PostgreSQL and hot-apply immediately without service restarts.
+              Applies strictly to the active workspace, bounded by host-wide platform ceilings.
             </p>
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void loadRuntimeSettings()}
+            onClick={() => void loadWorkspaceRuntime()}
             disabled={loading}
           >
             <RefreshCw
@@ -310,25 +263,29 @@ export function RuntimeQueueSettingsTab() {
 
         <MetricStrip columns={3}>
           <MetricStripItem
-            label="Python Engine Status"
+            label="RAG Engine"
             icon={<Activity className="size-3.5" aria-hidden="true" />}
             value={
-              <Badge variant={pythonReachable ? "success" : "destructive"} className="text-xs">
-                {pythonReachable ? "Connected & Hot-Apply Ready" : "Offline (DB-Only Save)"}
+              <Badge
+                variant={telemetry?.python_reachable ? "success" : "destructive"}
+                className="text-xs"
+              >
+                {telemetry?.python_reachable ? "Online" : "Offline"}
               </Badge>
             }
+            subtext={`Host device: ${ceilings.embedding_device}`}
           />
           <MetricStripItem
-            label="Resolved Compute Device"
-            icon={<Cpu className="size-3.5" aria-hidden="true" />}
-            value={<span className="font-mono">{settings.resolved_embedding_device}</span>}
-            subtext={settings.cuda_available ? "CUDA detected" : "CPU mode"}
-          />
-          <MetricStripItem
-            label="Ingestion Worker Queue"
+            label="Workspace Ingestion Jobs"
             icon={<Gauge className="size-3.5" aria-hidden="true" />}
-            value={settings.ingestion_worker_running ? "Running" : "Stopped"}
-            subtext={`${settings.active_ingestion_jobs} active jobs`}
+            value={`${telemetry?.running_jobs ?? 0} running`}
+            subtext={`${telemetry?.queued_jobs ?? 0} queued · ${telemetry?.completed_24h ?? 0} completed (24h)`}
+          />
+          <MetricStripItem
+            label="Workspace Documents"
+            icon={<Cpu className="size-3.5" aria-hidden="true" />}
+            value={`${telemetry?.ready_documents ?? 0} ready`}
+            subtext={`${telemetry?.total_documents ?? 0} total indexed`}
           />
         </MetricStrip>
       </div>
@@ -341,109 +298,38 @@ export function RuntimeQueueSettingsTab() {
 
       <SectionGroup>
         <SectionRow
-          title="Embeddings Hardware & Offline Execution"
-          description="Switching devices evicts cached local models cleanly. Offline flags enforce local model loading (local_files_only=True)."
+          title="Host Environment (Read-Only)"
+          description="Global hardware and default compute policies configured by the platform operator."
         >
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="rt-embedding-device" className="text-xs font-medium">
-                Embedding Execution Device
-              </Label>
-              <code className="font-mono text-[10px] text-muted-foreground">
-                EMBEDDING_DEVICE
-              </code>
-            </div>
-            <SelectField
-              id="rt-embedding-device"
-              value={draft.embedding_device}
-              onValueChange={(v) =>
-                setDraft({ ...draft, embedding_device: v as EmbeddingDeviceOption })
-              }
-              options={DEVICE_OPTIONS}
-            />
-          </div>
-
           <PropertyList>
             <PropertyRow
-              label={
-                <Label htmlFor="rt-trust-remote-code" className="cursor-pointer text-[13px] font-medium">
-                  Allow Remote Model Code
-                </Label>
-              }
-              description={
-                <>
-                  Executes custom Hugging Face modeling scripts (
-                  <code className="font-mono">ALLOW_TRUST_REMOTE_CODE_MODELS</code>).
-                </>
-              }
+              label={<span className="text-[13px] font-medium text-foreground">Default Embedding Device</span>}
+              description="Host-wide inference hardware target."
               control={
-                <Switch
-                  id="rt-trust-remote-code"
-                  checked={draft.allow_trust_remote_code_models}
-                  onCheckedChange={(checked) =>
-                    setDraft({ ...draft, allow_trust_remote_code_models: Boolean(checked) })
-                  }
-                />
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  {ceilings.embedding_device}
+                </Badge>
               }
             />
             <PropertyRow
-              label={
-                <Label htmlFor="rt-hf-offline" className="cursor-pointer text-[13px] font-medium">
-                  Hugging Face Hub Offline Mode
-                </Label>
-              }
-              description={
-                <>
-                  Restrict Hub downloads to local cache (
-                  <code className="font-mono">HF_HUB_OFFLINE</code>).
-                </>
-              }
+              label={<span className="text-[13px] font-medium text-foreground">Ingestion Worker</span>}
+              description="Background PostgreSQL ingestion queue status."
               control={
-                <Switch
-                  id="rt-hf-offline"
-                  checked={draft.hf_hub_offline}
-                  onCheckedChange={(checked) =>
-                    setDraft({ ...draft, hf_hub_offline: Boolean(checked) })
-                  }
-                />
+                <Badge variant={ceilings.enable_ingestion_worker ? "success" : "secondary"} className="text-[11px]">
+                  {ceilings.enable_ingestion_worker ? "Enabled" : "Paused"}
+                </Badge>
               }
             />
             <PropertyRow
-              label={
-                <Label htmlFor="rt-transformers-offline" className="cursor-pointer text-[13px] font-medium">
-                  Transformers Offline Mode
-                </Label>
-              }
-              description={
-                <>
-                  Prevent remote weights lookup (
-                  <code className="font-mono">TRANSFORMERS_OFFLINE</code>).
-                </>
-              }
-              control={
-                <Switch
-                  id="rt-transformers-offline"
-                  checked={draft.transformers_offline}
-                  onCheckedChange={(checked) =>
-                    setDraft({ ...draft, transformers_offline: Boolean(checked) })
-                  }
-                />
-              }
-            />
-            <PropertyRow
-              label={
-                <span className="text-[13px] font-medium text-foreground">
-                  Remote Embedding Compute Offload
-                </span>
-              }
-              description="Route local catalog embedding execution to external cloud GPU workers."
+              label={<span className="text-[13px] font-medium text-foreground">Workspace Embedding Compute</span>}
+              description="Configure dedicated cloud GPU offload or inherit platform defaults."
               control={
                 <Link
                   href="/runtime?tab=embedding-compute"
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
                 >
                   <Badge variant="outline" className="font-mono text-[10px]">
-                    {formatComputeModeLabel(settings.embedding_compute_mode)}
+                    {formatComputeModeLabel(ceilings.embedding_compute_mode)}
                   </Badge>
                   Configure
                   <ArrowRight className="size-3" aria-hidden="true" />
@@ -454,75 +340,96 @@ export function RuntimeQueueSettingsTab() {
         </SectionRow>
 
         <SectionRow
-          title="Ingestion Worker & Guardrail Ceilings"
-          description="Control background ingestion worker execution, concurrency, and hard per-document caps."
+          title="Workspace Quotas & Guardrails"
+          description="Defaults applied to new Knowledge Bases and ingestion jobs inside this workspace."
         >
-          <PropertyList>
-            <PropertyRow
-              label={
-                <Label htmlFor="rt-enable-worker" className="cursor-pointer text-[13px] font-medium">
-                  Background Ingestion Worker
-                </Label>
-              }
-              description={
-                <>
-                  Poll PostgreSQL ingestion jobs automatically (
-                  <code className="font-mono">ENABLE_INGESTION_WORKER</code>).
-                </>
-              }
-              control={
-                <Switch
-                  id="rt-enable-worker"
-                  checked={draft.enable_ingestion_worker}
-                  onCheckedChange={(checked) =>
-                    setDraft({ ...draft, enable_ingestion_worker: Boolean(checked) })
-                  }
-                />
-              }
-            />
-          </PropertyList>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="rt-ingestion-concurrency" className="text-xs font-medium">
-                Concurrent Ingestion Jobs (1 to 8)
-              </Label>
-              <code className="font-mono text-[10px] text-muted-foreground">
-                INGESTION_MAX_CONCURRENT
-              </code>
-            </div>
-            <Input
-              id="rt-ingestion-concurrency"
-              type="number"
-              min={1}
-              max={8}
-              value={draft.ingestion_max_concurrent}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  ingestion_max_concurrent: Number(e.target.value) || 0,
-                })
-              }
-              onBlur={(e) =>
-                setDraft({
-                  ...draft,
-                  ingestion_max_concurrent: clampInt(e.target.value, 1, 8, 2),
-                })
-              }
-              className="text-xs tabular-nums"
-            />
-          </div>
-
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="rt-default-chunks" className="text-xs font-medium">
-                Default Max Chunks / Doc
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="ws-rt-concurrency" className="text-xs font-medium">
+                  Max Concurrent Ingestion Jobs
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  1–{ceilings.ingestion_max_concurrent_ceiling}
+                </span>
+              </div>
               <Input
-                id="rt-default-chunks"
+                id="ws-rt-concurrency"
                 type="number"
                 min={1}
-                max={draft.max_chunks_per_document_ceiling}
+                max={ceilings.ingestion_max_concurrent_ceiling}
+                value={draft.max_concurrent_ingestion_jobs}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_concurrent_ingestion_jobs: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    max_concurrent_ingestion_jobs: clampInt(
+                      e.target.value,
+                      1,
+                      ceilings.ingestion_max_concurrent_ceiling,
+                      ceilings.ingestion_max_concurrent_ceiling
+                    ),
+                  })
+                }
+                className="text-xs tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="ws-rt-timeout" className="text-xs font-medium">
+                  Query Queue Timeout (s)
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  10–{ceilings.queue_timeout_seconds_ceiling}
+                </span>
+              </div>
+              <Input
+                id="ws-rt-timeout"
+                type="number"
+                min={10}
+                max={ceilings.queue_timeout_seconds_ceiling}
+                value={draft.query_queue_timeout_seconds}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    query_queue_timeout_seconds: Number(e.target.value) || 0,
+                  })
+                }
+                onBlur={(e) =>
+                  setDraft({
+                    ...draft,
+                    query_queue_timeout_seconds: clampInt(
+                      e.target.value,
+                      10,
+                      ceilings.queue_timeout_seconds_ceiling,
+                      ceilings.queue_timeout_seconds_ceiling
+                    ),
+                  })
+                }
+                className="text-xs tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="ws-rt-chunks" className="text-xs font-medium">
+                  Default Max Chunks / Doc
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  Max {ceilings.max_chunks_per_document_ceiling.toLocaleString()}
+                </span>
+              </div>
+              <Input
+                id="ws-rt-chunks"
+                type="number"
+                min={1}
+                max={ceilings.max_chunks_per_document_ceiling}
                 value={draft.default_max_chunks_per_document}
                 onChange={(e) =>
                   setDraft({
@@ -536,8 +443,8 @@ export function RuntimeQueueSettingsTab() {
                     default_max_chunks_per_document: clampInt(
                       e.target.value,
                       1,
-                      draft.max_chunks_per_document_ceiling,
-                      2000
+                      ceilings.max_chunks_per_document_ceiling,
+                      ceilings.default_max_chunks_per_document_host
                     ),
                   })
                 }
@@ -546,40 +453,19 @@ export function RuntimeQueueSettingsTab() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="rt-ceiling-chunks" className="text-xs font-medium">
-                Chunk Ceiling (Platform)
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="ws-rt-ocr" className="text-xs font-medium">
+                  Default Max OCR Pages
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  Max {ceilings.max_ocr_pages_ceiling}
+                </span>
+              </div>
               <Input
-                id="rt-ceiling-chunks"
-                type="number"
-                min={100}
-                max={250000}
-                value={draft.max_chunks_per_document_ceiling}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_chunks_per_document_ceiling: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_chunks_per_document_ceiling: clampInt(e.target.value, 100, 250000, 10000),
-                  })
-                }
-                className="text-xs tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="rt-default-ocr" className="text-xs font-medium">
-                Default Max OCR Pages
-              </Label>
-              <Input
-                id="rt-default-ocr"
+                id="ws-rt-ocr"
                 type="number"
                 min={0}
-                max={draft.max_ocr_pages_ceiling}
+                max={ceilings.max_ocr_pages_ceiling}
                 value={draft.default_max_ocr_pages}
                 onChange={(e) =>
                   setDraft({
@@ -593,129 +479,9 @@ export function RuntimeQueueSettingsTab() {
                     default_max_ocr_pages: clampInt(
                       e.target.value,
                       0,
-                      draft.max_ocr_pages_ceiling,
-                      50
+                      ceilings.max_ocr_pages_ceiling,
+                      ceilings.default_max_ocr_pages_host
                     ),
-                  })
-                }
-                className="text-xs tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="rt-ceiling-ocr" className="text-xs font-medium">
-                OCR Page Ceiling
-              </Label>
-              <Input
-                id="rt-ceiling-ocr"
-                type="number"
-                min={1}
-                max={1000}
-                value={draft.max_ocr_pages_ceiling}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_ocr_pages_ceiling: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_ocr_pages_ceiling: clampInt(e.target.value, 1, 1000, 200),
-                  })
-                }
-                className="text-xs tabular-nums"
-              />
-            </div>
-          </div>
-        </SectionRow>
-
-        <SectionRow
-          title="Shared Local GPU Queue Limits"
-          description="Applies to the shared platform GPU endpoint. Cloud and BYOM connections execute independently."
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="rt-gpu-concurrent" className="text-xs font-medium">
-                  GPU Concurrency
-                </Label>
-                <code className="font-mono text-[10px] text-muted-foreground">1–32</code>
-              </div>
-              <Input
-                id="rt-gpu-concurrent"
-                type="number"
-                min={1}
-                max={32}
-                value={draft.max_local_gpu_concurrent}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_local_gpu_concurrent: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_local_gpu_concurrent: clampInt(e.target.value, 1, 32, 4),
-                  })
-                }
-                className="text-xs tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="rt-queue-size" className="text-xs font-medium">
-                  Max Queue Size
-                </Label>
-                <code className="font-mono text-[10px] text-muted-foreground">1–500</code>
-              </div>
-              <Input
-                id="rt-queue-size"
-                type="number"
-                min={1}
-                max={500}
-                value={draft.max_queue_size}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_queue_size: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_queue_size: clampInt(e.target.value, 1, 500, 100),
-                  })
-                }
-                className="text-xs tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="rt-queue-timeout" className="text-xs font-medium">
-                  Queue Timeout (s)
-                </Label>
-                <code className="font-mono text-[10px] text-muted-foreground">10–600</code>
-              </div>
-              <Input
-                id="rt-queue-timeout"
-                type="number"
-                min={10}
-                max={600}
-                value={draft.queue_timeout_seconds}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    queue_timeout_seconds: Number(e.target.value) || 0,
-                  })
-                }
-                onBlur={(e) =>
-                  setDraft({
-                    ...draft,
-                    queue_timeout_seconds: clampInt(e.target.value, 10, 600, 60),
                   })
                 }
                 className="text-xs tabular-nums"
@@ -732,23 +498,23 @@ export function RuntimeQueueSettingsTab() {
               onClick={() => setResetDialogOpen(true)}
             >
               <RotateCcw className="size-3.5" aria-hidden="true" />
-              Restore .env Defaults
+              Restore Host Defaults
             </Button>
             <Button
               type="button"
               size="sm"
               disabled={saving || resetting}
-              onClick={handleSaveClick}
+              onClick={() => void handleSave()}
             >
               {saving ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  Applying…
+                  Saving…
                 </>
               ) : (
                 <>
                   <Save className="size-3.5" aria-hidden="true" />
-                  Save &amp; Apply
+                  Save Quotas
                 </>
               )}
             </Button>
@@ -756,45 +522,12 @@ export function RuntimeQueueSettingsTab() {
         </SectionRow>
       </SectionGroup>
 
-      <RuntimeLogsPanel liveTelemetry={liveTelemetry} auditLogs={auditLogs} />
-
-      <AlertDialog open={trustDialogOpen} onOpenChange={setTrustDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-gold">
-              <AlertTriangle className="size-4" aria-hidden="true" />
-              Confirm Remote Model Code Execution
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Enabling <code className="font-mono">trust_remote_code=True</code> allows third-party
-              Python modeling files fetched from Hugging Face repositories to execute inside the
-              worker container. Only enable this when every custom embedding repository configured
-              in this platform is audited and trusted.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setTrustDialogOpen(false);
-                void submitPatch(true);
-              }}
-            >
-              Enable &amp; Save
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
       <AlertDialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Restore Environment Defaults</AlertDialogTitle>
+            <AlertDialogTitle>Restore Host Defaults</AlertDialogTitle>
             <AlertDialogDescription>
-              Clear all PostgreSQL runtime overrides and revert the live Python service to process{" "}
-              <code className="font-mono">.env</code> defaults.
+              Clear workspace-level runtime quota overrides and revert to the platform host ceilings.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

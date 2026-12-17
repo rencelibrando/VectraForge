@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -33,7 +32,6 @@ import { useAuth } from "@/context/auth-context";
 import { useChatStatus } from "@/context/chat-context";
 import { useWorkspace } from "@/context/workspace-context";
 import { useWorkspacePresence } from "@/hooks/use-workspace-presence";
-import { apiFetch } from "@/lib/api-client";
 import { formatJobSidebarBadge, getMemberInitials } from "@/lib/team-ops";
 import { cn } from "@/lib/utils";
 
@@ -101,38 +99,10 @@ export function SidebarNav({
   const router = useRouter();
   const { signOut } = useAuth();
   const { isTyping } = useChatStatus();
-  const { activeWorkspaceId, isOwner } = useWorkspace();
+  const { isOwner } = useWorkspace();
   const { onlineCount, onlineMembers, jobsSummary } = useWorkspacePresence();
-  const [isPlatformOwner, setIsPlatformOwner] = useState(false);
 
-  useEffect(() => {
-    if (isOwner || !activeWorkspaceId) {
-      return;
-    }
-    let cancelled = false;
-
-    async function checkPlatformOwner() {
-      try {
-        const res = await apiFetch<{ is_platform_owner: boolean }>("/api/admin/me", {
-          workspaceId: activeWorkspaceId,
-        });
-        if (!cancelled) {
-          setIsPlatformOwner(Boolean(res?.is_platform_owner));
-        }
-      } catch {
-        if (!cancelled) {
-          setIsPlatformOwner(false);
-        }
-      }
-    }
-
-    void checkPlatformOwner();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeWorkspaceId, isOwner]);
-
-  const canManageRuntime = isOwner || isPlatformOwner;
+  const canManageRuntime = isOwner;
   const jobBadge = formatJobSidebarBadge(jobsSummary);
 
   const handleLogout = async () => {

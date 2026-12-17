@@ -215,6 +215,7 @@ class QueryEmbedStage(PipelineStage):
                     extra_texts,
                     runtime.embedding_spec,
                     mode="query",
+                    workspace_id=state.workspace_id,
                     target_dim=state.embedding_dim,
                     api_key=runtime.embedding_api_key,
                     base_url=runtime.embedding_base_url,

@@ -923,6 +923,46 @@ export interface PlatformRuntimeSettingsResponse {
   recent_audit_logs: PlatformAuditLogRecord[];
 }
 
+export interface WorkspaceRuntimeHostCeilings {
+  embedding_device: EmbeddingDeviceOption;
+  enable_ingestion_worker: boolean;
+  ingestion_max_concurrent_ceiling: number;
+  default_max_chunks_per_document_host: number;
+  max_chunks_per_document_ceiling: number;
+  default_max_ocr_pages_host: number;
+  max_ocr_pages_ceiling: number;
+  queue_timeout_seconds_ceiling: number;
+  embedding_compute_mode: EmbeddingComputeMode;
+}
+
+export interface WorkspaceRuntimeSettings {
+  max_concurrent_ingestion_jobs: number;
+  default_max_chunks_per_document: number;
+  default_max_ocr_pages: number;
+  query_queue_timeout_seconds: number;
+  overrides: {
+    max_concurrent_ingestion_jobs: number | null;
+    default_max_chunks_per_document: number | null;
+    default_max_ocr_pages: number | null;
+    query_queue_timeout_seconds: number | null;
+  };
+  host_ceilings: WorkspaceRuntimeHostCeilings;
+  updated_at: string | null;
+}
+
+export interface WorkspaceRuntimeSettingsResponse {
+  settings: WorkspaceRuntimeSettings;
+  workspace_telemetry: {
+    running_jobs: number;
+    queued_jobs: number;
+    completed_24h: number;
+    failed_24h: number;
+    total_documents: number;
+    ready_documents: number;
+    python_reachable: boolean;
+  };
+}
+
 export type BackupProviderType =
   | "cloudflare_r2"
   | "aws_s3"
@@ -973,7 +1013,8 @@ export interface BackupRun {
   trigger_type: "manual" | "scheduled";
   triggered_by: string | null;
   snapshot_prefix: string | null;
-  schema_bytes: number;
+  schema_bytes?: number;
+  record_counts?: Record<string, number>;
   data_bytes: number;
   storage_bytes: number;
   total_bytes: number;
@@ -1617,6 +1658,7 @@ export type EmbeddingComputeProviderType =
   | "custom_http";
 
 export type EmbeddingComputeMode = "local_only" | "offload_all_local" | "offload_selected";
+export type WorkspaceEmbeddingComputeMode = "inherit_platform" | EmbeddingComputeMode;
 export type EmbeddingComputeFallbackPolicy = "fail_closed" | "fallback_to_local";
 
 export interface EmbeddingComputeProviderField {
@@ -1692,7 +1734,8 @@ export interface EmbeddingComputeCircuitStatus {
 }
 
 export interface EmbeddingComputeTelemetry {
-  mode: EmbeddingComputeMode;
+  workspace_id?: string | null;
+  mode: WorkspaceEmbeddingComputeMode;
   default_target_id: string | null;
   fallback_policy: EmbeddingComputeFallbackPolicy;
   targets_count: number;
@@ -1703,9 +1746,11 @@ export interface EmbeddingComputeTelemetry {
 }
 
 export interface EmbeddingComputeStateResponse {
-  embedding_compute_mode: EmbeddingComputeMode;
+  embedding_compute_mode: WorkspaceEmbeddingComputeMode;
   default_embedding_compute_target_id: string | null;
   embedding_compute_fallback_policy: EmbeddingComputeFallbackPolicy;
+  platform_default_mode?: EmbeddingComputeMode;
+  platform_default_fallback_policy?: EmbeddingComputeFallbackPolicy;
   targets: EmbeddingComputeTarget[];
   routes: EmbeddingComputeRoute[];
   local_catalog_models: EmbeddingModel[];

@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core.config import PLATFORM_LOCAL_LLM_URL, resolve_embedding_device
@@ -208,17 +208,23 @@ async def apply_runtime_config(
 
 
 @router.get("/system/embedding-compute/status", response_model=EmbeddingComputeStatusResponse)
-async def get_embedding_compute_status(request: Request) -> EmbeddingComputeStatusResponse:
-    """Return live Platform Owner embedding compute offload mode and circuit states."""
+async def get_embedding_compute_status(
+    request: Request,
+    workspace_id: Optional[str] = Query(default=None),
+) -> EmbeddingComputeStatusResponse:
+    """Return live platform or workspace embedding compute offload mode and circuit states."""
     compute_mgr = _get_embedding_compute_manager(request)
-    return compute_mgr.get_status_snapshot()
+    return compute_mgr.get_status_snapshot(workspace_id=workspace_id)
 
 
 @router.post("/system/embedding-compute/reload", response_model=EmbeddingComputeStatusResponse)
-async def reload_embedding_compute(request: Request) -> EmbeddingComputeStatusResponse:
-    """Reload embedding compute targets, routes, and offload policy from PostgreSQL."""
+async def reload_embedding_compute(
+    request: Request,
+    workspace_id: Optional[str] = Query(default=None),
+) -> EmbeddingComputeStatusResponse:
+    """Reload platform and workspace embedding compute targets, routes, and offload policy."""
     compute_mgr = _get_embedding_compute_manager(request)
-    snapshot = await compute_mgr.reload()
+    snapshot = await compute_mgr.reload(workspace_id=workspace_id)
     embedder = getattr(request.app.state, "embedder", None)
     if embedder is not None and hasattr(embedder, "clear_query_cache"):
         embedder.clear_query_cache()

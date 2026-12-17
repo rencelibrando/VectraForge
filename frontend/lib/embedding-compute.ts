@@ -5,6 +5,7 @@ import type {
   EmbeddingComputeProviderType,
   EmbeddingComputeTarget,
   EmbeddingComputeTelemetry,
+  WorkspaceEmbeddingComputeMode,
 } from "@/types/rag-contracts";
 
 export const COMPUTE_PROVIDER_LABELS: Record<EmbeddingComputeProviderType, string> = {
@@ -26,6 +27,16 @@ export const EMBEDDING_COMPUTE_MODE_OPTIONS: ReadonlyArray<{
   { value: "offload_selected", label: "Per-Model Routing" },
 ];
 
+export const WORKSPACE_EMBEDDING_COMPUTE_MODE_OPTIONS: ReadonlyArray<{
+  value: WorkspaceEmbeddingComputeMode;
+  label: string;
+}> = [
+  { value: "inherit_platform", label: "Inherit Platform" },
+  { value: "local_only", label: "Local Only" },
+  { value: "offload_all_local", label: "Offload All Local" },
+  { value: "offload_selected", label: "Per-Model Routing" },
+];
+
 export const EMBEDDING_COMPUTE_FALLBACK_OPTIONS: ReadonlyArray<{
   value: EmbeddingComputeFallbackPolicy;
   label: string;
@@ -34,8 +45,10 @@ export const EMBEDDING_COMPUTE_FALLBACK_OPTIONS: ReadonlyArray<{
   { value: "fallback_to_local", label: "Fallback to Local CPU/GPU" },
 ];
 
-export function formatComputeModeLabel(mode: EmbeddingComputeMode | undefined): string {
+export function formatComputeModeLabel(mode: WorkspaceEmbeddingComputeMode | undefined): string {
   switch (mode) {
+    case "inherit_platform":
+      return "Inherit Platform Default";
     case "offload_all_local":
       return "Offload All Local";
     case "offload_selected":

@@ -9,9 +9,14 @@ import {
 } from './backups/ssrfGuard.js';
 
 export const EMBEDDING_COMPUTE_AAD_PREFIX = 'platform_embedding_compute_target:';
+export const WORKSPACE_EMBEDDING_COMPUTE_AAD_PREFIX = 'workspace_embedding_compute_target:';
 
 export function buildEmbeddingComputeCredentialAad(targetId) {
   return `${EMBEDDING_COMPUTE_AAD_PREFIX}${String(targetId || '').trim()}`;
+}
+
+export function buildWorkspaceEmbeddingComputeCredentialAad(workspaceId, targetId) {
+  return `${WORKSPACE_EMBEDDING_COMPUTE_AAD_PREFIX}${String(workspaceId || '').trim()}:${String(targetId || '').trim()}`;
 }
 
 export function maskComputeSecretHint(secret) {

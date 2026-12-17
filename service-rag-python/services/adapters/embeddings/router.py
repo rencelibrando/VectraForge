@@ -304,11 +304,16 @@ class EmbeddingRouter(BaseEmbedder):
         self._compute_manager = manager
         self._query_cache.clear()
 
-    def resolve_execution_policy(self, spec: EmbeddingModelSpec) -> EmbeddingExecutionPolicy:
+    def resolve_execution_policy(
+        self,
+        spec: EmbeddingModelSpec,
+        *,
+        workspace_id: Optional[str] = None,
+    ) -> EmbeddingExecutionPolicy:
         """Resolve whether ``spec`` executes locally or via a remote compute offload target."""
         if self._compute_manager is not None:
-            return self._compute_manager.resolve_execution_policy(spec)
-        return super().resolve_execution_policy(spec)
+            return self._compute_manager.resolve_execution_policy(spec, workspace_id=workspace_id)
+        return super().resolve_execution_policy(spec, workspace_id=workspace_id)
 
     async def update_runtime_settings(
         self,
@@ -507,7 +512,7 @@ class EmbeddingRouter(BaseEmbedder):
         dim = int(target_dim or spec.dimensions)
         ws = (workspace_id or "").strip()
         normalized_text = (text or "").strip()
-        policy = self.resolve_execution_policy(spec)
+        policy = self.resolve_execution_policy(spec, workspace_id=ws or None)
         target_scope = policy.target_id or "local"
         cache_key: Optional[QueryCacheKey] = (
             (ws, spec.id, dim, target_scope, normalized_text) if ws and normalized_text else None
@@ -521,6 +526,7 @@ class EmbeddingRouter(BaseEmbedder):
             [text],
             spec,
             mode="query",
+            workspace_id=ws or None,
             target_dim=target_dim,
             api_key=api_key,
             base_url=base_url,
@@ -541,6 +547,7 @@ class EmbeddingRouter(BaseEmbedder):
         spec: EmbeddingModelSpec,
         *,
         mode: Literal["query", "passage"] = "passage",
+        workspace_id: Optional[str] = None,
         target_dim: Optional[int] = None,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
@@ -571,7 +578,7 @@ class EmbeddingRouter(BaseEmbedder):
                 )
 
         if spec.deployment_type == "local" and self._compute_manager is not None:
-            plan = self._compute_manager.resolve_offload_plan(spec)
+            plan = self._compute_manager.resolve_offload_plan(spec, workspace_id=workspace_id)
             if plan.should_offload:
                 if plan.target is not None and plan.remote_model_id is not None:
                     try:
@@ -582,10 +589,11 @@ class EmbeddingRouter(BaseEmbedder):
                             dim=dim,
                             target=plan.target,
                             remote_model_id=plan.remote_model_id,
+                            circuit_scope_key=plan.circuit_scope_key,
                         )
                     except EmbeddingComputeError as exc:
                         if (
-                            self._compute_manager.fallback_policy == "fallback_to_local"
+                            plan.fallback_policy == "fallback_to_local"
                             and not isinstance(exc, EmbeddingDimensionMismatchError)
                         ):
                             logger.warning(
@@ -599,7 +607,7 @@ class EmbeddingRouter(BaseEmbedder):
                         else:
                             raise
                 else:
-                    if self._compute_manager.fallback_policy == "fallback_to_local":
+                    if plan.fallback_policy == "fallback_to_local":
                         logger.warning(
                             "Remote embedding compute unavailable for model '%s' (%s); "
                             "falling back to local execution.",
