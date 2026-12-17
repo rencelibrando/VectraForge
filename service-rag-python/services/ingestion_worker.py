@@ -1824,9 +1824,17 @@ class IngestionWorker:
                 else:
                     miss_rows.append(chunk)
 
+            async def _on_batch_progress(batch_done: int, _batch_total: int) -> None:
+                if on_progress is not None:
+                    in_window = len(parent_rows) + len(reused_rows) + batch_done
+                    await on_progress(min(total, processed_count + in_window), total)
+
             embedded_misses = (
                 await self._embed_chunks_in_batches(
-                    miss_rows, embed_ctx, cancel_event=cancel_event
+                    miss_rows,
+                    embed_ctx,
+                    on_progress=_on_batch_progress if on_progress is not None else None,
+                    cancel_event=cancel_event,
                 )
                 if miss_rows
                 else []
@@ -2524,7 +2532,33 @@ class IngestionWorker:
         total_reindexed_tokens = 0
         reindex_started_at = time.monotonic()
         total_docs = len(ready_docs)
-        last_reindex_pct = -1
+        last_reindex_pct = 0
+
+        async def _report_reindex_progress(pct: int, *, force: bool = False) -> None:
+            nonlocal last_reindex_pct
+            clamped = max(0, min(95, int(pct)))
+            if not force and clamped - last_reindex_pct < 1:
+                return
+            if not force and clamped <= last_reindex_pct:
+                return
+            last_reindex_pct = clamped
+
+            def update_reindex_progress(target_pct: int = clamped) -> None:
+                with get_db_connection(self._pool) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            UPDATE public.knowledge_bases
+                            SET reindex_progress = %s,
+                                updated_at = NOW()
+                            WHERE id = %s::uuid
+                            """,
+                            (target_pct, kb_id),
+                        )
+                    conn.commit()
+
+            await run_db(update_reindex_progress)
+
         for idx, doc_row in enumerate(ready_docs):
             _raise_if_cancelled(cancel_event, f"Reindex cancelled for KB '{kb_id}'.")
             doc_id = str(doc_row["id"])
@@ -2699,6 +2733,11 @@ class IngestionWorker:
                 meta_patch["warnings"] = doc_warnings
 
             if chunks:
+                async def _on_doc_chunk_progress(done_chunks: int, total_doc_chunks: int) -> None:
+                    doc_frac = min(1.0, max(0.0, done_chunks / max(1, total_doc_chunks)))
+                    pct = int(((idx + doc_frac) / max(1, total_docs)) * 95)
+                    await _report_reindex_progress(pct)
+
                 stream_stats = await self._stream_embed_and_upsert(
                     chunks=chunks,
                     embed_ctx=embed_ctx,
@@ -2706,6 +2745,7 @@ class IngestionWorker:
                     kb_id=kb_id,
                     embedding_model_id=new_model_id,
                     embedding_dim=new_dim,
+                    on_progress=_on_doc_chunk_progress,
                     cancel_event=cancel_event,
                 )
                 quality_metrics.reused_chunks = int(stream_stats["reused_chunks"])
@@ -2743,24 +2783,7 @@ class IngestionWorker:
                 )
 
             progress = int(((idx + 1) / max(1, total_docs)) * 95)
-            if idx == total_docs - 1 or progress - last_reindex_pct >= 5:
-                last_reindex_pct = progress
-
-                def update_reindex_progress(pct: int = progress) -> None:
-                    with get_db_connection(self._pool) as conn:
-                        with conn.cursor() as cur:
-                            cur.execute(
-                                """
-                                UPDATE public.knowledge_bases
-                                SET reindex_progress = %s,
-                                    updated_at = NOW()
-                                WHERE id = %s::uuid
-                                """,
-                                (pct, kb_id),
-                            )
-                        conn.commit()
-
-                await run_db(update_reindex_progress)
+            await _report_reindex_progress(progress, force=(idx == total_docs - 1))
 
         # Atomic version swap + cleanup of older versions
         def swap_version_sync() -> None:
