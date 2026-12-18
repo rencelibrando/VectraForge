@@ -90,6 +90,81 @@ It provides isolated workspaces with role-based access control (RBAC), multi-dim
 
 ---
 
+## Production Self-Hosting & Homelab Infrastructure
+
+In production, VectraForge runs on a bare-metal **Fedora Linux 45** home server (12 CPU threads, 31 GiB RAM, SELinux `Enforcing`, SSD for the OS + persistent `btrfs` HDD for stateful volumes and backups) using prebuilt containers rather than building code on the server.
+
+### How Deployments & Traffic Routing Work
+- **Pull-Only CI/CD (`.github/workflows/deploy-homeserver.yml`):**
+  - Pushes to `main` check which tier changed (`frontend`, `backend-node`, `rag-api`, or `proxy`) and publish updated `:latest` and `:sha-<7chars>` images to GitHub Container Registry (`ghcr.io`), with `deploy_only` and `image_tag` rollback options.
+  - The server never clones the repo or compiles code: CI syncs only [`docker-compose.prod.yml`](./docker-compose.prod.yml), [`docker-compose.edge.yml`](./docker-compose.edge.yml), [`docker-compose.gpu.yml`](./docker-compose.gpu.yml), and [`.env.prod.example`](./.env.prod.example) over SSH (optionally via Tailscale or Cloudflare Access SSH) into `/opt/vectraforge`, pulls the images, verifies container health, and logs the deploy to `.deploy_history`.
+- **Two Flexible Ingress Modes:**
+  1. **Standalone Compose Profiles (`docker-compose.prod.yml`):** Run `COMPOSE_PROFILES=caddy` (direct `80`/`443` HTTPS with unbuffered SSE streaming via [`deploy/Caddyfile`](./deploy/Caddyfile)) or `COMPOSE_PROFILES=tunnel` (built-in `cloudflared` when behind ISP CGNAT).
+  2. **Shared Homelab Edge Mode (`docker-compose.edge.yml`):** Used on the bare-metal server with **zero open host ports**. It connects `frontend` (`vf-frontend`) and `backend-node` (`vf-backend`) to an external Cloudflare Tunnel network (`edge-net`), and connects `backend-node` and `rag-api` (`vf-rag-api`) to the isolated Supabase network (`vf-supabase_default`).
+
+### Production Deployment Architecture
+
+Public traffic terminates at Cloudflare, flows through `edge-net` to the web/API tiers, and reaches the Python RAG engine and Postgres vector database strictly over private internal Docker networks:
+
+```mermaid
+flowchart LR
+    Clients["Public Users (HTTPS)"] -->|"Encrypted Tunnel"| CF["Cloudflare Tunnel (edge-net)"]
+
+    subgraph BareMetal["Fedora 45 Home Server (SELinux Enforcing)"]
+        subgraph EdgeNet["Shared Ingress Network: edge-net"]
+            CF
+            FE["frontend (:3000 / vf-frontend)"]
+            BE["backend-node (:4000 / vf-backend)"]
+        end
+
+        subgraph InternalNet["Private App Network: vectraforge-internal"]
+            FE -->|"BACKEND_URL"| BE
+            BE -->|"RAG_SERVICE_URL + X-Internal-Service-Key"| RAG["rag-api (:8000 / vf-rag-api)"]
+        end
+
+        subgraph SupaNet["Database Network: vf-supabase_default"]
+            Envoy["Envoy API Gateway"]
+            PG[("PostgreSQL 17 / pgvector + Supabase")]
+            Envoy --> PG
+        end
+
+        BE --> Envoy
+        RAG --> PG
+
+        subgraph Ops["Monitoring & Backups"]
+            Mon["Beszel, Uptime Kuma & Dozzle"]
+            S3["MinIO / S3-Compatible Backups"]
+        end
+    end
+
+    Admin["Admin / Ops SSH"] -->|"ZeroTier Private Mesh"| BareMetal
+```
+
+### Container Hardening & Reliability Controls
+
+All runtime safeguards live in [`docker-compose.prod.yml`](./docker-compose.prod.yml) so containers stay isolated, predictable, and easy to recover:
+
+- **Locked-Down Filesystems & Privileges:** `frontend` and `backend-node` run with `read_only: true` and `noexec,nosuid` in-memory `tmpfs` mounts for scratch files. Every container sets `security_opt: [no-new-privileges:true]`, `init: true`, graceful `stop_grace_period` timers, and capped `json-file` logs (`10m` × `3` files).
+- **Ordered Startup & Predictable Compute:** `rag-api` starts first, followed by `backend-node`, then `frontend` (and optional `caddy`/`cloudflared`), gated by `service_healthy` checks. `rag-api` pins `OMP/MKL/TORCH_NUM_THREADS=4`, `INGESTION_MAX_CONCURRENT=2`, and `OCR_ENABLE_MKLDNN=false` to stay within its resource envelope.
+
+| Service | Writeable Storage | Graceful Stop | CPU / RAM Cap (Reserved) | Healthcheck & Dependency Order |
+| :--- | :--- | :--- | :--- | :--- |
+| **`frontend`** | `tmpfs`: `/tmp` (`256m`), `/app/.next/cache` (`128m`, `uid=1001`) | `20s` | `1.0` CPU / `512M` (`128M` res.) | `:3000/api/health`; waits for `backend-node` |
+| **`backend-node`** | `tmpfs`: `/tmp` (`512m`) | `30s` | `1.5` CPU / `512M` (`128M` res.) | `:4000/health`; waits for `rag-api` |
+| **`rag-api`** | Volume: `hf_cache:/data/hf_cache` | `30s` | `4.0` CPU / `3G` (`1G` res.) | `:8000/health` (`45s` start grace); root dependency |
+| **`caddy` / `cloudflared`** *(optional)* | Volumes: `caddy_data`, `caddy_config` (`caddy`) | `15s` | `caddy`: `1.0` / `256M` (`64M`); `cloudflared`: `0.5` / `128M` (`32M`) | Wait for `frontend` & `backend-node` healthy |
+
+### Zero-Port-Forwarding Security & Cross-Stack Isolation
+- **Hidden Internal Tiers:** In edge mode, `rag-api`, Envoy, and PostgreSQL never open host ports or join `edge-net`. Only `frontend` (`vf-frontend`) and `backend-node` (`vf-backend`) are reachable from the tunnel.
+- **Application-Layer Safeguards:** Network isolation pairs with `X-Internal-Service-Key` (`INTERNAL_SERVICE_SECRET`) authentication on `rag-api` routes and DNS-checked outbound SSRF guards (`service-rag-python/services/ssrf.py`, `backend-node/src/services/backups/ssrfGuard.js`).
+
+### Boot Ordering, Monitoring, Backups & Bare-Metal Choice
+- **Sequential `systemd` Boot (`homelab-stacks.service`):** Waits for storage mounts, starts the self-hosted Supabase stack first using `docker compose up -d --wait`, then starts VectraForge—and tears them down in reverse order on shutdown.
+- **Observability & Backups:** **Beszel** tracks host/container metrics, **Uptime Kuma** checks availability, **Dozzle** streams container logs, CI prunes old images (`until=24h`), and scheduled jobs push backups to **MinIO / S3-compatible** storage.
+- **Why Bare-Metal Docker Compose (vs. a VM Hypervisor):** On a 31 GiB machine, running containers directly on Fedora eliminates hypervisor CPU/RAM overhead and keeps inter-container networking simple, while SELinux `Enforcing`, read-only containers, and segmented Docker networks maintain strong isolation.
+
+---
+
 ## Local Development Quickstart
 
 - **Requirements:** Python `3.11`–`3.13` (required for `onnxruntime` / `rapidocr` / optional `paddlepaddle` wheels), Node.js `22+`, Docker (for local Supabase on ports `54421` / `54422`).
